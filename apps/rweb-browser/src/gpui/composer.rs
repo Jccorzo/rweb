@@ -93,7 +93,7 @@ pub(super) struct Services {
     net: OnceCell<Rc<dyn Fetcher>>,
     /// What a test has in its place ([`BrowserWindow::with_ai_network`]).
     #[cfg(feature = "gpui-test")]
-    scripted: Option<Rc<dyn Fetcher>>,
+    scripted: Option<Result<Rc<dyn Fetcher>, String>>,
     /// What each AI service lacks that the user was told of ([`crate::providers::AiService::lacks`]),
     /// looked up once: a lookup hands out the key itself, and there is a frame for each letter typed.
     lacks: RefCell<BTreeMap<ProviderId, Option<String>>>,
@@ -146,7 +146,8 @@ impl Services {
         }
         #[cfg(feature = "gpui-test")]
         if let Some(net) = &self.scripted {
-            return Ok(self.net.get_or_init(|| net.clone()).clone());
+            let net = net.clone()?;
+            return Ok(self.net.get_or_init(|| net).clone());
         }
         let net = ai::network().map_err(|e| format!("the network thread did not start: {e}"))?;
         Ok(self.net.get_or_init(|| Rc::new(net)).clone())
@@ -224,6 +225,7 @@ impl BrowserWindow {
         }
         self.close_comparison(cx);
         self.set_overlay(Some(Overlay::Composer), cx);
+        self.presses.done();
         if let Some(composer) = &mut self.composer {
             composer.refused = None;
             composer.stops = Stops::default();
@@ -648,7 +650,14 @@ impl BrowserWindow {
     /// leave nothing. It is there from the first question on, as the browser's own is.
     #[cfg(feature = "gpui-test")]
     pub fn with_ai_network(mut self, net: Rc<dyn Fetcher>) -> Self {
-        self.services.scripted = Some(net);
+        self.services.scripted = Some(Ok(net));
+        self
+    }
+
+    /// With no network for them, as when its thread does not start: `why` says so.
+    #[cfg(feature = "gpui-test")]
+    pub fn without_ai_network(mut self, why: &str) -> Self {
+        self.services.scripted = Some(Err(why.to_owned()));
         self
     }
 
@@ -721,6 +730,7 @@ impl BrowserWindow {
         }
         self.carry_out(moved, before, cx);
         self.refocus = true;
+        self.presses.done();
         let mut conversations = Vec::new();
         for (tab, target) in opens {
             match target {

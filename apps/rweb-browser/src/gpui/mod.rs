@@ -12,21 +12,24 @@
 //! while find is open, the stage, the comparison of answers and the devtools drawer. On the stage is one
 //! square for each tab on screen ([`crate::desks::Desks::on_screen`]). In a square, from the top: its
 //! header, with as much as its width has room for ([`crate::header`]): back, forward, reload or stop, the
-//! engine's badge, how the page came, the address with the host in bold, how large its texts are where that
-//! is not as usual, how much find found in it, and what is done with the square (the lock, and of several alone, into the bar, away); while the user types an
-//! address, what Enter does with it; the permission prompt; what went wrong while a page still shows
-//! ([`crate::strip`]); what the page may do; the notice line; the page area; below that of a conversation, the
-//! field for the next question. Where a square is low the page area gives way to those rows, then all but the
-//! prompt do, and that scrolls in what is left, with "Deny" in sight. The chrome is drawn by the browser
+//! engine's badge, how the page came, the address with the host in bold (of a conversation the badge of its
+//! service and its first question), how large its texts are where that is not as usual, how much find found in
+//! it, and what is done with the square (the lock, and of several alone, into the bar, away); while the user types an address, what Enter does with it; the
+//! permission prompt; what went wrong while a page still shows ([`crate::strip`]); what the page may do; the
+//! notice line; the page area; and below a conversation its footer. Where a square is low the page area gives
+//! way to those rows, then all but the prompt do, and that scrolls in what is left, with "Deny" in sight; and
+//! of a footer the rows that matter less are not there ([`crate::footer`]). The chrome is drawn by the browser
 //! only. The page area comes after it and clips what the page draws, its open dialogs, popovers and menus too,
 //! and a page's styles have no positioning, so a page cannot draw over the chrome or imitate a prompt there.
 //!
 //! # The stage
 //!
-//! [`BrowserWindow::apply_stage`] is the one place that changes which tabs there are and which are on
-//! screen, and has all that hangs on it follow. It needs no window and draws nothing, so what a tab
-//! does (its navigation, its timers) goes on whether or not it was ever drawn. What draws a page is
-//! kept by tab, and found by tab: a method of the window that takes no tab is about the active one.
+//! [`BrowserWindow::apply_stage`] changes which tabs there are and which are on screen, and has all that
+//! hangs on it follow. What the user asks and the links they follow take several such moves, which
+//! [`Tabs::launch`] and [`Tabs::follow`] make as one, and what hangs on those follows in the same way. It
+//! needs no window and draws nothing, so what a tab does (its navigation, its timers) goes on whether or not
+//! it was ever drawn. What draws a page is kept by tab, and found by tab: a method of the window that takes
+//! no tab is about the active one.
 //!
 //! What the pointer drags (a tab, a square, the bar, a gutter) is a state without a window
 //! ([`crate::drag`]), as are the moves of the stage that come of it. The window's last child hears where
@@ -72,15 +75,18 @@
 //! offers what of its square can go to another service ([`Tabs::elsewhere`]).
 //!
 //! A tab can show a conversation with an AI service in place of a page ([`BrowserWindow::launch`]). The
-//! tab's `DocumentFlow` draws it as a document, and a footer below that has the field of the next
-//! question, says how the last one stands ([`crate::ai::Standing`]) and who gets what. Its header names
-//! the service and the first question: it has no address and no history. Each question is a request of its own, which goes on in the bar and behind
-//! another desk, and ends with what wanted it. A window that asks nothing has no network for this.
+//! tab's `DocumentFlow` draws it as a document. The footer below that says in a strip how the last question
+//! stands ([`crate::ai::Standing`]), with the button for what can be done about it, and has the field of the
+//! next one, over that what goes along, and below it a line on who gets what. The header names the service and
+//! the first question: a conversation has no address and no history. Each question is a request of its own,
+//! which goes on in the bar and behind another desk, and ends with what wanted it. A window that asks nothing
+//! has no network for this.
 //!
 //! The text of the squares beside it can go with a question typed there: the footer has a chip for each,
 //! which says whether it does and which the user presses to change that ([`Tabs::press_chip`]). Over the
-//! internet nothing goes that they did not pick there. A passage selected in a document can be looked for,
-//! or taken to a conversation to be asked about there, with the buttons over it.
+//! internet nothing of a page goes that they did not pick there. A passage selected in a document can be
+//! looked for, or taken to a conversation to be asked about there, with the buttons at it. That picks the
+//! passage and nothing else of its page.
 //!
 //! While several on screen were asked the same, a strip below the stage compares what they answered
 //! ([`BrowserWindow::compare_answers`]): by their words, for which nobody is asked, and by a service when
@@ -89,9 +95,9 @@
 //! # Links
 //!
 //! A link of a document, of an interactive page or of an answer opens where [`Tabs::follow`] says: in its
-//! square, or in another one beside it, as a result of a search and what the user clicks with the middle
-//! button or with the secondary key held, or opens with Enter and that key: then the square they read stays
-//! the active one.
+//! square, or in another one beside it. Beside it open the results of a search, the links of an answer, and
+//! what the user clicks with the middle button or with the secondary key held, or opens with Enter and that
+//! key. After these the square they read stays the active one, as that of a search does.
 //!
 //! # Overlays
 //!
@@ -140,8 +146,8 @@
 //!
 //! Escape closes one thing at a time, before anything that has the focus hears of it
 //! ([`crate::layers::Open::first`] says which): what is dragged is given up, the overlay closes, what the
-//! page with the focus has open, find, the comparison, an address being typed. With nothing open it gives the page the
-//! keyboard back from a button of the browser's, and else goes on to what has the focus.
+//! page with the focus has open, find, the comparison, an address being typed. With nothing open it gives the
+//! page the keyboard back from a button of the browser's, and else goes on to what has the focus.
 //!
 //! A document has the focus as soon as it is there and nothing else has. F6 goes from there round the parts
 //! of the window ([`crate::around::Part`]), and in the bar the arrows go along the desks and along the tabs,
@@ -164,6 +170,7 @@ mod comparison;
 mod composer;
 mod elsewhere;
 mod find;
+mod footer;
 mod gestures;
 mod images;
 mod keeping;
@@ -179,6 +186,7 @@ mod scroll;
 mod site_icons;
 mod smoke;
 mod stage;
+mod standing;
 mod stops;
 mod text_size;
 mod theme;
@@ -231,6 +239,7 @@ use crate::flight::{Flyer, StageMotion};
 use crate::history::LeftAt;
 use crate::layers::{Overlay, covers};
 use crate::page::PageFrame;
+use crate::press::Presses;
 use crate::scroll::Key;
 use crate::tab::{BrowserTab, Revision, Slot};
 use crate::tabs::Tabs;
@@ -252,6 +261,7 @@ pub use keys::{
 use overlays::{Held, Rows};
 use smoke::Smoke;
 pub use smoke::SmokeReport;
+use standing::Answer;
 use stops::Stops;
 use theme::Colors;
 pub use theme::Look;
@@ -397,9 +407,7 @@ struct TabWork {
     look: Option<Task<()>>,
     /// The request for the last question of its conversation, as long as it is wanted (see
     /// [`asking`]).
-    answer: Option<Task<()>>,
-    /// When it was made ([`BrowserWindow::clock`]).
-    asked: Duration,
+    answer: Option<Answer>,
     /// Why that conversation did not take what was to be asked last.
     refused: Option<AskRefused>,
     /// What the user typed for it before it had a field ([`asking`]).
@@ -704,6 +712,14 @@ pub struct BrowserWindow {
     comparison: Comparison,
     /// Where the left button of the pointer was let go last ([`asking::releases`]).
     released: Option<Point<Pixels>>,
+    /// Which presses of it are for what is there ([`asking::first_presses`]).
+    presses: Presses,
+    /// The links of answers of which the user saw where they lead, with their tabs, when they pressed a button
+    /// of the pointer or a key last ([`BrowserWindow::link_pressed`]).
+    told_links: Vec<(TabKey, String)>,
+    /// The one that they pressed before they were told where it leads, and its tab: they are told now, until
+    /// they press something else.
+    pressed_link: Option<(TabKey, String)>,
     /// Where the bar and its pills were ([`BrowserWindow::bar_places`]): written as they are drawn.
     places: Rc<RefCell<BarPlaces>>,
     /// How far the row of pills is scrolled.
@@ -823,6 +839,9 @@ impl BrowserWindow {
             rows: Rows::default(),
             down: None,
             began: cx.background_executor().now(),
+            presses: Presses::default(),
+            told_links: Vec::new(),
+            pressed_link: None,
             layout: StageLayout::default(),
             stage_was: None,
             motion: StageMotion::default(),
@@ -1026,15 +1045,14 @@ impl BrowserWindow {
         self.ui.get(&id).map(|u| &u.document)
     }
 
-    /// The one-line text field with the keyboard focus, of a page, of an address or of a question: what an
-    /// input method writes in.
+    /// The one-line text field with the keyboard focus, of a page or of an address: what an input method
+    /// writes in.
     #[cfg(feature = "gpui-test")]
     pub fn field_with_focus(&self, window: &Window, cx: &App) -> Option<Entity<InputState>> {
         let of_page = |ui: &TabUi| ui.inputs.line_with_focus(window, cx);
-        let questions = self.ui.values().filter_map(|ui| ui.question.as_ref());
-        let addresses = self.ui.values().map(|ui| &ui.url);
-        let mut fields = addresses.chain(questions.map(|q| &q.field));
-        let of_browser = fields.find(|field| has_focus(field, window, cx)).cloned();
+        let mut addresses = self.ui.values().map(|ui| &ui.url);
+        let of_browser = addresses.find(|field| has_focus(field, window, cx));
+        let of_browser = of_browser.cloned();
         self.ui.values().find_map(of_page).or(of_browser)
     }
 
@@ -1042,6 +1060,14 @@ impl BrowserWindow {
     #[cfg(feature = "gpui-test")]
     pub fn text_area(&self, node: rweb_view::NodeId) -> Option<Entity<TextareaState>> {
         self.ui.get(&self.active_id())?.inputs.lines_of(node)
+    }
+
+    /// The same for the field of the next question of a conversation, which has several lines.
+    #[cfg(feature = "gpui-test")]
+    pub fn question_with_focus(&self, window: &Window, cx: &App) -> Option<Entity<TextareaState>> {
+        let questions = self.ui.values().filter_map(|ui| ui.question.as_ref());
+        let mut fields = questions.map(|question| &question.field);
+        fields.find(|field| has_focus(field, window, cx)).cloned()
     }
 
     /// The active tab's scene view, while it shows a scene.
@@ -1095,7 +1121,7 @@ impl BrowserWindow {
                 &document,
                 move |this, _, ev: &DocumentFlowEvent, cx| match ev {
                     DocumentFlowEvent::LinkClicked { href, split } => {
-                        this.follow(id, href, *split, cx)
+                        this.link_pressed(id, href, *split, cx)
                     }
                     DocumentFlowEvent::LinkHovered { href } => {
                         this.link_hovered(id, href.clone(), cx)
@@ -1535,6 +1561,8 @@ impl BrowserWindow {
                 }
             }))
             .on_mouse_move(cx.listener(|this, _, _, cx| this.adopt_native_focus(cx)))
+            // The first child, so that nothing hears a press before it.
+            .child(asking::first_presses(cx))
             .children(parts)
             .children(over)
             .child(stage::when_placed(cx))

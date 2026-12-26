@@ -32,9 +32,6 @@ enum What {
     Conversation,
     /// This passage of that. The user selected it, and it is no more than what it says.
     Passage(Box<What>, String),
-    /// A passage that the user selected there and looked for, as a page has it that shows the results of
-    /// that. It is not to be picked apart from the page: who picks that sees what the results are for.
-    LookedFor,
 }
 
 impl fmt::Debug for Piece {
@@ -46,7 +43,6 @@ impl fmt::Debug for Piece {
             What::Page(url) => f.field("page", &url.split(['?', '#']).next().unwrap_or("")),
             What::Conversation => f.field("is", &"conversation"),
             What::Passage(_, text) => f.field("passage", text),
-            What::LookedFor => f.field("is", &"what was looked for"),
         };
         f.finish()
     }
@@ -63,21 +59,6 @@ impl Piece {
     pub fn conversation(square: u64) -> Self {
         let what = What::Conversation;
         Self { square, what }
-    }
-
-    /// What the user selected in the square of tab `square` and looked for.
-    pub(crate) fn looked_for(square: u64) -> Self {
-        let what = What::LookedFor;
-        Self { square, what }
-    }
-
-    /// Whether the user picks it with the page that has it.
-    pub(crate) fn goes_with_its_page(&self) -> bool {
-        let what = match &self.what {
-            What::Passage(of, _) => of,
-            what => what,
-        };
-        *what == What::LookedFor
     }
 
     /// The passage `text` of it.
@@ -130,7 +111,7 @@ impl Piece {
         };
         match what {
             What::Page(url) => Some(url),
-            What::Conversation | What::Passage(..) | What::LookedFor => None,
+            What::Conversation | What::Passage(..) => None,
         }
     }
 }
@@ -141,14 +122,16 @@ impl AiConversation {
         self.service.stays_here()
     }
 
-    /// The user has `piece` go with the questions here. That is for this conversation alone.
-    pub(crate) fn pick(&mut self, piece: Piece) {
-        self.picked.insert(piece);
+    /// The user has `pieces` go with the questions here. That is for this conversation alone.
+    pub(crate) fn pick(&mut self, pieces: BTreeSet<Piece>) {
+        self.picked.extend(pieces);
     }
 
-    /// The user has nothing of square `square` go with them any more, whatever page of it they picked.
-    pub(crate) fn unpick(&mut self, square: u64) {
-        self.picked.retain(|piece| piece.square != square);
+    /// The user has nothing of square `square` go with them any more, whatever page of it they picked, nor
+    /// what they picked `with_it`.
+    pub(crate) fn unpick(&mut self, square: u64, with_it: &BTreeSet<Piece>) {
+        self.picked
+            .retain(|piece| piece.square != square && !with_it.contains(piece));
     }
 
     /// The tab `was`, which was closed, is had again as `now`: what is said here of the one is of the other.
@@ -179,7 +162,6 @@ impl AiConversation {
             What::Conversation => piece.square == own,
             What::Passage(..) => self.passages().any(|p| p.told.contains(piece)),
             What::Page(_) => false,
-            What::LookedFor => true,
         };
         let is_picked = |piece: &Piece| self.picked.contains(piece) || is_its_own(piece);
         let mut pieces = pieces.into_iter();

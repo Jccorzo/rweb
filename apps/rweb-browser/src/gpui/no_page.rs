@@ -431,9 +431,6 @@ impl BrowserWindow {
     fn next_look(&self, id: TabKey, cx: &App) -> Option<Duration> {
         let on_screen = self.tabs.desks().is_on_screen(id);
         let tab = self.tabs.tab(id).filter(|_| on_screen)?;
-        if let Some(conversation) = tab.conversation() {
-            return conversation.standing().says_more_in(self.waited(id, cx));
-        }
         let wait = tab.wait()?;
         let says_it = self.ui.get(&id).is_some_and(|ui| ui.shown.is_none());
         let words = wait.says_more_in().filter(|_| says_it);

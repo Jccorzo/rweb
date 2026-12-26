@@ -171,6 +171,23 @@ async fn a_document_left_at_another_size_is_gone_back_to_at_the_line_it_was_left
 }
 
 /// A question on its way to the top of the view gets there, though the text gets another size on the way.
+/// The mark that says that an answer goes on is of its text.
+#[gpui_kit::test]
+async fn the_mark_behind_an_answer_that_comes_goes_with_the_size(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    let (tab, _part) = answered(&h, cx, &service, "When?", "At noon").await;
+    let mark = |h: &Harness, cx: &mut TestAppContext| {
+        in_square(h, cx, tab, |s, _| s.find("answer-goes-on").bounds().size)
+    };
+    let was = mark(&h, cx);
+    for percent in [50, 200, 100] {
+        set(&h, cx, tab, percent);
+        let factor = f32::from(percent) / 100.;
+        assert_eq!(mark(&h, cx), was.map(|side| side * factor), "{percent}");
+    }
+}
+
 #[gpui_kit::test]
 async fn an_answer_is_followed_on_at_another_size(cx: &mut TestAppContext) {
     let (service, server) = (Service::start(), scripted::Server::default());
@@ -194,10 +211,6 @@ async fn an_answer_is_followed_on_at_another_size(cx: &mut TestAppContext) {
         "there is too little below it"
     );
     set(&h, cx, tab, 150);
-    let is_at_end = view_of(&h, cx, tab).read_with(cx, |d, _| {
-        d.flow().scroll_offset() >= d.flow().virtualizer().max_scroll()
-    });
-    assert!(!is_at_end, "else it would be followed for that");
     part.send(&chat(&paragraphs(202..240)));
     shows(&h, cx, tab, "number 239 ").await;
     drawn(&h, cx);

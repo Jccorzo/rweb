@@ -14,13 +14,12 @@ pub const EXPLAIN: &str = "Explain this passage";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Passage {
     of: PromptSource,
-    is_cut: bool,
 }
 
 impl Passage {
-    /// The text of `of`. `is_cut`: it is the start of what the user selected, and says so itself.
-    pub(crate) fn new(of: PromptSource, is_cut: bool) -> Self {
-        Self { of, is_cut }
+    /// The text of `of`.
+    pub(crate) fn new(of: PromptSource) -> Self {
+        Self { of }
     }
 
     /// Its text.
@@ -42,7 +41,7 @@ impl Passage {
 
     /// Whether it is only the start of what the user selected.
     pub fn is_cut(&self) -> bool {
-        self.is_cut
+        self.of.is_cut
     }
 
     /// The ids of the tabs whose text can be in it.

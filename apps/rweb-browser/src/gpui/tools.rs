@@ -25,7 +25,7 @@ impl BrowserWindow {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let tab = self.tabs.tab(id)?;
-        let badge = tab.badge();
+        let badge = self.badge_of(id);
         let (what, more) = match badge.filter(|_| tab.is_reached()) {
             Some(Badge::Engine(EngineBadge::Rust)) => (
                 "Made for rweb".to_owned(),

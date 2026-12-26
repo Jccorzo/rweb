@@ -1,10 +1,11 @@
 //! The stage: the squares of the desk in front, where each is, and what follows from a move of it.
 //!
-//! Every tab, square and desk moves through [`BrowserWindow::apply_stage`]. It needs no window: what
-//! does is made by the next frame. Where the squares go is worked out from the window's size and
-//! never measured, so the first frame after a move is right, and what is dragged is told what it is over
-//! before there is one. The bar has its room at its edge first ([`BrowserWindow::bar_and_room`]), and
-//! nothing else takes it from the window.
+//! Every tab, square and desk moves through [`BrowserWindow::apply_stage`], but for what opens for a query,
+//! an address or a link ([`BrowserWindow::opened`]). What is left to the window of either is
+//! [`BrowserWindow::carry_out`]'s. None of it needs a window: what does is made by the next frame. Where the
+//! squares go is worked out from the window's size and never measured, so the first frame after a move is
+//! right, and what is dragged is told what it is over before there is one. The bar has its room at its edge
+//! first ([`BrowserWindow::bar_and_room`]), and nothing else takes it from the window.
 //!
 //! What moves is [`StageMotion`]'s, by the one time each frame is drawn for ([`BrowserWindow::clock`]).
 //! A square on its way is drawn where it is by then, and what is in it as large as it will be once it
@@ -727,8 +728,8 @@ impl BrowserWindow {
             .into_any_element()
     }
 
-    /// The browser's rows above the page of tab `id`, in a square `width` pixels wide and `height` high inside of
-    /// its frame: the header first, and then what is to be answered before what is only to be read.
+    /// The browser's rows above the page of tab `id`, in a square `width` pixels wide and `height` high
+    /// inside of its frame: the header first, and then what is to be answered before what is only to be read.
     fn rows_above(
         &mut self,
         id: TabKey,
@@ -801,7 +802,7 @@ impl BrowserWindow {
         let colors = on_paper();
         let card = |id: TabKey| {
             let (pose, tab) = (self.motion.flight(id, now)?, self.tabs.tab(id)?);
-            let badge = tab.badge().map(|badge| {
+            let badge = self.badge_of(id).map(|badge| {
                 div()
                     .flex_none()
                     .px(px(5.))

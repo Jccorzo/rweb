@@ -17,9 +17,10 @@
 //!
 //! What asks a search or an AI service something, and what opens a tab for an answer, a result or a
 //! link, is in a part of its own (`asking`), with the one rule on what no service is told
-//! ([`Tabs::is_off_limits`]). What of a square can be had elsewhere is in another (`elsewhere`), what
-//! Enter does where the user types in a third (`typed`), and what goes to a service that compares answers
-//! in a fourth (`comparing`).
+//! ([`Tabs::is_off_limits`]). What is said before that is in others, each beside the rule by which it is
+//! done: what goes with the next question of a conversation (`goes`: [`Tabs::goes`]), what of a square can
+//! go to another service (`elsewhere`: [`Tabs::elsewhere`]), what Enter does where the user types (`typed`:
+//! [`Tabs::says`]), and what a service gets that compares answers (`comparing`: [`Tabs::to_compare`]).
 
 mod asking;
 mod comparing;
@@ -48,7 +49,7 @@ use crate::text_size::TextSize;
 use crate::web::{TabKey, WebProfile, WebSurfaces};
 use looked_for::LookedFor;
 
-pub use asking::{Chip, ChipState, Followed, Launched, NotLaunched, Place};
+pub use asking::{Chip, ChipState, Followed, Has, Launched, NotLaunched, Place};
 pub use comparing::{Quotable, Quotes, ToCompare};
 pub use elsewhere::{Elsewhere, Offer};
 pub use goes::{Extent, Goes, Had};
@@ -548,8 +549,8 @@ impl Tabs {
         }
     }
 
-    /// Whether a page was opened on desk `desk`: one that was never in front has no tab, and one that was has an
-    /// empty one at least.
+    /// Whether a page was opened on desk `desk`: one that was never in front has no tab, and one that was has
+    /// an empty one at least.
     pub fn is_in_use(&self, desk: usize) -> bool {
         let pages = self.pages.get(desk).into_iter().flatten();
         pages.into_iter().any(|tab| !tab.is_empty())

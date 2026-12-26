@@ -95,6 +95,26 @@ impl Goes {
         format!("Goes to {name}, {way}: {}.", listed(all))
     }
 
+    /// The same in a few words, for a square with no room for all of it: who gets the question, and what goes
+    /// with it that is of another square.
+    pub fn says_in_short(&self, service: &AiService) -> Option<String> {
+        if self.lacks_key {
+            return None;
+        }
+        let passage = self.passage.map(|_| "the passage".to_owned());
+        let squares = match self.squares {
+            0 => None,
+            1 => Some("1 square".to_owned()),
+            n => Some(format!("{n} squares")),
+        };
+        let with: Vec<String> = passage.into_iter().chain(squares).collect();
+        let name = service.id().name();
+        Some(match with.is_empty() {
+            true => format!("to {name}"),
+            false => format!("to {name}, with {}", listed(with)),
+        })
+    }
+
     /// What `service` has from before, if there is something to say of that.
     pub fn says_had(&self, service: &AiService) -> Option<String> {
         if self.lacks_key || self.had.is_empty() {

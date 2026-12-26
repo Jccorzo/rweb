@@ -2,6 +2,7 @@
 //! port: the browser's words are beside the document and not in it, and what a service says of an error is
 //! in the developer tools alone.
 
+use rweb_browser::ai::Act;
 pub(super) use rweb_browser::ai::Standing;
 pub(super) use rweb_browser::providers::NoKey;
 use rweb_browser::providers::ProviderId;
@@ -16,11 +17,14 @@ use super::no_page::pass;
 use super::*;
 
 /// Waits until the conversation of `tab` stands so, and checks that its square says that, beside the
-/// document. The last question was asked just now, and nothing is typed.
+/// document and once, with the button for what can be done about it. The last question was asked just now, and
+/// nothing is typed that Enter would ask.
 pub(super) async fn stands(h: &Harness, cx: &mut TestAppContext, tab: TabKey, standing: Standing) {
     let what = format!("{standing:?}");
-    h.until(cx, &what, |w, _| {
-        conversation(w, tab).standing() == standing
+    h.until(cx, &what, |w, _| match standing {
+        // Which the conversation does not know by itself.
+        Standing::KeptBack => true,
+        standing => conversation(w, tab).standing() == standing,
     })
     .await;
     let says = h.update(cx, |w, _| {
@@ -28,6 +32,31 @@ pub(super) async fn stands(h: &Harness, cx: &mut TestAppContext, tab: TabKey, st
         standing.says(service, Duration::ZERO, false)
     });
     assert_eq!(label(h, cx, tab, "answer-stands"), says);
+    let buttons = [
+        ("stop-answer", Act::Stop),
+        ("ask-again", Act::TryAgain),
+        ("start-another", Act::StartAnother),
+    ];
+    in_square(h, cx, tab, |s, _| {
+        assert_eq!(s.try_find("standing").is_some(), says.is_some());
+        // What there is instead of an answer has a mark at its side.
+        let is_well = matches!(
+            standing,
+            Standing::Settled
+                | Standing::Waiting
+                | Standing::Answering
+                | Standing::Full
+                | Standing::KeptBack
+        );
+        let mark = s.try_find("standing-mark");
+        assert_eq!(mark.is_some(), !is_well, "{what}");
+        for (id, act) in buttons.iter().filter(|_| says.is_some()) {
+            let button = s.within("standing").try_find(*id);
+            let label = button.as_ref().and_then(|button| button.label());
+            let offered = (standing.act() == Some(*act)).then(|| act.label());
+            assert_eq!(label, offered, "{what}: {id}");
+        }
+    });
 }
 
 #[gpui_kit::test]
