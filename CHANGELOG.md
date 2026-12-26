@@ -1071,7 +1071,7 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `find::search_text` searches one text as a document is searched;
   - `gpui::TextView::marks` marks parts of a text outside a document as matches, and
     `TextView::on_placed` tells how the text is laid out and where it is in the window;
-  - a document is called by its title to assistive technology;
+  - `DocumentFlow::set_name` says what a document is called to assistive technology;
   - `DocumentFlow::end_drag` ends a drag whose release the view does not hear, since it is not drawn any
     more: the selection stays, and no link is followed;
   - `DocumentFlowEvent::LinkClicked` has `split`: the link was clicked with the middle button, which did

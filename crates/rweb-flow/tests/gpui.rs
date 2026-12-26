@@ -1266,7 +1266,11 @@ fn the_ring_shows_while_the_view_has_the_focus(cx: &mut TestAppContext) {
     // It is what has the focus that assistive technology is told is the document.
     let document = keys.frame(cx, |w, _| w.find("document-flow"));
     assert_eq!(document.role(), Some(gpui_kit::Role::Document));
+    assert_eq!(document.label(), Some("Document"));
     assert_eq!(document.focused(), Some(true));
+    keys.view.update(cx, |v, cx| v.set_name("Two links", cx));
+    let document = keys.frame(cx, |w, _| w.find("document-flow"));
+    assert_eq!(document.label(), Some("Two links"));
     // Something else takes the focus: the keyboard is at that link still, when it is back.
     keys.focus(cx, Has::After);
     assert_eq!(keys.rings(cx), [0, 0]);

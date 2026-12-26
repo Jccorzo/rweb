@@ -36,8 +36,8 @@
 //!
 //! # Assistive technology
 //!
-//! The view is a [`Document`](accesskit::Role::Document) with the text of each block in view and,
-//! after that, the block's links in view. The one with the ring is its active descendant, and a click
+//! The view is a [`Document`](accesskit::Role::Document), called what its embedder calls it
+//! ([`DocumentFlow::set_name`]), with the text of each block in view and, after that, the block's links in view. The one with the ring is its active descendant, and a click
 //! on one by assistive technology follows it.
 //!
 //! # Selecting past the edges
@@ -65,7 +65,7 @@ use gpui_kit::{
     InspectorElementId, InteractiveElement as _, IntoElement, KeyBinding,
     KeyBindingContextPredicate, KeystrokeEvent, LayoutId, Modifiers, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render, RenderImage, Rgba,
-    ScrollEvent, StatefulInteractiveElement as _, Style, Styled as _, Subscription,
+    ScrollEvent, SharedString, StatefulInteractiveElement as _, Style, Styled as _, Subscription,
     TestSupportExt as _, TextRun, Window, WindowTextSystem, actions, div, fill, point, px, size,
 };
 use rweb::doc::{DocBlock, Document};
@@ -391,6 +391,8 @@ pub enum DragState {
 pub struct DocumentFlow {
     flow: Flow<GpuiShaper>,
     focus: FocusHandle,
+    /// What it is called to assistive technology.
+    name: SharedString,
     drag: DragState,
     /// The link under the pointer, as last sent in [`DocumentFlowEvent::LinkHovered`].
     hovered: Option<String>,
@@ -435,6 +437,7 @@ impl DocumentFlow {
         Self {
             flow: Flow::new(GpuiShaper::new(window), theme),
             focus,
+            name: "Document".into(),
             drag: DragState::Idle,
             hovered: None,
             images: HashMap::new(),
@@ -443,6 +446,15 @@ impl DocumentFlow {
             origin: Point::default(),
             followed: false,
             _subscriptions: subscriptions,
+        }
+    }
+
+    /// Has assistive technology call the view `name`, for "Document" says nothing of what is in it.
+    pub fn set_name(&mut self, name: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let name = name.into();
+        if self.name != name {
+            self.name = name;
+            cx.notify();
         }
     }
 
@@ -898,16 +910,13 @@ impl Render for DocumentFlow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let told = Rc::<RefCell<Told>>::default();
         let of_frame = told.clone();
-        let title = self.document().title.as_deref();
-        let title = title.filter(|title| !title.trim().is_empty());
-        let title = title.unwrap_or("Document").to_owned();
         div()
             // Its id and role make what has the focus a node for assistive technology, which it must be
             // to have an active descendant.
             .id("document-flow")
             .test_support()
             .role(accesskit::Role::Document)
-            .aria_label(title)
+            .aria_label(self.name.clone())
             .a11y_synthetic_children(move |builder| of_frame.borrow_mut().push(builder))
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)

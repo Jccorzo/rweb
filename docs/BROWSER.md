@@ -1217,11 +1217,11 @@ closed, web views shown and hidden, timers set, a search result loaded.
   field of the empty tab. `shift-f10` opens the
   [menu](#the-menus-of-the-right-button) of the tab, and the keyboard is on the tab again after that, or on the
   next one if a row took it away; a row that shows the tab gives it to the page.
-- **For who cannot see it** every stop of Tab that is the browser's has its role and its name, which is the
-  title for a document. The desks and the tabs are two lists of tabs, and what a page asks for is an alert
-  that says it. A pill is called by the title of its tab alone; that the tab is locked, and what goes on in
-  it, is its description, in the browser's words. A menu is one, with its rows, and what is on or off, as a
-  chip or a service in the composer, is a check box. The list has every tab of the desk, and one can be
+- **For who cannot see it** every stop of Tab that is the browser's has its role and its name, which for a
+  document is its [title](#titles). The desks and the tabs are two lists of tabs, and what a page asks for is
+  an alert that says it. A pill is called by the title of its tab alone; that the tab is locked, and what goes
+  on in it, is its description, in the browser's words. A menu is one, with its rows, and what is on or off,
+  as a chip or a service in the composer, is a check box. The list has every tab of the desk, and one can be
   shown, or an answer given, from there also while it is scrolled out of sight.
 
 ## Search and AI services

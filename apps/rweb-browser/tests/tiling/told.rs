@@ -258,20 +258,29 @@ async fn a_document_is_called_by_its_title_if_that_says_anything(cx: &mut TestAp
     use rweb::doc::{DocBlock, Document};
     let server = scripted::Server::default();
     let h = open(cx, Rc::new(server.clone()));
-    for (title, called) in [
-        ("A letter", "A letter"),
-        (" ", "Document"),
-        ("", "Document"),
+    // As its tab is.
+    let title = |cx: &mut TestAppContext| h.update(cx, |w, _| w.active().title());
+    let called = |cx: &mut TestAppContext| {
+        drawn(&h, cx);
+        let document = h.frame(cx, |w, _| w.find("document-flow"));
+        assert_eq!(document.label(), Some(&*title(cx)));
+        document.label().unwrap().to_owned()
+    };
+    for (title, heading, says) in [
+        ("A letter", "To Ada", "A letter"),
+        ("A\nletter\u{202e}", "To Ada", "A letter"),
+        (" ", "To Ada", "To Ada"),
+        ("", "", "a · app.test"),
     ] {
         let text = DocBlock::text("What it says.");
-        let page = PageData::Document(Document::new().title(title).block(text));
+        let document = Document::new().title(title);
+        let document = document.block(DocBlock::heading(1, heading)).block(text);
+        let page = PageData::Document(document);
         let page = scripted::Answer::frames(&scripted::data_page("/a", &page));
         server.answer("/a", page);
         go(&h, cx, "/a");
         h.ready(cx).await;
-        drawn(&h, cx);
-        let document = h.frame(cx, |w, _| w.find("document-flow"));
-        assert_eq!(document.label(), Some(called), "{title:?}");
+        assert_eq!(called(cx), says, "{title:?}");
     }
 }
 
@@ -315,11 +324,19 @@ async fn every_stop_of_a_conversation_is_told(cx: &mut TestAppContext) {
     // One in which nothing was asked, and one that is under way.
     talk(&h, cx, Local);
     has(&stops(&h, cx, "no question"), &["document-flow", "chip-1"]);
+    let called = |cx: &mut TestAppContext| {
+        let tab = active(&h, cx);
+        in_square(&h, cx, tab, |s, _| s.find("document-flow"))
+            .label()
+            .map(str::to_owned)
+    };
+    assert_eq!(called(cx).as_deref(), Some("Local"));
     let part = service.answers(200);
     launch(&h, cx, "When?", &[Local]);
     let tab = active(&h, cx);
     part.send(&chat("At noon."));
     shows(&h, cx, tab, "At noon.").await;
+    assert_eq!(called(cx).as_deref(), Some("When?"));
     let all = stops(&h, cx, "an answer that comes");
     has(&all, &["stop", "stop-answer", "chip-1", "input-state"]);
     in_square(&h, cx, tab, |s, cx| s.click("stop-answer", cx));
