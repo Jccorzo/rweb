@@ -670,8 +670,8 @@ pub struct BrowserWindow {
     unplaced: bool,
     /// The rows of the menu or of the sheet of shortcuts, while that is open.
     rows: Rows,
-    /// The key that went down last, until one is released, where the platform tells that.
-    down: Option<String>,
+    /// The key that went down last and when it came last, until one is released, where the platform tells that.
+    down: Option<(String, Duration)>,
     /// When the window was made: all that moves is by the time since ([`BrowserWindow::clock`]).
     began: Instant,
     /// Where the squares go, as of the last frame ([`BrowserWindow::stage_layout`]).

@@ -243,6 +243,27 @@ async fn the_page_has_the_keyboard_after_a_button_that_goes_with_its_press(
     assert_eq!(ring_now(&h, cx), "url");
 }
 
+/// And so has the web view of an HTML page.
+#[gpui_kit::test]
+async fn a_web_view_has_the_keyboard_after_a_notice_is_taken_away(cx: &mut TestAppContext) {
+    let (h, views) = html_squares(cx).await;
+    let (_, view) = &views[1];
+    for key in ["enter", "space"] {
+        h.update(cx, |w, cx| {
+            w.active_mut().set_notice("It did not open.".into());
+            cx.notify();
+        });
+        h.press(cx, "f6", 1);
+        while ring(&h, cx) != "notice-dismiss" {
+            h.press(cx, "tab", 1);
+        }
+        view.take_calls();
+        h.press(cx, key, 1);
+        assert!(!is_drawn(&h, cx, "notice-dismiss"));
+        assert!(view.take_calls().contains(&Call::Focus), "{key}");
+    }
+}
+
 /// Its page is an HTML one, and the overlay takes the keyboard from its web view.
 #[gpui_kit::test]
 async fn a_web_view_has_the_keyboard_again_after_an_overlay(cx: &mut TestAppContext) {

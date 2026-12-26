@@ -15,6 +15,7 @@
 //! show the first key that is bound to what an item does.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui_kit::component::input;
 use gpui_kit::{
@@ -581,6 +582,10 @@ fn is_shortcut(k: &Keystroke, cx: &App) -> bool {
     bound.iter().any(|binding| is_own(binding.action()))
 }
 
+/// A key that is held down comes again within this time. One that did not was let go of, though nobody heard
+/// of it: GPUI tells that only to what is around the focus, and what had it can have left the page.
+const REPEATS_WITHIN: Duration = Duration::from_secs(2);
+
 /// What one press of a key does, however long the key is held down.
 pub(super) enum Once {
     /// Dispatches this, which another press undoes ([`THERE_AND_BACK`]).
@@ -906,8 +911,8 @@ impl BrowserWindow {
     /// A key went down in the window: the first listener there hears of it, after what
     /// [`BrowserWindow::key_first`] made of it and before all others. It does what waited for it unless the
     /// key was down before, or else what the page bound it to, or what [`LEFT_TO_PAGES`] does. Not every platform says of a press that it is
-    /// a repetition: there it is one until some key is released. On macOS, which says so, no release of a
-    /// key is told while command is held.
+    /// a repetition: there it is one until some key is released, or no longer came. On macOS, which says so, no
+    /// release of a key is told while command is held.
     pub(super) fn key_down(
         &mut self,
         event: &KeyDownEvent,
@@ -915,9 +920,14 @@ impl BrowserWindow {
         cx: &mut Context<Self>,
     ) {
         let key = &event.keystroke.key;
-        let is_new = !event.is_held && self.down.as_ref() != Some(key);
+        let now = self.clock(cx);
+        let was_down = self
+            .down
+            .as_ref()
+            .is_some_and(|(down, came)| down == key && now.saturating_sub(*came) <= REPEATS_WITHIN);
+        let is_new = !event.is_held && !was_down;
         if !cfg!(target_os = "macos") {
-            self.down = Some(key.clone());
+            self.down = Some((key.clone(), now));
         }
         self.key_now.held = !is_new;
         if !self.key_now.taken {

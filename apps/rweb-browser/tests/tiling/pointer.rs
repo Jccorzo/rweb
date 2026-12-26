@@ -536,6 +536,61 @@ async fn the_only_page_stays_where_its_header_is_dropped_on_the_bar(cx: &mut Tes
     assert!(on_stage(&h, cx).is_empty());
 }
 
+/// A narrow window shows no square beside another: where a tab is seen is said, and not on which side it is.
+#[gpui_kit::test]
+async fn a_narrow_window_says_where_a_tab_will_be_seen(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = with_docked(cx, &server, &["/draft", "/tall", "/counter"], 1).await;
+    let [one, two, three] = tabs[..] else {
+        panic!()
+    };
+    cx.simulate_window_resize(h.window, size(px(700.), px(500.)));
+    stage(&h, cx, StageMove::Focus(one));
+    let from = pill(&h, cx, three);
+    for (mode, on, x, says, shows) in [
+        (
+            MobileStageMode::OneUp,
+            one,
+            0.1,
+            "Take its place",
+            vec![three],
+        ),
+        (
+            MobileStageMode::TwoUpSplit,
+            one,
+            0.1,
+            "Above",
+            vec![three, one],
+        ),
+        (
+            MobileStageMode::TwoUpSplit,
+            one,
+            0.9,
+            "Below",
+            vec![one, three],
+        ),
+        (
+            MobileStageMode::TwoUpSplit,
+            two,
+            0.1,
+            "Take its place",
+            vec![one, three],
+        ),
+    ] {
+        stage(&h, cx, StageMove::SetMobileMode(mode));
+        let to = spot(square(&h, cx, on), x, 0.5);
+        slowly(&h, cx, &held(from, to));
+        assert_eq!(label(&h, cx, "drop-preview"), says);
+        let preview = bounds(&h, cx, "drop-preview");
+        slowly(&h, cx, &[Release(to, 1)]);
+        assert_eq!(desks(&h, cx).on_screen(), shows, "{says}");
+        assert!(same(square(&h, cx, three), preview), "{says}");
+        stage(&h, cx, StageMove::DockToBar(three));
+        stage(&h, cx, StageMove::Focus(one));
+        assert_eq!(on_stage(&h, cx), [one, two]);
+    }
+}
+
 /// Two by two, a tab can come in the very place that another one leaves for it: each is said all the same.
 #[gpui_kit::test]
 async fn what_comes_and_what_goes_in_one_place_can_both_be_read(cx: &mut TestAppContext) {
@@ -621,6 +676,8 @@ async fn the_preview_is_where_the_square_is_after_the_drop(cx: &mut TestAppConte
         for (x, y, says) in sides {
             let case = format!("{tab} on {target} at {x}, {y}");
             let says = match says {
+                // It shows one square: the other one is not seen beside it any more.
+                _ if was.is_narrow() => "Take its place",
                 "Swap" if !was.is_on_screen(tab) => "Take its place",
                 says => says,
             };

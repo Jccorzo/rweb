@@ -1079,8 +1079,9 @@ closed, web views shown and hidden, timers set, a search result loaded.
   and a mark shows where on the stage the tab will be if it is let go of now, and says what comes of it:
   near an edge of a square it goes on that side of it (`Left`, `Right`, `Above`, `Below`), and in the middle
   the two change places (`Swap`), or a tab from the bar has the square's place, which goes to the bar (`Take
-  its place`). On an empty stage it has all of it. A square that has to go because the stage is full is
-  faint meanwhile and says so itself: `Goes to the bar`. Where the tab comes in the very place of that one,
+  its place`). A narrow window says what is seen there: whether the tab comes above or below that square, or
+  takes its place, though that may stay on the stage. On an empty stage it has all of it. A square that has
+  to go because the stage is full is faint meanwhile and says so itself: `Goes to the bar`. Where the tab comes in the very place of that one,
   the one is said below the other, and the card lies over nothing that is said. While a
   tab comes from the bar, a square alone on the stage has a frame, to show where the tab can go. A square
   whose header is let go of over the bar is docked, and the bar says that, unless it is the only tab of its
@@ -1153,7 +1154,7 @@ closed, web views shown and hidden, timers set, a search result loaded.
   that may be for the page has the active square land at once, and then does there what it does: what is typed
   or pasted right after a click on a pill reaches the page that was called, and Tab goes on from what had the
   focus in it. The browser's own shortcuts leave it on its way, but for those that bring the user into it (its
-  address, find, a prompt, `f6` to a part of it). A key held down since before the square took off does nothing in it.
+  address, find, a prompt, `f6` to one of these). A key held down since before the square took off does nothing in it.
   An address half typed is there again too.
 - **An empty stage** has no active square: the active tab is one in the bar, which nobody sees. No key
   scrolls its page or copies from it, closes it or stops its load. A command for a page (reload, back,

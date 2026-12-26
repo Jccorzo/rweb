@@ -66,7 +66,9 @@ impl BrowserWindow {
         let view = tab.render_after(drawn);
         // Drawing may have changed it.
         let (revision, generation) = (tab.revision(), tab.generation());
-        let loads = matches!(tab.load_state(), LoadState::Loading { .. });
+        let state = tab.load_state();
+        let loads = matches!(state, LoadState::Loading { .. });
+        let last_good = matches!(state, LoadState::Failed { last_good, .. } if last_good);
         let lives_in = tab.loads_in();
         // The page's context: a running guest's, or the runtime tab's.
         let runtime_ctx = tab.page_context();
@@ -79,9 +81,10 @@ impl BrowserWindow {
             work.page_left();
         }
         // What stands there instead of a page is another thing once it is of another kind, or of another
-        // navigation. While nothing came of a load that is what was there before it. Whether one page is
-        // the same as another is told below.
-        let instead = (!shows_page).then(|| (discriminant(&view), generation));
+        // navigation. While nothing came of a load that is what was there before it. The last good page is
+        // one of these: it is there still, but the tab is at the address that failed. Whether one page is the
+        // same as another is told below.
+        let instead = (!shows_page || last_good).then(|| (discriminant(&view), generation));
         let nothing_yet = loads && matches!(view, PageView::Blank);
         let is_other = self.ui.get_mut(&id).is_some_and(|ui| {
             // Of one from another site nothing is left, whether something came of it or not.
@@ -954,7 +957,10 @@ impl BrowserWindow {
     /// The button of this `click` goes with it: who pressed it with a key, and so had the focus on it, goes on
     /// where they were in the page.
     fn goes_with(&mut self, click: &ClickEvent) {
-        self.refocus |= matches!(click, ClickEvent::Keyboard(_));
+        if matches!(click, ClickEvent::Keyboard(_)) {
+            self.refocus = true;
+            self.hand_to_web_view();
+        }
     }
 
     /// What the browser has to say to the user of tab `id`, if anything: a few lines at most, however
