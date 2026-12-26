@@ -1156,7 +1156,11 @@ impl BrowserWindow {
             self.refocus = false;
             return;
         }
-        if has_focus(&self.find_input, window, cx) {
+        if self.find_focus.is_focused(window) && self.find_has_row(window) {
+            let field = self.find_input.focus_handle(cx);
+            self.take_focus(&field, window, cx);
+        }
+        if has_focus(&self.find_input, window, cx) || self.find_focus.is_focused(window) {
             // No move of the stage takes the focus from who types there. Once find is closed the
             // active square has it.
             self.refocus = !self.find_is_open();
@@ -1188,12 +1192,18 @@ impl BrowserWindow {
 
     /// Brings the focus back to the window when what had it is not drawn any more: its square went,
     /// or its page changed. The frame that leaves it out is the one being made, so this is done
-    /// again after it.
+    /// again after it. Find keeps it while it has no row: nothing takes what is typed then, for it was
+    /// meant for no page, and the field has it again with the row.
     pub(super) fn bring_focus_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.overlay.is_some() {
             self.focus_overlay(window, cx);
         } else if self.focus.is_focused(window) || self.focus_is_nowhere(window, cx) {
-            self.take_focus(&self.free_focus(), window, cx);
+            let typed_there = self.find_is_open() && has_focus(&self.find_input, window, cx);
+            let to = match typed_there {
+                true => self.find_focus.clone(),
+                false => self.free_focus(),
+            };
+            self.take_focus(&to, window, cx);
         }
     }
 
@@ -1233,8 +1243,7 @@ impl BrowserWindow {
         }
         if has_focus(&self.find_input, window, cx) {
             // Drawn while find has a row, whatever is on the stage. When find closed, the frame that
-            // leaves it out gives the focus to the active square. What was typed for find goes into no
-            // page when a page takes the row's room.
+            // leaves it out gives the focus to the active square.
             return self.find_is_open() && !self.find_has_row(window);
         }
         // All that is in the window is in its key context, and what the last frame did not draw in

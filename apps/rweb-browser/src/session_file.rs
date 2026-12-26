@@ -331,6 +331,7 @@ mod tests {
                     holds,
                     locked: false,
                     leaves_out: Vec::new(),
+                    text_of: Vec::new(),
                 }],
                 tree: None,
                 active: Some(0),

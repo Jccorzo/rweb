@@ -8,7 +8,11 @@ use rweb_flow::fenwick::ScrollAnchor;
 use rweb_flow::units::Lu;
 use rweb_runtime::caps::Answer as Choice;
 
+use crate::service::{CHAT_END, NoKeys, Service, chat};
+
+use super::asking::{answered, said, shows, window_with};
 use super::commands::{act, called};
+use super::talk::{Standing, stands};
 use super::*;
 
 const AGAIN: &str = "secondary-shift-t";
@@ -290,6 +294,52 @@ async fn an_interactive_page_is_where_it_was_left(cx: &mut TestAppContext) {
     drawn(&h, cx);
     let back = active(&h, cx);
     assert_eq!(place_of(&h, cx, back), read);
+}
+
+/// A conversation is there as it was left, at what was asked last, and its service hears nothing of it.
+#[gpui_kit::test]
+async fn a_conversation_comes_back_as_it_was_and_goes_on(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    let long = "Low water is at six.\n\n".repeat(60);
+    let (talk, part) = answered(&h, cx, &service, "When is low water?", &long).await;
+    part.send(CHAT_END);
+    stands(&h, cx, talk, Standing::Settled).await;
+    let part = service.answers(200);
+    h.types(cx, "And high?");
+    h.press(cx, "enter", 1);
+    part.send(&chat("At"));
+    shows(&h, cx, talk, "At").await;
+    let (was, asked) = (said(&h, cx, talk), service.asked().len());
+
+    h.press(cx, "secondary-w", 1);
+    assert_eq!(kept(&h, cx), 1);
+    // The composer is over the empty tab, and the key is the browser's there too.
+    h.press(cx, AGAIN, 1);
+    drawn(&h, cx);
+    let back = active(&h, cx);
+    assert_ne!(back, talk);
+    assert_eq!(said(&h, cx, back), was);
+    // What was asked last is in sight: as far up as what is below it lets it.
+    let is_at_end = h.update(cx, |w, cx| {
+        let flow = w.document_of(back).unwrap().read(cx).flow();
+        let end = flow.virtualizer().max_scroll();
+        end > Lu::ZERO && flow.scroll_offset() >= end
+    });
+    assert!(is_at_end);
+    stands(&h, cx, back, Standing::Stopped).await;
+    // What it was going to say has nowhere to go, and nothing was asked for its coming back.
+    part.send(&chat(" noon."));
+    part.send(CHAT_END);
+    cx.run_until_parked();
+    assert_eq!((said(&h, cx, back), service.asked().len()), (was, asked));
+    // The keyboard is in its field, and the next question has all that was said before.
+    service.says(200, &format!("{}{CHAT_END}", chat("Yes.")));
+    h.types(cx, "Sure?");
+    h.press(cx, "enter", 1);
+    shows(&h, cx, back, "Yes.").await;
+    let sent = service.asked().last().unwrap().body.to_string();
+    assert!(sent.contains("When is low water?") && sent.contains("Sure?"));
 }
 
 /// What a page was allowed goes with it: it asks again.

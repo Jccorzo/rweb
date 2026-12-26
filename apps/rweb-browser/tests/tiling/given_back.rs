@@ -416,3 +416,61 @@ async fn a_press_beside_an_address_ends_the_typing(cx: &mut TestAppContext) {
     press_at(&h, cx, bar);
     assert!(typing(&h, cx, two));
 }
+
+/// The line below the header goes with the typing, and the page moves up. A press on something in the page
+/// ends the typing at once, but the page stays where it is until the button is let go: that is a click on it.
+#[gpui_kit::test]
+async fn a_press_in_a_page_is_a_click_while_an_address_is_typed(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall"]).await;
+    let tab = tabs[0];
+    let rests = place(&h, cx, tab, "first").origin;
+    for refused in [false, true] {
+        h.press(cx, "secondary-l", 1);
+        if refused {
+            h.types(cx, "http://example.com/news");
+            h.press(cx, "enter", 1);
+        }
+        let first = place(&h, cx, tab, "first");
+        assert!(first.top() > rests.y, "the line is there");
+        let before = text(&h, cx, tab, "n");
+        mouse(&h, cx, first.center(), MouseButton::Left, true);
+        drawn(&h, cx);
+        assert!(!typing(&h, cx, tab));
+        assert_eq!(place(&h, cx, tab, "first"), first);
+        mouse(&h, cx, first.center(), MouseButton::Left, false);
+        h.until(cx, "the click", |w, _| text_in(w, tab, "n") != before)
+            .await;
+        assert_eq!(place(&h, cx, tab, "first").origin, rests);
+    }
+}
+
+/// What the user types of an address is theirs until they go somewhere: a load that is sent on to another
+/// place, or a page that goes by itself, does not take it, nor the keys that come after.
+#[gpui_kit::test]
+async fn an_address_is_typed_on_while_the_load_goes_elsewhere(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft"]).await;
+    let tab = tabs[0];
+    let to = "http://localhost:4000/o";
+    let moved = scripted::Answer::full(302, "text/plain", b"").header("location", to);
+    server.answer("/moved", moved);
+    server.answer_url(to, scripted::Answer::frames(&doc_bytes("/o", "O")));
+    go(&h, cx, "/moved");
+    let view = h.view.clone();
+    cx.update_window(h.window, |_, w, cx| {
+        view.update(cx, |browser, cx| browser.focus_url(w, cx));
+    })
+    .unwrap();
+    h.ready(cx).await;
+    drawn(&h, cx);
+    assert_eq!(h.document_title(cx), "O");
+    assert!(typing(&h, cx, tab));
+    h.press(cx, "secondary-a", 1);
+    h.types(cx, "shop");
+    let text = h.update(cx, |w, _| w.active().typing().text().map(str::to_owned));
+    assert_eq!(text.as_deref(), Some("shop"));
+    // Their own way ends it.
+    h.press(cx, "secondary-r", 1);
+    assert!(!typing(&h, cx, tab));
+}

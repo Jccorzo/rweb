@@ -78,6 +78,17 @@ pub(super) struct Before {
     front: Option<TabKey>,
 }
 
+/// The stage of a frame ([`BrowserWindow::settle_stage`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct StageWas {
+    /// Where it was in the window.
+    stage: TileRect,
+    /// The room it had with what is below it.
+    room: TileRect,
+    /// The devtools drawer was one of these.
+    has_drawer: bool,
+}
+
 impl BrowserWindow {
     /// Makes a move of the stage, and has all that hangs on it follow: the pages and web views of the
     /// tabs, and what runs for them. A move that is refused changes nothing. What changes its place
@@ -299,7 +310,20 @@ impl BrowserWindow {
     /// nothing to move.
     pub(super) fn settle_stage(&mut self, now: Duration, window: &Window, cx: &App) {
         let stage = self.stage_rect(window);
-        let at_once = self.stage_was.replace(stage) != Some(stage) || cx.reduce_motion();
+        let was = self.stage_was.replace(StageWas {
+            stage,
+            room: self.bar_and_room(window).1,
+            has_drawer: self.devtools.is_open(),
+        });
+        let is = self.stage_was;
+        // The strip below the stage comes and goes with the conversations on it. When it does with a move
+        // that sends squares on their way, that is part of the move, and they go to where they are then.
+        let moves_with_it = |was: StageWas| {
+            let with = StageWas { stage, ..was };
+            !self.flyers.is_empty() && Some(with) == is
+        };
+        let is_same = was.is_some_and(|was| was.stage == stage || moves_with_it(was));
+        let at_once = !is_same || cx.reduce_motion();
         if at_once {
             for tab in self.flying() {
                 self.set_down(tab);

@@ -27,6 +27,7 @@ mod comparing;
 mod described;
 mod elsewhere;
 mod goes;
+mod looked_for;
 mod typed;
 
 use std::rc::Rc;
@@ -45,6 +46,7 @@ use crate::flight::{FlightDir, flights};
 use crate::providers::{ComposerInput, ComposerRefused};
 use crate::tab::{BrowserTab, Nav, Revision, Slot};
 use crate::web::{TabKey, WebProfile, WebSurfaces};
+use looked_for::LookedFor;
 
 pub use asking::{Chip, ChipState, Followed, Launched, NotLaunched, Place};
 pub use comparing::{Quotable, Quotes, ToCompare};
@@ -91,6 +93,7 @@ pub struct Tabs {
     /// The tabs' pages: of each desk, in its bar's order.
     pages: Vec<Vec<BrowserTab>>,
     closed: ClosedTabs,
+    looked_for: LookedFor,
     find: StageFind,
 }
 
@@ -113,6 +116,7 @@ impl Tabs {
             pages: pages.collect(),
             desks,
             closed: ClosedTabs::default(),
+            looked_for: LookedFor::default(),
             find: StageFind::Closed,
             runtime,
             web,
@@ -184,6 +188,15 @@ impl Tabs {
         // is locked, and is not locked itself.
         let off_limits =
             matches!(&mv, StageMove::OpenLink { from, .. } if self.is_off_limits(*from));
+        let was = match &mv {
+            StageMove::Reopen { was, .. } => Some(*was),
+            _ => None,
+        };
+        let leaves_out = match &mv {
+            StageMove::Close(tab) => self.desks.current().meta(*tab),
+            _ => None,
+        };
+        let leaves_out = leaves_out.map(|meta| meta.muted_context.clone());
         let mut effects = self.desks.apply(mv)?;
         let opened = effects.iter().find_map(|effect| match effect {
             StageEffect::Opened(tab) | StageEffect::OpenedInBar(tab) => Some(*tab),
@@ -205,21 +218,35 @@ impl Tabs {
                     self.pages[*desk].push(page);
                 }
                 StageEffect::Reopened { index, .. } => {
-                    let history = self.closed.take().map(|tab| tab.history);
-                    pages.insert(*index, new().with_history(history.unwrap_or_default()));
+                    let page = match self.closed.take() {
+                        Some(closed) => new().again(closed.kept),
+                        None => new(),
+                    };
+                    pages.insert(*index, page);
                 }
                 StageEffect::Closed { tab, index } => {
-                    let mut page = pages.remove(*index);
-                    page.close();
                     self.closed.keep(ClosedTab {
-                        history: page.history().without_pages(),
+                        tab: *tab,
+                        kept: pages.remove(*index).close_and_keep(),
                         locked: self.desks.is_locked(*tab),
+                        leaves_out: leaves_out.clone().unwrap_or_default(),
                         desk: Some(desk),
                         index: *index,
                     });
                 }
                 _ => {}
             }
+        }
+        let comes_back = effects.iter().find_map(|effect| match effect {
+            StageEffect::Reopened { tab, .. } => Some(*tab),
+            _ => None,
+        });
+        if let (Some(was), Some(now)) = (was, comes_back) {
+            // It has another key. The conversations that were told of it go by that from now on.
+            let open = self.pages.iter_mut().flatten();
+            let open = open.filter_map(BrowserTab::conversation_mut);
+            let told = open.chain(self.closed.conversations());
+            told.for_each(|conversation| conversation.came_back(was, now));
         }
         let shown = self.desks.on_screen();
         let mut moved = Moved::still(effects);
@@ -367,10 +394,9 @@ impl Tabs {
     }
 
     /// Closes tab `index` (its runtime tab and everything it held go, but for what it takes to have it
-    /// again, [`Tabs::to_reopen`]). If it was active, the next
-    /// square on the stage is, and with no other square there the tab to its right, else the one
-    /// before ([`StageMove::Close`]); the last tab closed leaves an empty one. Returns whether
-    /// `index` was a tab.
+    /// again, [`Tabs::to_reopen`]). If it was active, the next square on the stage is, and with no other
+    /// square there what was on it before ([`StageMove::Close`]); the last tab closed leaves an empty
+    /// one. Returns whether `index` was a tab.
     pub fn close(&mut self, index: usize) -> bool {
         let tab = self.id(index);
         tab.is_some_and(|tab| self.apply(StageMove::Close(tab)).is_ok())
@@ -386,9 +412,11 @@ impl Tabs {
     pub fn to_reopen(&self) -> Option<StageMove> {
         let tab = self.closed.last()?;
         Some(StageMove::Reopen {
+            was: tab.tab,
             desk: tab.desk.unwrap_or(self.desks.current_index()),
             index: tab.index,
             locked: tab.locked,
+            leaves_out: tab.leaves_out.clone(),
         })
     }
 
@@ -594,8 +622,10 @@ mod tests {
         let mut history = crate::history::History::new();
         history.push(crate::address::Address::parse("https://a.test/kept").unwrap());
         t.closed.keep(ClosedTab {
-            history: history.clone(),
+            tab: 0,
+            kept: crate::closed::Kept::History(history.clone()),
             locked: true,
+            leaves_out: [1].into(),
             desk: Some(2),
             index: 4,
         });
@@ -605,6 +635,8 @@ mod tests {
         assert_eq!(t.desks().find(tab), Some((1, 1)));
         assert_eq!(*t.active().history(), history);
         assert!(t.desks().is_locked(tab) && t.closed().is_empty());
+        let meta = t.desks().current().meta(tab).unwrap();
+        assert!(meta.muted_context.iter().eq(&[1]));
     }
 
     #[test]

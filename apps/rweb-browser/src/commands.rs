@@ -201,11 +201,19 @@ mod tests {
         let with = |own: &[StageCommand]| [own, &elsewhere, &bar].concat();
 
         // One square, and nothing in the bar: no command puts it there.
-        let mut desks = squares(1);
-        assert_eq!(offered(&desks), with(&[Lock]));
-        // It is in the bar all the same.
-        let dock = StageMove::DockToBar(active(&desks));
-        desks.apply(dock).unwrap();
+        assert_eq!(offered(&squares(1)), with(&[Lock]));
+        // It is there all the same once it was one of two, and the other was closed there.
+        let mut desks = squares(2);
+        let [first, second] = desks.on_screen()[..] else {
+            panic!()
+        };
+        for mv in [
+            StageMove::DockToBar(second),
+            StageMove::DockToBar(first),
+            StageMove::Close(second),
+        ] {
+            desks.apply(mv).unwrap();
+        }
         assert!(desks.on_screen().is_empty());
         let along = [NextTab, PreviousTab];
         let back = [DockOrPull, BringBackLast];

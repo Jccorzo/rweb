@@ -2476,3 +2476,117 @@ async fn the_current_match_is_seen_whole(cx: &mut TestAppContext) {
         assert!(over.next().is_none(), "{kind}");
     }
 }
+
+/// While a prompt has the room of find's row, what is typed for find goes nowhere: it presses no button of a
+/// page and scrolls none. The field has the keyboard again with its row, and Escape gives that to the page.
+#[gpui_kit::test]
+async fn without_its_row_find_keeps_the_keys_from_the_page(cx: &mut TestAppContext) {
+    let (h, tabs) = asked_in_a_corner(cx, &[Capability::ClipboardRead]).await;
+    let (corner, tall) = (tabs[0], tabs[3]);
+    stage(&h, cx, StageMove::Focus(tall));
+    let field = h.update(cx, |w, _| w.find_field().clone());
+    let has_field = |h: &Harness, cx: &mut TestAppContext| {
+        drawn(h, cx);
+        h.frame(cx, |w, cx| field.focus_handle(cx).is_focused(w))
+    };
+    let has_row = |h: &Harness, cx: &mut TestAppContext| {
+        drawn(h, cx);
+        h.frame(cx, |w, _| w.try_find("find-bar").is_some())
+    };
+    resize(&h, cx, 1000., 700.);
+    h.press(cx, "secondary-f", 1);
+    h.types(cx, "or");
+    assert!(has_row(&h, cx) && has_field(&h, cx));
+    resize(&h, cx, 1000., 420.);
+    let was = scrolled(&h, cx, tall);
+    for again in [false, true] {
+        if again {
+            // Who asks for find only now has the same.
+            h.press(cx, "secondary-f", 1);
+        }
+        assert!(!has_row(&h, cx));
+        for key in ["space", "down", "pagedown", "end", "x"] {
+            h.press(cx, key, 1);
+            drawn(&h, cx);
+        }
+        assert_eq!(scrolled(&h, cx, tall), was, "{again}");
+        assert_eq!(query(&h, cx).as_deref(), Some("or"));
+    }
+    resize(&h, cx, 1000., 700.);
+    assert!(has_row(&h, cx) && has_field(&h, cx));
+    // A press in a page is another thing: it has the keys then.
+    resize(&h, cx, 1000., 420.);
+    let at = in_square(&h, cx, tall, |s, _| s.find("page").bounds()).center();
+    press_at(&h, cx, at);
+    h.press(cx, "space", 1);
+    drawn(&h, cx);
+    let down = scrolled(&h, cx, tall);
+    assert_ne!(down, was);
+    // Closed, it leaves them to the page.
+    h.press(cx, "secondary-f", 1);
+    drawn(&h, cx);
+    h.press(cx, "escape", 1);
+    assert_eq!(query(&h, cx), None);
+    h.press(cx, "home", 1);
+    drawn(&h, cx);
+    assert_eq!(scrolled(&h, cx, tall), was);
+    // Tab goes from there to what the page asks for.
+    stage(&h, cx, StageMove::Focus(corner));
+    h.press(cx, "secondary-f", 1);
+    h.press(cx, "tab", 1);
+    assert_eq!(super::keyboard::ring(&h, cx), "prompt-deny");
+}
+
+/// A key of its own in a page is no shortcut of who types for find.
+#[gpui_kit::test]
+async fn without_its_row_find_presses_no_button_of_a_page(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    let asks = CapabilityMask::EMPTY.with(Capability::ClipboardRead);
+    fixture::serve(&server, "/keys", "/keys", asks);
+    go(&h, cx, "/keys");
+    h.ready(cx).await;
+    let keys = active(&h, cx);
+    for _ in 0..3 {
+        fixture::serve_page(&server, "/tall", "/tall", CapabilityMask::EMPTY);
+        beside(&h, cx, "/tall").await;
+    }
+    stage(&h, cx, StageMove::ResetBalancedGrid);
+    for path in [vec![], vec![false]] {
+        stage(&h, cx, StageMove::Resize { path, ratio: 0.18 });
+    }
+    stage(&h, cx, StageMove::Focus(keys));
+    h.press(cx, "secondary-f", 1);
+    h.types(cx, "ta");
+    resize(&h, cx, 1000., 420.);
+    h.press(cx, "b", 1);
+    h.press(cx, "escape", 1);
+    // What the page hears of comes in order: that one was not among it.
+    h.press(cx, "x", 1);
+    h.until(cx, "its own key", |w, _| {
+        let told = text_in(w, keys, "told");
+        assert!(told.is_empty() || told == "mark ", "{told}");
+        told == "mark "
+    })
+    .await;
+}
+
+/// Enter that ends what an input method composes is no step: what was composed is searched for.
+#[gpui_kit::test]
+async fn enter_ends_what_is_composed_for_find(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, [one, _]) = articles(cx, &server).await;
+    for key in ["enter", "shift-enter"] {
+        let field = h.update(cx, |w, _| w.find_field().clone());
+        h.press(cx, "secondary-f", 1);
+        h.types(cx, "or");
+        let was = marks(&h, cx, one).1;
+        compose(&h, cx, "der");
+        h.press(cx, key, 1);
+        let composed = in_field(&h, cx, &field);
+        assert_eq!((&*composed.0, composed.1), ("order", None), "{key}");
+        assert_eq!(query(&h, cx).as_deref(), Some("order"), "{key}");
+        assert_eq!(marks(&h, cx, one).1, was, "{key}");
+        h.press(cx, "escape", 1);
+    }
+}

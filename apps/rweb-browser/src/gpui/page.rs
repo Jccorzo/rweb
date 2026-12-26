@@ -70,6 +70,7 @@ use super::images::{Look, PageImages};
 use super::marks::{Marks, Words};
 use super::overlay::{Layer, Overs, Said, SharedTips, Tipped, Told, Where};
 use super::scroll::{Area, Around, PageFocus, PageScrolls, to_px};
+use super::theme::has_the_keyboard_go_to;
 use crate::find::PageFind;
 use crate::page::{
     BoxStyle, Draw, Flow, Justify, PageFrame, RunLooks, StateLooks, columns, draw, item_mark, runs,
@@ -533,17 +534,29 @@ impl Page<'_> {
         }
     }
 
-    /// The text field `field`, which has a menu of its own: the right button opens none of the page there.
+    /// The text field `field` of text input `id`, which has a menu of its own: the right button opens none
+    /// of the page there. That menu is of its text alone, which has the focus once it was pressed. On the
+    /// rim about the text the page's opens. The left button has the caret in a line wherever it is pressed.
     /// It is a function of its own for the stack, as those that draw the blocks of a text.
-    fn with_own_menu(&self, field: AnyElement) -> gpui_kit::Div {
+    fn with_own_menu(&self, id: NodeId, field: AnyElement) -> gpui_kit::Div {
         let tab = self.tab;
-        let pressed = self
-            .cx
-            .listener(move |w, _, _, _| w.right_pressed_on(tab, None));
+        let pressed = self.cx.listener(move |w, _, window, cx| {
+            let inputs = w.ui.get(&tab).map(|ui| &ui.inputs);
+            if inputs.and_then(|inputs| inputs.focused(window, cx)) == Some(id) {
+                w.right_pressed_on(tab, None);
+            }
+        });
+        let written_in = self.cx.listener(move |w, event, window, cx| {
+            let held = w.ui.get(&tab).and_then(|ui| ui.inputs.fields.get(&id));
+            if let Some(Field::Line(line)) = held.map(|held| &held.field) {
+                has_the_keyboard_go_to(line)(event, window, cx);
+            }
+        });
         div()
             .flex_1()
             .min_w_0()
             .on_mouse_down(MouseButton::Right, pressed)
+            .on_mouse_down(MouseButton::Left, written_in)
             .child(field)
     }
 
@@ -805,10 +818,14 @@ impl Page<'_> {
         });
         let held = self.drawn.inputs.fields.get(&id);
         let field: AnyElement = match held.map(|held| &held.field) {
-            Some(Field::Line(s)) => match name {
-                Some(name) => Input::new(s).aria_label(name).into_any_element(),
-                None => Input::new(s).into_any_element(),
-            },
+            Some(Field::Line(s)) => {
+                // Its text is in the middle of its height all the same, and takes a press on all of that.
+                let line = Input::new(s).py_0();
+                match name {
+                    Some(name) => line.aria_label(name).into_any_element(),
+                    None => line.into_any_element(),
+                }
+            }
             Some(Field::Lines(s)) => {
                 let t = Textarea::new(s).h(px(72.));
                 let t = match name {
@@ -840,7 +857,7 @@ impl Page<'_> {
             .flex()
             .flex_row()
             .gap(px(4.))
-            .child(self.with_own_menu(field));
+            .child(self.with_own_menu(id, field));
         if required {
             d = d.child(div().text_color(rgba(crate::page::ALERT_TEXT)).child("*"));
         }
