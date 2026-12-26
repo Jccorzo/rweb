@@ -58,8 +58,24 @@ of blocks more than three overscans away are dropped; their exact heights stay.
 Anything that needs geometry off screen lays the block out on demand: hit testing during a
 drag, selection rectangles, and jumps. `Flow::reveal` (used by find) scrolls to a target: it lays
 out the target's block and those that come into view, repeating until none of them is an estimate, so
-the target lands where asked even when the estimates were off. `DocumentFlow::show_at` has a view at a
-place that was kept (an anchor), and finds it once more as the view is drawn, when it knows how wide it is.
+the target lands where asked even when the estimates were off.
+
+## A place that was kept
+
+`DocumentFlow::show_at` has a view at a place it had before: the reader comes back to a document, now or in
+another run of the program. The place is an anchor, so its pixels are of the width it was kept in, and the view
+may not be able to be there yet: it is narrower or wider for a moment, or the document is still arriving
+and there is too little below the place. So the view is held to it. In every frame it is found again from the
+anchor as it was kept, never from where the frame before had it, and the view is as near to it as it can be.
+That way a view that gets its real width late shows the line that was read, and nothing creeps from one
+start to the next. `DocumentFlow::place` is what an embedder keeps: the place the view is held to, as long as
+it is, else the anchor.
+
+It ends when the reader scrolls. While the place is not at the top of the view it also ends when they go to a
+link or a match, or press in the text, so nothing moves away under their hand. `DocumentFlow::stay` ends it for
+an embedder that lets the reader change the width: from then on the line at the top stays there, as in any
+view. In a width it was not kept in the anchor is another line, the same number of pixels down in its block;
+nothing says which width that was.
 
 ## Document updates
 

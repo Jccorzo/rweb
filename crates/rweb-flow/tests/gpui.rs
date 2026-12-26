@@ -11,6 +11,7 @@ use gpui_kit::{
     WindowBounds, WindowHandle, WindowOptions, div, point, px, size,
 };
 use rweb::doc::{DocBlock, Document, InlineSpan};
+use rweb_flow::fenwick::ScrollAnchor;
 use rweb_flow::find::FindOptions;
 use rweb_flow::flow::{BlockHeight, FindSummary, Painter};
 use rweb_flow::gpui::{
@@ -208,6 +209,193 @@ fn a_view_is_shown_at_a_place_whatever_width_it_had_before(cx: &mut TestAppConte
         assert_ne!(there, was);
     }
     assert!(shorter > 0, "none was past the end of its block");
+}
+
+#[gpui_kit::test]
+fn a_view_is_held_to_a_place_until_the_reader_goes_on(cx: &mut TestAppContext) {
+    let (handle, view) = open(cx, article(5_000));
+    let at = |cx: &mut TestAppContext| view.read_with(cx, |v, _| (v.flow().anchor(), v.place()));
+    let wide = |cx: &mut TestAppContext, width: f32| {
+        cx.simulate_window_resize(any(handle), size(px(width), px(H)));
+        frame(cx, handle);
+    };
+    // Far down in a block that is higher where it is narrower, so that this is another line there, and lower
+    // where it is wider, so that it ends before that.
+    wide(cx, 500.);
+    let was = view.update(cx, |v, _| {
+        let flow = v.flow_mut();
+        let long = (0..flow.block_count()).max_by_key(|b| flow.layout(*b).height);
+        let block = long.unwrap();
+        let offset = flow.layout(block).height - Lu::whole_px(20);
+        ScrollAnchor { block, offset }
+    });
+    assert!(was.offset > Lu::whole_px(60), "{was:?}");
+    let show = |cx: &mut TestAppContext| {
+        wide(cx, 500.);
+        view.update(cx, |v, cx| v.show_at(was, cx));
+        frame(cx, handle);
+        assert_eq!(at(cx), (was, was));
+    };
+    show(cx);
+    for (width, is_past) in [(400., false), (900., true), (330., false), (900., true)] {
+        wide(cx, width);
+        let (now, place) = at(cx);
+        assert_eq!((now.block > was.block, place), (is_past, was), "{width}");
+    }
+    wide(cx, 500.);
+    assert_eq!(at(cx), (was, was));
+    // There is nothing to move under who does something where it is.
+    view.update(cx, |v, cx| {
+        let found = v.find("e", FindOptions::default(), cx);
+        assert!(found.current.is_some());
+    });
+    for width in [400., 330., 500.] {
+        wide(cx, width);
+        assert_eq!(at(cx), (was, was), "{width}");
+    }
+    view.update(cx, |v, cx| v.clear_find(cx));
+
+    // A reader who goes on takes the line with them, however little they scrolled, and so does one whose
+    // embedder says that they do.
+    for scrolls in [true, false] {
+        show(cx);
+        view.update(cx, |v, cx| match scrolls {
+            true => v.scroll_by(-Lu::whole_px(1), cx),
+            false => v.stay(),
+        });
+        let from = at(cx).0;
+        assert_eq!(at(cx).1, from);
+        wide(cx, 900.);
+        let (now, place) = at(cx);
+        assert_eq!((now.block, place), (was.block, now), "the same line");
+        wide(cx, 500.);
+        let off = (at(cx).0.offset - from.offset).0;
+        assert!(off.abs() <= 2, "{off}");
+    }
+    // Another document begins at its top.
+    show(cx);
+    view.update(cx, |v, cx| {
+        v.set_document(Document::new().block(DocBlock::text("Short.")), cx);
+    });
+    assert_eq!(at(cx), (ScrollAnchor::default(), ScrollAnchor::default()));
+    view.update(cx, |v, cx| v.show_at(was, cx));
+    assert_eq!(at(cx), (ScrollAnchor::default(), was), "all of it shows");
+    view.update(cx, |v, cx| {
+        v.set_document(article(5_000), cx);
+    });
+    frame(cx, handle);
+    assert_eq!(at(cx), (ScrollAnchor::default(), ScrollAnchor::default()));
+}
+
+#[gpui_kit::test]
+fn a_view_goes_on_to_its_place_as_the_document_arrives(cx: &mut TestAppContext) {
+    let blocks: Vec<DocBlock> = (0..200)
+        .map(|n| DocBlock::paragraph([InlineSpan::link(format!("/{n}"), format!("Line {n}"))]))
+        .collect();
+    let part = |range: std::ops::Range<usize>| blocks[range].to_vec();
+    let place = ScrollAnchor {
+        block: 40,
+        offset: Lu::whole_px(5),
+    };
+    let doing: [fn(&mut DocumentFlow, &mut Context<DocumentFlow>); 4] = [
+        |_, _| (),
+        // These are in view already, so nothing scrolls.
+        |v, _| {
+            v.flow_mut().come_to_link(false);
+            assert!(v.keyboard_link_target().is_some());
+        },
+        |v, cx| {
+            let found = v.find("Line 41", FindOptions::default(), cx);
+            assert_eq!(found.current, Some(0));
+        },
+        |v, cx| v.scroll_by(-Lu::whole_px(1), cx),
+    ];
+    let (handle, view) = open(cx, Document::new());
+    let at = |cx: &mut TestAppContext| {
+        frame(cx, handle);
+        view.read_with(cx, |v, _| (v.flow().anchor(), v.place()))
+    };
+    for (n, does) in doing.into_iter().enumerate() {
+        view.update(cx, |v, cx| {
+            v.clear_find(cx);
+            v.leave_link(cx);
+            v.set_document(Document::new(), cx);
+            v.append(part(0..42), cx);
+            v.show_at(place, cx);
+        });
+        let (near, kept) = at(cx);
+        assert!(near.block < 40, "{near:?}");
+        assert_eq!(kept, place);
+        view.update(cx, does);
+        let (was, kept) = at(cx);
+        assert_eq!((kept == place, was == near), (n == 0, n < 3), "{n}");
+        view.update(cx, |v, cx| v.append(part(42..46), cx));
+        let (nearer, _) = at(cx);
+        assert_eq!(nearer.block > was.block, n == 0, "{n}");
+        view.update(cx, |v, cx| v.append(part(46..200), cx));
+        assert_eq!(at(cx).0, if n == 0 { place } else { was }, "{n}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_view_goes_nowhere_under_a_button_that_is_held(cx: &mut TestAppContext) {
+    let text = |range: std::ops::Range<usize>| {
+        let line = |n| DocBlock::text(format!("Line {n} of many"));
+        range.map(line).collect::<Vec<_>>()
+    };
+    let (handle, view) = open(cx, Document::new());
+    view.update(cx, |v, cx| {
+        v.append(text(0..42), cx);
+        let place = ScrollAnchor {
+            block: 40,
+            offset: Lu::ZERO,
+        };
+        v.show_at(place, cx);
+    });
+    frame(cx, handle);
+    let was = view.read_with(cx, |v, _| v.flow().anchor());
+    let press = MouseDownEvent {
+        button: MouseButton::Left,
+        position: point(px(60.), px(200.)),
+        click_count: 1,
+        ..Default::default()
+    };
+    cx.update_window(any(handle), |_, w, cx| {
+        w.dispatch_event(press.clone().to_platform_input(), cx);
+    })
+    .unwrap();
+    frame(cx, handle);
+    view.update(cx, |v, cx| v.append(text(42..200), cx));
+    frame(cx, handle);
+    assert_eq!(view.read_with(cx, |v, _| v.flow().anchor()), was);
+    // Nor once it is let go.
+    view.update(cx, |v, cx| v.end_drag(cx));
+    frame(cx, handle);
+    assert_eq!(view.read_with(cx, |v, _| v.place()), was);
+
+    // What is selected past the edge scrolls, and then it is there.
+    let place = ScrollAnchor {
+        block: 60,
+        offset: Lu::ZERO,
+    };
+    view.update(cx, |v, cx| v.show_at(place, cx));
+    frame(cx, handle);
+    let drag = MouseMoveEvent {
+        position: point(px(60.), px(H + 40.)),
+        pressed_button: Some(MouseButton::Left),
+        ..Default::default()
+    };
+    cx.update_window(any(handle), |_, w, cx| {
+        w.dispatch_event(press.to_platform_input(), cx);
+        w.dispatch_event(drag.to_platform_input(), cx);
+    })
+    .unwrap();
+    // One frame was drawn for that.
+    let there = view.read_with(cx, |v, _| v.flow().anchor());
+    assert_ne!(there, place);
+    view.update(cx, |v, cx| v.end_drag(cx));
+    frame(cx, handle);
+    assert_eq!(view.read_with(cx, |v, _| v.flow().anchor()), there);
 }
 
 #[gpui_kit::test]

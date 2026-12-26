@@ -400,7 +400,8 @@ pub struct DocumentFlow {
     autoscroll: AutoscrollParams,
     /// Where in the window the view was last drawn.
     origin: Point<Pixels>,
-    /// The place the view was shown at since ([`DocumentFlow::show_at`]), and where that brought it.
+    /// The place the view was shown at last ([`DocumentFlow::show_at`]), and where that brought it. It counts
+    /// while the view is there ([`DocumentFlow::held`]).
     shown_at: Option<(ScrollAnchor, ScrollAnchor)>,
     /// A link was followed with a key that has not gone up since. While it is held it comes again and
     /// again, and not every system says so: it follows no other link until it is pressed anew.
@@ -473,9 +474,14 @@ impl DocumentFlow {
     /// Shows `doc`; unchanged blocks keep their layout. A no-op for the same document.
     pub fn set_document(&mut self, doc: Document, cx: &mut Context<Self>) -> DocumentUpdate {
         let had_selection = self.flow.selection().range().is_some();
+        let had = self.flow.block_count();
         let update = self.flow.set_document(doc);
         if update.replaced.is_empty() && update.inserted == 0 {
             return update;
+        }
+        if update.replaced == (0..had) {
+            // It is another document, and the place was of the one before.
+            self.shown_at = None;
         }
         self.drag = DragState::Idle;
         self.sources = self.flow.index().image_sources();
@@ -728,13 +734,39 @@ impl DocumentFlow {
 
     /// Scrolls so that `anchor`, a place the view had before, is at its top again.
     ///
-    /// How wide the view is now is known once it is drawn. A block can have fewer lines in the width it was
-    /// thought to have, and the place be past its end there, so it is found once more as the view is drawn,
-    /// unless it was scrolled meanwhile.
+    /// It may not be found at once. The view is not as wide yet as it was, so that the lines are others and
+    /// the place is even past the end of its block. Or there is too little below it, in a document that is
+    /// still arriving. So the view is held to that place: in every frame it is found again from `anchor`, as
+    /// near as it can be, and not from where the frame before had it. That ends when the reader scrolls, when
+    /// the embedder says so ([`DocumentFlow::stay`]), with another document, and, while the place is not at the
+    /// top of the view, when the reader goes to a link or a match or presses in the text: nothing moves away
+    /// under their hand.
     pub fn show_at(&mut self, anchor: ScrollAnchor, cx: &mut Context<Self>) {
         self.reveal(anchor);
         self.shown_at = Some((anchor, self.flow.anchor()));
         cx.notify();
+    }
+
+    /// Where the reader is, for an embedder that keeps it: the place the view was shown at
+    /// ([`DocumentFlow::show_at`]) for as long as it is held to that, however near it is, and else what is at
+    /// the top of the view.
+    pub fn place(&self) -> ScrollAnchor {
+        self.held().unwrap_or_else(|| self.flow.anchor())
+    }
+
+    /// The reader goes on from what is at the top of the view now, as if they had scrolled there: in another
+    /// width that line stays at the top.
+    pub fn stay(&mut self) {
+        self.shown_at = None;
+    }
+
+    /// The place the view is held to.
+    fn held(&self) -> Option<ScrollAnchor> {
+        let (place, now) = self.shown_at?;
+        let is_in_use = self.drag != DragState::Idle
+            || self.flow.keyboard_link().is_some()
+            || self.flow.finder().current().is_some();
+        (now == self.flow.anchor() && (now == place || !is_in_use)).then_some(place)
     }
 
     fn reveal(&mut self, ScrollAnchor { block, offset }: ScrollAnchor) {
@@ -1195,16 +1227,17 @@ impl Element for FlowElement {
     ) -> Hitbox {
         let keep_scrolling = self.view.update(cx, |this, _| {
             this.origin = bounds.origin;
-            let is_there = |(_, now): &(_, ScrollAnchor)| *now == this.flow.anchor();
-            let shown_at = this.shown_at.take().filter(is_there);
+            let held = this.held();
             this.flow
                 .set_viewport(lu(bounds.size.width), lu(bounds.size.height));
-            if let Some((anchor, _)) = shown_at {
-                this.reveal(anchor);
+            if let Some(place) = held {
+                this.reveal(place);
             }
-            let more = this.autoscroll_tick();
+            let scrolled = this.autoscroll_tick();
             this.flow.prepare();
-            more
+            let held = held.filter(|_| !scrolled);
+            this.shown_at = held.map(|place| (place, this.flow.anchor()));
+            scrolled
         });
         if keep_scrolling {
             window.request_animation_frame();
