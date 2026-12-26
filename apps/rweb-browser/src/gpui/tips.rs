@@ -25,7 +25,7 @@ use crate::address::{Address, PATH_CHARS};
 use crate::bsp::TileRect;
 use crate::commands::StageCommand;
 use crate::desks::{DockEdge, StageMove};
-use crate::tab::shown_title;
+use crate::tab::titled_by;
 use crate::tips::{ButtonTips, HIGH_PX, Room, Tip};
 use crate::web::TabKey;
 
@@ -247,7 +247,7 @@ impl BrowserWindow {
             Tip::Pill(tab) => {
                 address = self.tabs.tab(tab).and_then(|tab| tab.address());
                 // A page without a title of its own is called by its address, which is said once.
-                let by_it = address.map(|a| shown_title(&format!("{}{}", a.host(), a.path)));
+                let by_it = address.map(titled_by);
                 match by_it.as_deref() == Some(&*called) {
                     true => "".into(),
                     false => called,

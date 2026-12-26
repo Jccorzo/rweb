@@ -963,7 +963,7 @@ impl BrowserTab {
             }
         }
         match address {
-            Some(a) => shown_title(&format!("{}{}", shown_host(a.host()), a.path)),
+            Some(address) => titled_by(address),
             None => "New tab".into(),
         }
     }
@@ -3493,6 +3493,11 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
         .map(|s| (*s).to_owned())
         .or_else(|| panic.downcast_ref::<String>().cloned())
         .unwrap_or_else(|| "an unknown panic".to_owned())
+}
+
+/// The title of a page at `address` that has none of its own.
+pub(crate) fn titled_by(address: &Address) -> String {
+    shown_title(&format!("{}{}", shown_host(address.host()), address.path))
 }
 
 /// `host` as the beginning of a title: what there is no room for of a long one is cut off at its start,

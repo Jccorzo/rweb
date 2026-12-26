@@ -1054,6 +1054,10 @@ async fn a_host_with_no_room_for_all_of_it_shows_its_end(cx: &mut TestAppContext
     written.new_lines();
     waits(&h, cx, REST);
     let tip = drawn_tip(&h, cx).expect("a tip");
+    // The pill is called by the end of its host, which is not said beside all of it.
+    let (called, _) = find(&h, cx, Tip::Pill(tab)).unwrap();
+    assert!(called.starts_with('…') && called.ends_with("/signin"));
+    assert_eq!(&*tip.says, "");
     let address = tip.address.unwrap().map(|part| part.to_string());
     assert_eq!(address, [origin, "/signin"]);
     h.frame(cx, |w, _| {
