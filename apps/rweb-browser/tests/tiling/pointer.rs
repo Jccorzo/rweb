@@ -1736,6 +1736,25 @@ async fn a_second_click_closes_no_tab_the_first_one_was_not_on(cx: &mut TestAppC
     assert!(!is_there(&h, cx, next));
 }
 
+/// The next square comes where the first one was, with its header and all buttons in it.
+#[gpui_kit::test]
+async fn a_double_click_puts_one_square_in_the_bar(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft", "/tall", "/draft"]).await;
+    let [one, two, three] = tabs[..] else {
+        panic!()
+    };
+    rest(&h, cx);
+    let dock = |h: &Harness, cx: &mut TestAppContext, tab| {
+        in_square(h, cx, tab, |s, _| s.find("dock").bounds())
+    };
+    let at = dock(&h, cx, two).center();
+    let twice = [Press(at, 1), Release(at, 1), Press(at, 2), Release(at, 2)];
+    slowly(&h, cx, &twice);
+    assert_eq!(on_stage(&h, cx), [one, three]);
+    assert!(dock(&h, cx, three).contains(&at), "it came there");
+}
+
 /// The square that is left has fewer buttons in its header: the one that locks it comes where the other was
 /// closed. The second click of a double click there is not meant for that.
 #[gpui_kit::test]
@@ -1759,6 +1778,16 @@ async fn a_double_click_that_closes_a_square_locks_none(cx: &mut TestAppContext)
         // The next one is.
         slowly(&h, cx, &[Press(at, 1), Release(at, 1)]);
         assert_ne!(desks(&h, cx).is_locked(one), locked);
+        // So is the second of two when the first was beside it, and closed nothing.
+        let beside = lock.origin + point(px(-6.), px(12.));
+        let twice = [
+            Press(beside, 1),
+            Release(beside, 1),
+            Press(at, 2),
+            Release(at, 2),
+        ];
+        slowly(&h, cx, &twice);
+        assert_eq!(desks(&h, cx).is_locked(one), locked);
     }
 }
 

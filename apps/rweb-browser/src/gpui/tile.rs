@@ -635,13 +635,19 @@ impl BrowserWindow {
                 DockEdge::Bottom => "↓",
             };
             let dock = sign_button("dock", to_the_bar, "Put Square in Bar", colors);
-            let dock = dock.on_click(cx.listener(move |this, _, _, cx| {
-                let _ = this.apply_stage(StageMove::DockToBar(id), cx);
+            let dock = dock.on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+                // The first click of a double click put the square in the bar that was here.
+                if !goes_on(click) {
+                    let _ = this.apply_stage(StageMove::DockToBar(id), cx);
+                }
             }));
             buttons.push(dock.tab_index(stop).into_any_element());
         }
         if several && room.has(HeaderPart::Close) {
             let close = sign_button("close", "×", CLOSE, colors);
+            let close = close.on_any_mouse_down(
+                cx.listener(move |this, event, _, _| this.close_pressed(id, event)),
+            );
             let close = close.on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
                 // The first click of a double click closed the square that was here.
                 if !goes_on(click) {

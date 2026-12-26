@@ -1409,13 +1409,13 @@ whether its text goes along (`Tabs::chips`). A press has it go, or not any more 
 second click of a double click never has it go: the chip can have come there since the first one, as when a
 passage was taken out beside it. Then it does nothing to one that goes either. The chip of a page has its
 title, or the end of its path, and always its host, for a page can call itself anything: the title is cut
-before the host, and that at its beginning. Pages of one title at one host are told apart by the last part of
-their paths, where that does it, or by a number in the order of the squares. The chip of a conversation says
-before its title which service it is with, by the name and number that a [comparison](#several-answers) gives
-it ("ChatGPT 2: When is high tide?"): several that were asked the same have one title. Of one that began with
-a passage it says how that starts too, for the browser's own question about one is always the same. Where the
-chips have no room side by side the row scrolls: what says whose one is, and why it does not go, is there
-before its title.
+before the host, and that at its beginning. Pages whose chips would look the same are told apart by the last
+part of their paths where that is short ("Order /42"), or by a number behind a dot, in the order of the
+squares. The chip of a conversation says before its title which service it is with, by the name and number
+that a [comparison](#several-answers) gives it ("ChatGPT 2: When is high tide?"): several that were asked the
+same have one title. Of one that began with a passage it says how that starts too, for the browser's own
+question about one is always the same. Where the chips have no room side by side the row scrolls: what says
+whose one is, and why it does not go, is there before its title.
 
 - **For a service on this computer** the squares go from the start, and a press leaves one out.
 - **Over the internet** none does before the user pressed its chip. That is said by the address the request
@@ -1459,7 +1459,7 @@ In a low square its rows go one by one, and each shows whole or not at all: the 
 whole goes first, then the line that names what a service has, then what else went wrong, then who gets what,
 then the chips. The field stays. What a press on a
 chip changes in these lines moves neither the chips nor the field: the lines keep the height they have until
-the pointer has left all of this, the user types, or the conversation leaves the stage.
+the pointer has left all of this, the user types or asks, or the conversation leaves the stage.
 
 ### Several answers
 

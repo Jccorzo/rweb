@@ -171,6 +171,7 @@ impl BrowserWindow {
         ];
         let columns = div()
             .id("devtools-columns")
+            .test_support()
             .flex_1()
             .min_h_0()
             .flex()
