@@ -9,7 +9,7 @@ use std::hash::{BuildHasher as _, RandomState};
 use std::io::{self, Read as _, Write as _};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// How old a new file is that nobody writes any more: far older than any write takes.
 const LEFT_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
@@ -58,21 +58,85 @@ pub(crate) fn is_there(path: &Path) -> Result<bool, Unreadable> {
     }
 }
 
+/// Whether there is a link at `path` that leads to no file: what it is to lead to can be on a disk that is
+/// not there just now.
+pub(crate) fn leads_nowhere(path: &Path) -> bool {
+    let is_link = fs::symlink_metadata(path).is_ok_and(|about| about.is_symlink());
+    is_link && matches!(is_there(path), Ok(false))
+}
+
+/// Which file one is, and how it was written last, as far as the system says that. One that took its place, or
+/// that was written since, has another.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Stamp {
+    bytes: u64,
+    written: Option<SystemTime>,
+    /// Which one it is, where there is a number for that.
+    file: Option<(u64, u64)>,
+}
+
+impl Stamp {
+    /// The one of the file at `path`, or where a link there leads. `None` when there is none.
+    pub(crate) fn at(path: &Path) -> Option<Self> {
+        fs::metadata(path).ok().map(|about| Self::of(&about))
+    }
+
+    fn of(about: &fs::Metadata) -> Self {
+        Self {
+            bytes: about.len(),
+            written: about.modified().ok(),
+            file: number_of(about),
+        }
+    }
+}
+
+/// The number the system has for a file.
+#[cfg(unix)]
+fn number_of(about: &fs::Metadata) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt as _;
+    Some((about.dev(), about.ino()))
+}
+
+#[cfg(not(unix))]
+fn number_of(_: &fs::Metadata) -> Option<(u64, u64)> {
+    None
+}
+
+/// Whether `file` is the one that is at `path`, and was not removed or replaced there. Where the system has no
+/// number for one it is taken to be.
+pub(crate) fn is_at(file: &File, path: &Path) -> bool {
+    let number = |about: io::Result<fs::Metadata>| about.map(|about| number_of(&about)).ok();
+    let there = number(fs::metadata(path));
+    there.is_some() && there == number(file.metadata())
+}
+
 /// The bytes of the file at `path`, of which there are at most `most`; `None` when there is none.
 pub(crate) fn read(path: &Path, most: u64) -> Result<Option<Vec<u8>>, Unreadable> {
+    Ok(read_stamped(path, most)?.map(|(text, _)| text))
+}
+
+/// The same, with the stamp of the file they were read from.
+pub(crate) fn read_stamped(path: &Path, most: u64) -> Result<Option<(Vec<u8>, Stamp)>, Unreadable> {
     if !is_there(path)? {
         return Ok(None);
     }
+    let file = File::open(path)?;
+    let stamp = Stamp::of(&file.metadata()?);
     let mut text = Vec::new();
-    File::open(path)?.take(most + 1).read_to_end(&mut text)?;
+    file.take(most + 1).read_to_end(&mut text)?;
     if text.len() as u64 > most {
         return Err(Unreadable::TooLarge(most));
     }
-    Ok(Some(text))
+    Ok(Some((text, stamp)))
 }
 
 /// Puts a file with `text` in the place of the one at `path`, which is there whole until then.
 pub(crate) fn replace(path: &Path, text: &[u8]) -> io::Result<()> {
+    replace_stamped(path, text).map(|_| ())
+}
+
+/// The same; the stamp of the new file.
+pub(crate) fn replace_stamped(path: &Path, text: &[u8]) -> io::Result<Stamp> {
     // Where a link leads to a file, that is the one: the user keeps it there.
     let is_file = fs::metadata(path).is_ok_and(|about| about.is_file());
     let real = is_file.then(|| fs::canonicalize(path).ok()).flatten();
@@ -86,9 +150,9 @@ pub(crate) fn replace(path: &Path, text: &[u8]) -> io::Result<()> {
     let mut new = name.to_owned();
     new.push(format!(".{:016x}{NEW}", RandomState::new().hash_one(())));
     let new = folder.join(new);
-    let done = write_new(&new, text).and_then(|()| fs::rename(&new, path));
+    let done = write_new(&new, text).and_then(|stamp| fs::rename(&new, path).map(|()| stamp));
     match &done {
-        Ok(()) => remove_left(folder, name),
+        Ok(_) => remove_left(folder, name),
         Err(_) => {
             let _ = fs::remove_file(&new);
         }
@@ -129,15 +193,16 @@ pub(crate) fn make_folder(folder: &Path) -> io::Result<()> {
     make.create(folder)
 }
 
-/// Writes a new file for this user alone, down to the disk.
-fn write_new(path: &Path, text: &[u8]) -> io::Result<()> {
+/// Writes a new file for this user alone, down to the disk; its stamp.
+fn write_new(path: &Path, text: &[u8]) -> io::Result<Stamp> {
     let mut make = OpenOptions::new();
     make.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut make, 0o600);
     let mut file = make.open(path)?;
     file.write_all(text)?;
-    file.sync_all()
+    file.sync_all()?;
+    Ok(Stamp::of(&file.metadata()?))
 }
 
 /// A thread that ended with a lock in its hand left nothing half done behind it.
@@ -173,6 +238,29 @@ mod tests {
             read(&path.join("below-a-file"), 3),
             Err(Unreadable::System(_))
         ));
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_leads_nowhere_is_told_from_no_file() {
+        let called = format!("rweb-data-file-link-{}", std::process::id());
+        let folder = std::env::temp_dir().join(called);
+        let _ = fs::remove_dir_all(&folder);
+        let path = folder.join("some.json");
+        make_folder(&folder).unwrap();
+        assert!(!leads_nowhere(&path));
+        std::os::unix::fs::symlink("nowhere/some.json", &path).unwrap();
+        assert!(leads_nowhere(&path));
+        // Who does not ask reads no file, and writes one in the place of the link.
+        assert!(matches!(read(&path, 3), Ok(None)));
+        let stamp = replace_stamped(&path, b"abc").unwrap();
+        assert!(!leads_nowhere(&path) && Stamp::at(&path) == Some(stamp));
+        assert!(matches!(read(&path, 3), Ok(Some(text)) if text == b"abc"));
+        // One to a folder leads somewhere.
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(".", &path).unwrap();
+        assert!(!leads_nowhere(&path));
         fs::remove_dir_all(&folder).unwrap();
     }
 
