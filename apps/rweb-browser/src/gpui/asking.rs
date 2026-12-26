@@ -561,10 +561,8 @@ impl BrowserWindow {
                     field.update(cx, |field, cx| {
                         field.set_value(typed, window, cx);
                         let end = field.text().len();
+                        // It scrolls to where the caret is.
                         field.set_selected_range(end..end, cx);
-                        // Else a field that was given its text shows the beginning of that, with the caret out
-                        // of sight. It scrolls no further than there is text.
-                        field.set_scroll_offset(point(px(0.), px(f32::MIN)), cx);
                     });
                 }
                 let stop = || cx.focus_handle().tab_index(1).tab_stop(true);
