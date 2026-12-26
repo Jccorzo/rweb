@@ -188,11 +188,12 @@ mod typed;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::mem::Discriminant;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::ai::AskRefused;
-use crate::tab::PageOutput;
+use crate::tab::{PageOutput, PageView};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -433,6 +434,8 @@ struct TabUi {
     /// What the tab showed when its page was last drawn: what a find in what is drawn is of.
     drawn: Option<Revision>,
     shown: Option<(TabId, PageId)>,
+    /// What stands there where that is no page, by its kind and its navigation.
+    instead: Option<(Discriminant<PageView>, u64)>,
     /// The ground the page says it has ([`crate::tab::PageOutput::ground`]), as last drawn.
     ground: Option<u32>,
     /// The conversation in the document view, while the tab shows one and no page.
@@ -1092,6 +1095,7 @@ impl BrowserWindow {
                     scene: None,
                     drawn: None,
                     shown: None,
+                    instead: None,
                     ground: None,
                     talk: None,
                     question: None,

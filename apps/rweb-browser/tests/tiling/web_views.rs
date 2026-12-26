@@ -8,6 +8,27 @@ use rweb_webview::surface::{SurfaceBounds, SurfaceGeneration};
 
 use super::*;
 
+/// A window over `fetcher` that shows HTML pages, and what makes its web views.
+pub(super) fn html_window(
+    cx: &mut TestAppContext,
+    fetcher: Rc<dyn Fetcher>,
+) -> (Harness, ScriptedFactory) {
+    let factory = ScriptedFactory::new();
+    let maker = factory.clone();
+    let h = open_made(
+        cx,
+        fetcher,
+        RuntimeLimits::DEFAULT,
+        |rt| rt,
+        move |w, embedder| {
+            let mode = WebFallbackMode::UnrestrictedPublic;
+            let profile = WebProfile::new::<&str>(mode, [], CookieJar::default()).unwrap();
+            w.with_web(WebSurfaces::new(Rc::new(profile), embedder).with_backend(maker))
+        },
+    );
+    (h, factory)
+}
+
 /// A window with an HTML page in each of two squares, the second one active; and their web views.
 pub(super) async fn html_squares(
     cx: &mut TestAppContext,
@@ -28,19 +49,7 @@ pub(super) async fn html_tabs<const N: usize>(
     cx: &mut TestAppContext,
     server: &scripted::Server,
 ) -> (Harness, [(TabKey, ScriptedSurface); N]) {
-    let factory = ScriptedFactory::new();
-    let maker = factory.clone();
-    let h = open_made(
-        cx,
-        Rc::new(server.clone()),
-        RuntimeLimits::DEFAULT,
-        |rt| rt,
-        move |w, embedder| {
-            let mode = WebFallbackMode::UnrestrictedPublic;
-            let profile = WebProfile::new::<&str>(mode, [], CookieJar::default()).unwrap();
-            w.with_web(WebSurfaces::new(Rc::new(profile), embedder).with_backend(maker))
-        },
-    );
+    let (h, factory) = html_window(cx, Rc::new(server.clone()));
     let mut open = Vec::new();
     for path in (1..=N).map(|n| format!("/{n}")) {
         if !open.is_empty() {
