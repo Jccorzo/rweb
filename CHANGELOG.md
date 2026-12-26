@@ -1108,6 +1108,12 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `rweb-webview`: `WebSurface::set_zoom` shows a surface's pages larger or smaller, the one it shows and each
   that it goes to, and `WebSurface::can_zoom` says beforehand whether it can (`docs/WEBVIEW.md`, "The seam"). A
   backend that says nothing of them has no zoom. The one for macOS uses the web view's own, from macOS 11 on.
+- `apps/rweb-browser`: the text of a page can be made larger and smaller (`docs/BROWSER.md`, "The size of text"),
+  so far of an HTML page: "Larger Text" (`secondary-=`, `secondary-+`), "Smaller Text" (`secondary--`) and
+  "Normal Size" (`secondary-0`), in ten steps from 50 to 200 percent. `secondary-0` did nothing before. The size is
+  the tab's (`text_size::TextSize`, `BrowserTab::text_size`): it stays wherever the tab goes, a tab opened from it
+  has it too, and a closed one has it again. While it is not 100 percent a button in the header says it and
+  undoes it. `BrowserWindow::set_text_size` does the same for a program.
 
 ### Changed
 

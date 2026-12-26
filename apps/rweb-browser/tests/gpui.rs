@@ -3336,7 +3336,8 @@ fn every_key_the_browser_binds_is_one_a_page_may_not() {
     // What the other web browsers do something with, and this one too.
     let web = ["?", "d", "shift-d", "shift-t"].map(|key| format!("secondary-{key}"));
     let desks = (1..=9).map(|n| format!("secondary-{n}"));
-    let web: Vec<String> = web.into_iter().chain(desks).collect();
+    let size = "secondary-0".to_owned();
+    let web: Vec<String> = web.into_iter().chain([size]).chain(desks).collect();
     // They are bound from this list, so one that is not on it would do nothing.
     let reserved = rweb_view::vocab::RESERVED_KEYS;
     for keys in scrolls {
@@ -3359,6 +3360,9 @@ fn every_key_the_browser_binds_is_one_a_page_may_not() {
         "ctrl-shift-tab",
         "ctrl-pageup",
         "f5",
+        "secondary-=",
+        "secondary-+",
+        "secondary--",
         "f12",
         "secondary-alt-left",
         "secondary-alt-right",

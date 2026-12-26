@@ -363,7 +363,7 @@ impl BrowserWindow {
             .children(self.history_arrows(id, tab, room, cx))
             .children(reload_or_stop)
             .children(self.engine_badge_button(id, tab, cx))
-            .child(self.hits_beside(id, tab, &bar, room, address))
+            .child(self.beside_address(id, tab, &bar, room, address, cx))
             .children(self.square_buttons(id, room, cx))
             .children(progress);
         Some(header.into_any_element())
@@ -371,7 +371,7 @@ impl BrowserWindow {
 
     /// Which index of Tab the buttons in the header of tab `id` have: that of all that is the browser's, which
     /// comes after the pages, or that of its address while this is typed, for they stand beside it.
-    fn stop_in_header(&self, id: TabKey) -> isize {
+    pub(super) fn stop_in_header(&self, id: TabKey) -> isize {
         let typing = self.tabs.tab(id).is_some_and(|tab| tab.typing().is_text());
         if typing { 0 } else { 1 }
     }

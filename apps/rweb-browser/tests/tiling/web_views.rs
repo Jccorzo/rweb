@@ -28,7 +28,15 @@ pub(super) async fn html_tabs<const N: usize>(
     cx: &mut TestAppContext,
     server: &scripted::Server,
 ) -> (Harness, [(TabKey, ScriptedSurface); N]) {
-    let factory = ScriptedFactory::new();
+    html_tabs_by(cx, server, ScriptedFactory::new()).await
+}
+
+/// The same with the web views that `factory` makes.
+pub(super) async fn html_tabs_by<const N: usize>(
+    cx: &mut TestAppContext,
+    server: &scripted::Server,
+    factory: ScriptedFactory,
+) -> (Harness, [(TabKey, ScriptedSurface); N]) {
     let maker = factory.clone();
     let h = open_made(
         cx,

@@ -12,10 +12,11 @@
 //! while find is open, the stage, the comparison of answers and the devtools drawer. On the stage is one
 //! square for each tab on screen ([`crate::desks::Desks::on_screen`]). In a square, from the top: its
 //! header, with as much as its width has room for ([`crate::header`]): back, forward, reload or stop, the
-//! engine's badge, the security state, the address with the host in bold, how much find found in it, and
-//! what is done with the square (the lock, alone or side by side, into the bar); while the user types an
-//! address, what Enter does with it; the permission prompt; the granted-permission pills; the notice line;
-//! the page area; below that of a conversation, the field for the next question. Where a square is low the
+//! engine's badge, the security state, the address with the host in bold, how large its texts are where that
+//! is not as usual, how much find found in it, and what is done with the square (the lock, alone or side by
+//! side, into the bar); while the user types an address, what Enter does with it; the permission prompt; the
+//! granted-permission pills; the notice line; the page area; below that of a conversation, the field for the
+//! next question. Where a square is low the
 //! page area gives way to those rows, then the pills and the notice do, and the prompt scrolls in what is
 //! left. The chrome is drawn by the browser only. The page area comes after it and clips what the page
 //! draws, its open dialogs, popovers and menus too, and a page's styles have no positioning, so a page
@@ -129,9 +130,9 @@
 //! The shortcuts are bound from the one list of keys a page may not bind
 //! ([`rweb_view::vocab::RESERVED_KEYS`]), so an interactive page's own keys (`docs/VIEW.md`,
 //! section 17) are never one of them. The browser's keys that are not on it are ones no page can name (one
-//! with `alt`, a function key, control with Tab or with a key that scrolls), and are taken before any
-//! binding: a text field binds two of them on some platforms. A page's key counts only while the page
-//! has the focus, and does what a click on its node does. One key of the browser's is on no such list and
+//! with `alt`, a function key, plus, minus and equals, control with Tab or with a key that scrolls), and are
+//! taken before any binding: a text field binds two of them on some platforms. A page's key counts only
+//! while the page has the focus, and does what a click on its node does. One key of the browser's is on no such list and
 //! can be named, `secondary-k` for the composer: it is not bound, and the browser takes it only after the
 //! page did not.
 //!
@@ -180,6 +181,7 @@ mod site_icons;
 mod smoke;
 mod stage;
 mod stops;
+mod text_size;
 mod theme;
 mod tile;
 mod tools;
@@ -237,8 +239,8 @@ pub use keys::{
     AskAbout, AskSelection, Back, COMMANDS, CloseTab, Command, CompareAnswers, CopySelection, Cut,
     Dismiss, Find, FocusUrl, Forward, GoToPrompt, Group, KEY_CONTEXT, NewTab, NextPart, OnStage,
     PLAIN_KEYS, Paste, PlainKey, PreviousPart, Quit, Reload, ReopenTab, ScrollBack, ScrollOn,
-    SearchOrAsk, SearchSelection, SelectAll, SetLook, Stop, ToggleDevtools, ToggleEngineInfo,
-    ToggleMenu, ToggleShortcuts, init, menus, shortcut, shortcuts,
+    SearchOrAsk, SearchSelection, SelectAll, SetLook, SizeText, Stop, ToggleDevtools,
+    ToggleEngineInfo, ToggleMenu, ToggleShortcuts, init, menus, shortcut, shortcuts,
 };
 use overlays::{Held, Rows};
 use smoke::Smoke;
@@ -1406,6 +1408,9 @@ impl BrowserWindow {
             }))
             .on_action(cx.listener(|this, a: &Find, window, cx| {
                 this.page_command(a, window, cx, Self::open_find)
+            }))
+            .on_action(cx.listener(|this, a: &SizeText, window, cx| {
+                this.page_command(a, window, cx, |this, _, cx| this.step_text_size(a.0, cx))
             }))
             .on_action(cx.listener(|this, a: &ToggleDevtools, window, cx| {
                 this.command(a, window, cx, Self::toggle_devtools)

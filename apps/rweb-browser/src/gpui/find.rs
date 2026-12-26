@@ -524,15 +524,17 @@ impl BrowserWindow {
     }
 
     /// The `address` in the header of square `id`, with the room to take hold of the header, and beside it
-    /// how much find found there. For that the path gives way and nothing else does: where the room it has
-    /// is not enough, it is as if find had nothing to say. The host never gets shorter for it.
-    pub(super) fn hits_beside(
+    /// how large the texts of its page are, where that is not as usual, and how much find found there. For
+    /// these the path gives way and nothing else does: where the room it has is not enough for one, it is as if
+    /// there was nothing to say of that. The host never gets shorter for them.
+    pub(super) fn beside_address(
         &self,
         id: TabKey,
         tab: &BrowserTab,
         bar: &UrlBar,
         room: HeaderRoom,
         address: impl IntoIterator<Item = AnyElement>,
+        cx: &Context<Self>,
     ) -> AnyElement {
         // What went wrong stands where the path was, and keeps that room.
         let has_path = room.has(HeaderPart::Path) && !matches!(bar, UrlBar::Failed { .. });
@@ -579,6 +581,7 @@ impl BrowserWindow {
             .items_center()
             .gap_x(px(4.))
             .child(address)
+            .children(self.text_size_button(id, tab, cx).filter(|_| has_path))
             .children(self.render_hits(id).filter(|_| has_path))
             .into_any_element()
     }

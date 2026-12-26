@@ -1,0 +1,143 @@
+//! How large the texts of a tab are, in the window ([`crate::text_size`]): what its commands do, and the
+//! button in a header that says it and undoes it.
+//!
+//! What draws the page area of a tab asks [`BrowserWindow::text_size`], with every frame. Everything in the
+//! window that changes the size goes through [`BrowserWindow::set_text_size`].
+
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    AnyElement, App, Bounds, Context, Element, ElementId, GlobalElementId, InspectorElementId,
+    LayoutId, Pixels, Window, px,
+};
+
+use super::BrowserWindow;
+use super::theme::chrome_button;
+use crate::tab::BrowserTab;
+use crate::text_size::{TextSize, TextStep};
+use crate::web::TabKey;
+
+impl BrowserWindow {
+    /// How large the texts of tab `id` are, on whatever desk it is: what is drawn in its page area is as large
+    /// as that, and nothing of the browser's around it is.
+    pub fn text_size(&self, id: TabKey) -> TextSize {
+        let tab = self.tabs.tab(id);
+        tab.map(BrowserTab::text_size).unwrap_or_default()
+    }
+
+    /// Has the texts of tab `id` be `size` large from now on, whatever page it shows. When they were not,
+    /// they are so with the next frame, whichever and however many sizes it had since the last one.
+    pub fn set_text_size(&mut self, id: TabKey, size: TextSize, cx: &mut Context<Self>) {
+        let tab = self.tabs.tab_mut(id);
+        if tab.is_some_and(|tab| tab.set_text_size(size)) {
+            cx.notify();
+        }
+    }
+
+    /// What `step` makes of the size of the active tab's texts: `None` while nothing would come of it, which is
+    /// also where its page does not follow the size. By this its command is offered, and does what it does.
+    pub(super) fn text_size_after(&self, step: TextStep) -> Option<TextSize> {
+        let tab = self.tabs.active();
+        let after = step.from(tab.text_size());
+        after.filter(|_| tab.follows_text_size())
+    }
+
+    /// Does `step` with the texts of the active tab.
+    pub(super) fn step_text_size(&mut self, step: TextStep, cx: &mut Context<Self>) {
+        if let Some(size) = self.text_size_after(step) {
+            self.set_text_size(self.active_id(), size, cx);
+        }
+    }
+
+    /// What says in the header of tab `id` how large its texts are, and has them as large as usual again. There
+    /// is none while they are that, nor for a page that does not follow the size.
+    pub(super) fn text_size_button(
+        &self,
+        id: TabKey,
+        tab: &BrowserTab,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let size = tab.text_size();
+        if size.is_normal() || !tab.follows_text_size() {
+            return None;
+        }
+        let colors = self.colors();
+        let button = chrome_button("text-size", size.to_string(), size.undoing(), colors)
+            .tab_index(self.stop_in_header(id))
+            .px(px(5.))
+            .py_0()
+            .text_size(px(11.))
+            .border_color(colors.line)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.set_text_size(id, TextSize::NORMAL, cx);
+            }));
+        let button = InSight(button.into_any_element());
+        Some(button.into_any_element())
+    }
+}
+
+/// An element that is there only where it is in sight. One that a row has no room for wraps out of it: to who
+/// goes through the window with Tab, or cannot see it, that would be a button nobody finds.
+struct InSight(AnyElement);
+
+impl IntoElement for InSight {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for InSight {
+    type RequestLayoutState = ();
+    /// Whether it is.
+    type PrepaintState = bool;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.0.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let is_in_sight = window.content_mask().bounds.intersects(&bounds);
+        if is_in_sight {
+            self.0.prepaint(window, cx);
+        }
+        is_in_sight
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        is_in_sight: &mut bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if *is_in_sight {
+            self.0.paint(window, cx);
+        }
+    }
+}

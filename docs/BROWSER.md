@@ -580,14 +580,15 @@ the devtools drawer are the window's.
    [Find and copy](#find-and-copy).
 3. **Header.** One row, as high whatever it shows. Back, forward and reload, which show while the
    pointer is on the header or the keyboard has them, and stop in the place of reload while something
-   loads; the URL bar; while find is open, how much it found in this square (`3 hits`, or `2 of 3`, or
-   that it was `not searched`); the lock (nothing of a locked page goes to a service); a
+   loads; the URL bar; [how large the texts of its page are](#the-size-of-text) where that is not as usual
+   (`125%`), which a press undoes; while find is open, how much it found in this square (`3 hits`, or
+   `2 of 3`, or that it was `not searched`); the lock (nothing of a locked page goes to a service); a
    button that shows this square alone, or, when it is alone, puts the stage back as it was before or
    brings the tabs in the bar beside it; and one that puts the square in the bar. Of several squares the active one has the header that is easiest to
    read. In a narrow one parts are left out, one after the other (`rweb_browser::header::HeaderRoom`):
    the button for the bar, that for the square alone, the path, back, forward and reload, the security
-   state. What find found has the room of the path, where that is enough for it, and none of the host's:
-   else it is left out. The badge, the host as far as it goes, and the lock are always there. The second
+   state. The size of the text and what find found have the room of the path, where that is enough for
+   them, and none of the host's: else the one behind is left out, and then the other. The badge, the host as far as it goes, and the lock are always there. The second
    click of a double click on reload does not stop the load that the first one started.
 4. **URL bar.** Shows which engine shows the page (a badge, `Rust` or `HTML`), the security
    state (`https`, or `dev http` for plain HTTP to loopback), the host in bold and the path
@@ -723,8 +724,8 @@ late, changes nothing, whichever engine either went to.
 
 `secondary-shift-t`, or "Reopen Closed Tab", has the tab again that was closed last, however it was
 closed, and then the one closed before it. The last ten are kept (module `closed`): of each its history,
-with the place in every page it was left at, whether it was locked, its desk and its place in the bar. A
-tab that never went anywhere is not kept.
+with the place in every page it was left at, how large its text was, whether it was locked, its desk and its
+place in the bar. A tab that never went anywhere is not kept.
 
 It is a new tab: its desk comes to the front, it is at its place in the bar, or as near to that as there
 is, and it shows beside the squares on the stage, or in the place of the only one. It is locked before anything loads, if it was.
@@ -734,6 +735,33 @@ their code, its web view and what was allowed for a page alone went when it was 
 again for that, and what was typed in it is gone. For a tab that is not had again nothing is loaded.
 
 What is kept is in memory only and goes with the window.
+
+### The size of text
+
+"Larger Text" (`secondary-=` or `secondary-+`), "Smaller Text" (`secondary--`) and "Normal Size"
+(`secondary-0`) are for the page of the active tab, and are in the [menu](#commands) too. The steps are 50, 67,
+80, 90, 100, 110, 125, 150, 175 and 200 percent (module `text_size`). A header says it while it is not 100, with
+a button that has it back to that: "Text 125%, back to normal". In a header without room for a path, or where the
+host leaves none, the button is left out, and the command does the same.
+
+- **It is the tab's**, and not the page's: whatever address the tab goes to, back, forward, reload, in the bar
+  and on another desk it stays. A tab that was closed has it again when it is [reopened](#closed-tabs).
+- **A new tab** has the size of the one it is opened from: for a link, wherever that opens and however it was
+  opened, a result of a search or the source of an answer; for a passage that is looked for or asked about, the
+  same question to another service, and what is typed in the address field of a conversation. Who needs larger
+  text in the one needs it there too. An empty tab, and what is asked for in [the composer](#the-composer), begins
+  at 100. The next result of a search opens in the tab of the last one, which keeps the size it has.
+- **An HTML page** is shown larger or smaller by its web view, pictures and all. A web view that is made for the
+  tab later, for a reload or after it slept, is so from its first page on. Not every platform has web views
+  that can do that ([`WEBVIEW.md`](WEBVIEW.md#per-platform)).
+- **Every other page** does not follow the size yet.
+- **While a page does not follow it** the three commands are there and cannot be done now, and the header has no
+  button. The tab keeps its size for the next page.
+
+The browser's own rows, menus and fields stay as they are. Nothing of it is written to a file.
+`BrowserTab::text_size` says it, and `BrowserTab::set_text_size` and `set_text_percent` change it, of which the
+last refuses what is none of the steps. A window's pages are drawn by `BrowserWindow::text_size`, and
+`BrowserWindow::set_text_size` is the way to change that of one.
 
 ### Scrolling
 
@@ -1567,7 +1595,8 @@ from it, so a title and a key are said once:
   clicked and clicked with command or control held. The row of a command is a button. The sheet opens wherever the focus is, also in a
   dialog that keeps Tab, so every command is there for who uses the keyboard alone;
 - **the browser's menu**, which the last button of the bar opens: a few of the commands, always the same, in
-  the same places. It has "Reopen Closed Tab", "Find" and "Developer Tools"; "Make Squares Equal" and
+  the same places. It has "Reopen Closed Tab", "Find" and "Developer Tools"; "Larger Text", "Smaller Text" and
+  "Normal Size"; "Make Squares Equal" and
   "Compare the Answers", the one of them that cannot be done yet; the look that is not there now, a sign for
   each edge the bar can be at, and "New Desk"; and "Keyboard Shortcuts" and "Quit rweb". "Go to the Permission
   Prompt" stands above them while the page of the active square asks for something.
@@ -1646,6 +1675,9 @@ The others are about that tab.
 | `secondary-[`, `alt-left` | Back |
 | `secondary-]`, `alt-right` | Forward |
 | `secondary-l` | Open [the address field](#the-address-field), with all of the address selected |
+| `secondary-=`, `secondary-+` | [Larger text](#the-size-of-text), one step |
+| `secondary--` | Smaller text, one step |
+| `secondary-0` | The usual size of text again |
 | `secondary-f` | [Find](#find-and-copy) in every page on the stage |
 | `enter`, `shift-enter` | While typing in the find row: the next match, the previous one |
 | `tab`, `shift-tab` | In a document: the next link, the previous one; after the last and before the first, what comes next in the window |
@@ -1674,15 +1706,17 @@ and `space` presses a focused button, disclosure, checkbox or link, and a box th
 button of the browser's has the focus they scroll nothing; the arrows, `home`, `end` and `delete` are keys
 of the row of tabs while it has it ([above](#the-stage-in-the-window)).
 
-On a keyboard where a digit needs Shift, the key of a desk needs it too. A key that a second press undoes
+On a keyboard where a digit needs Shift, the key of a desk needs it too. Where plus is the key of the equals
+sign with Shift, that key makes text larger with it and without, and so does the plus of the pad with the
+digits. A key that a second press undoes
 (`secondary-d`, `secondary-?`, `secondary-alt-i`, `f12`, `secondary-alt-enter`) is one press however long it
 is held down; the others go on, as `ctrl-tab` along the bar. While something is dragged, `escape` and the keys
 of commands do what they do, and no other key does anything.
 
 They are bound from the vocabulary's list of keys no page may bind (`docs/VIEW.md`, section 12), so a
 page that names one of them for itself is refused when it is read. Some are not in it, for a page can
-name none of them: those with `alt`, a function key, and `ctrl` with Tab or a key that scrolls. The
-window takes these before anything else hears of a key, so they do the same in a text field, in a dialog
+name none of them: those with `alt`, a function key, plus, minus and equals, and `ctrl` with Tab or a key that
+scrolls. The window takes these before anything else hears of a key, so they do the same in a text field, in a dialog
 that keeps Tab and, but for `f6`, while something is dragged. A key of the browser's that does nothing now, as that of
 a desk that is not there, reaches no page either. The keys an interactive page may bind (section 17
 there) count while the focus is in the page or nowhere in the window, not while it is in the URL bar, in
