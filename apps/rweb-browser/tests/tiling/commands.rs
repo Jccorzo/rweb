@@ -1360,8 +1360,7 @@ async fn emptied(cx: &mut TestAppContext, server: &scripted::Server) -> (Harness
     fixture::serve_page(server, "/tall", "/tall", CapabilityMask::EMPTY);
     h.press(cx, "secondary-[", 1);
     h.ready(cx).await;
-    stage(&h, cx, StageMove::DockToBar(tabs[0]));
-    assert!(desks(&h, cx).on_screen().is_empty());
+    empty_stage(&h, cx, tabs[0]);
     (h, tabs[0])
 }
 
@@ -1372,8 +1371,7 @@ async fn a_command_for_a_page_brings_the_tab_of_an_empty_stage_on_it_first(
     let server = scripted::Server::default();
     let (h, one) = emptied(cx, &server).await;
     let empties = |h: &Harness, cx: &mut TestAppContext| {
-        stage(h, cx, StageMove::DockToBar(one));
-        assert!(desks(h, cx).on_screen().is_empty());
+        empty_stage(h, cx, one);
     };
     let shows = |h: &Harness, cx: &mut TestAppContext, what: &str| {
         drawn(h, cx);
@@ -1472,6 +1470,11 @@ fn walk(h: &Harness, cx: &mut TestAppContext, from: &str) {
             let row = w.try_find(row(command.title));
             row.is_some_and(|row| row.visible() && list.contains(&row.bounds().center()))
         });
+        let brings_back = !in_sight
+            && command.title == "Put Square in Bar"
+            && was.current().squares().len() < 2
+            && was.bring_back_last().is_some();
+        let does = is_offered || brings_back;
         if in_sight {
             click_row(h, cx, command.title);
         } else {
@@ -1481,20 +1484,11 @@ fn walk(h: &Harness, cx: &mut TestAppContext, from: &str) {
             // It is left on a desk that was empty.
             leave_composer(h, cx);
         } else {
-            assert_eq!(in_overlay(h, cx), !is_offered, "{}", command.title);
+            assert_eq!(in_overlay(h, cx), !does, "{} from {from}", command.title);
             h.press(cx, "escape", 1);
         }
         let done = desks(h, cx) != was;
-        let brings_back = !in_sight
-            && command.title == "Put Square in Bar"
-            && was.current().squares().len() < 2
-            && was.bring_back_last().is_some();
-        assert_eq!(
-            done,
-            is_offered || brings_back,
-            "{} from {from}",
-            command.title
-        );
+        assert_eq!(done, does, "{} from {from}", command.title);
         assert!(!(is_offered && brings_back));
     }
 }
@@ -1544,7 +1538,7 @@ async fn a_page_is_gone_to_only_where_there_is_one(cx: &mut TestAppContext) {
                 h.press(cx, keys, 1);
                 assert!(in_overlay(h, cx), "{keys}, {what}");
                 h.press(cx, "escape", 1);
-                stage(h, cx, StageMove::DockToBar(tab));
+                empty_stage(h, cx, tab);
                 h.press(cx, keys, 1);
                 assert!(desks(h, cx).on_screen().is_empty(), "{keys}, {what}");
                 stage(h, cx, StageMove::Spread);
@@ -2025,8 +2019,6 @@ async fn the_prompt_is_reached_while_a_page_keeps_tab(cx: &mut TestAppContext) {
     stage(&h, cx, StageMove::Focus(tabs[0]));
     assert!(!is_offered(&h, cx), "another square does");
     stage(&h, cx, StageMove::Close(tabs[0]));
-    stage(&h, cx, StageMove::DockToBar(asks));
-    assert!(desks(&h, cx).on_screen().is_empty());
-    assert_eq!(active(&h, cx), asks);
+    empty_stage(&h, cx, asks);
     assert!(!is_offered(&h, cx));
 }

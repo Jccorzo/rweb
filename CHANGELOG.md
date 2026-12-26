@@ -986,8 +986,11 @@ Nothing is on crates.io; every crate has `publish = false`.
     `secondary-alt-enter` is for one square alone and the stage as it was. The buttons of the mouse that go back and
     forward do so in the square under the pointer;
   - `secondary-shift-t` opens the tab closed last again (`closed`; `docs/BROWSER.md`, "Closed tabs"): the
-    last ten, with their history, the place in each page, the lock, the desk and the place in the bar
-    (`Tabs::to_reopen`, `StageMove::Reopen`, `BrowserTab::reopen`). It is in memory only;
+    last ten, with their history and the place in each page, or their conversation, the lock, the squares
+    they leave out, the desk and the place in the bar (`Tabs::to_reopen`, `StageMove::Reopen`,
+    `BrowserTab::reopen`). It is in memory only. What was locked or left out by the key such a tab had is by
+    the one it has now, and the other way round (`Desks::is_locked`, `Desks::leaves_out`); what was picked of
+    it for a conversation, and what one was told of it, is of the tab it is now (`AiConversation::came_back`);
   - the right button, or `shift-f10`, opens a menu of what it is pressed on (`about`; `docs/BROWSER.md`,
     "The menus of the right button"): a tab in the bar, a page, a link in it. New for it are a tab that goes
     to another desk (`StageMove::MoveToDesk`) and a link that opens in a tab of its own, beside its square
@@ -1089,7 +1092,7 @@ Nothing is on crates.io; every crate has `publish = false`.
     of the next question, with what can be done about it: stop, try again, start another. What a service
     says of an error is in the developer tools of the tab. A reload asks the last question again where that is
     offered, unless it drops an answer that was cut at its longest. What had come of one that failed stays to
-    be read. The field has several lines;
+    be read. The field has several lines, and a press on a chip moves nothing there;
   - what goes with a question is the user's to say, and a line says it before it goes, made of the same
     count as the request (`Tabs::chips`, `Tabs::goes`). Over the internet nothing of an open page goes
     unless its chip was pressed for that conversation: the page that was there then, and no conversation
@@ -1105,7 +1108,7 @@ Nothing is on crates.io; every crate has `publish = false`.
     `secondary-enter` (`Tabs::follow`). The results of a search open one after the other in one square
     beside it, and a link of an answer beside the conversation, which shows where it leads before the user
     follows it. What a locked square opens in another one is locked too, and what was found for a passage is
-    off limits while the square of that is locked. Nothing is fetched ahead for a link in the results of a
+    off limits in every tab while the square of that is locked. Nothing is fetched ahead for a link in the results of a
     search (`Tabs::may_go_with`);
   - what several conversations answered to the same question can be compared, in a panel below the squares
     (`BrowserWindow::compare_answers`): by their words, for which nobody is asked, or by a service. Where
@@ -1134,6 +1137,9 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `apps/rweb-browser`: `https` has the colour of a connection that is protected only once something came
   back from the site, and until then the badge says that there is no page yet (`EngineBadge::meaning`).
 - `apps/rweb-browser`: the second click of a double click on reload does not stop the load any more.
+- `apps/rweb-browser`: a press beside the text of a field, one of the browser's or a line of a page, has the
+  caret in it: it went to a frame that takes no text. A load that is sent on elsewhere, or a page that goes to
+  another one by itself, does not end the typing of an address any more.
 - `apps/rweb-browser`: the row of tabs is one stop of Tab, with keys of its own from there (`around::Step`).
   Every tab was one, and the button that closes it another.
 - `apps/rweb-browser`: the browser's own buttons, tabs, prompts and notices have roles, so assistive

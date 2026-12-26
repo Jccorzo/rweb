@@ -49,6 +49,11 @@ impl Passage {
         self.of.squares.iter().copied()
     }
 
+    /// See [`AiConversation::came_back`].
+    pub(super) fn came_back(&mut self, was: u64, now: u64) {
+        self.of.came_back(was, now);
+    }
+
     /// The question about it: `words`, or, when there are none that anybody sees, [`EXPLAIN`].
     pub fn asked(self, words: &str) -> AiPrompt {
         let has_words = !seen(words).trim().is_empty();

@@ -20,23 +20,46 @@ pub(super) struct FooterRows {
     width: Pixels,
     rows: Vec<(FooterRow, AnyElement)>,
     window: WeakEntity<BrowserWindow>,
-    has_goes: Rc<Cell<bool>>,
+    was: Rc<Cell<Below>>,
+    held: Option<f32>,
+}
+
+/// What a frame drew below the field.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Below {
+    /// There was room for the row on who gets what.
+    pub(super) has_goes: bool,
+    /// How high all of it was, in pixels.
+    pub(super) high: f32,
+}
+
+impl Default for Below {
+    /// Before the first frame.
+    fn default() -> Self {
+        Self {
+            has_goes: true,
+            high: 0.0,
+        }
+    }
 }
 
 impl FooterRows {
-    /// Of a footer of `window` that is `width` wide. `has_goes` is whether the last frame had room for the row
-    /// on who gets what: it is set anew, and another frame is drawn when that changed.
+    /// Of a footer of `window` that is `width` wide. `was` is what the last frame drew below the field: it is
+    /// set anew, and another frame is drawn when there is room for the row on who gets what and there was none,
+    /// or the other way round. With `held` all below the field is that high.
     pub(super) fn new(
         width: Pixels,
         window: WeakEntity<BrowserWindow>,
-        has_goes: Rc<Cell<bool>>,
+        was: Rc<Cell<Below>>,
+        held: Option<f32>,
     ) -> Self {
         let rows = Vec::new();
         Self {
             width,
             rows,
             window,
-            has_goes,
+            was,
+            held,
         }
     }
 
@@ -88,7 +111,11 @@ impl Element for FooterRows {
             (*of, f32::from(high))
         });
         let whole: Vec<_> = whole.collect();
-        let all: f32 = whole.iter().map(|(_, high)| high).sum();
+        let kept = whole.iter().filter(|(of, _)| match self.held {
+            Some(_) => !of.is_below_field(),
+            None => true,
+        });
+        let all = kept.map(|(_, high)| high).sum::<f32>() + self.held.unwrap_or_default();
         let mut style = Style {
             size: size(relative(1.).into(), px(all).into()),
             ..Style::default()
@@ -107,10 +134,20 @@ impl Element for FooterRows {
         cx: &mut App,
     ) -> Vec<f32> {
         let mut at = bounds.origin;
-        let heights = heights(whole, bounds.size.height.into());
-        let mut rows = self.rows.iter().zip(&heights);
-        let has_goes = rows.any(|((of, _), high)| *of == FooterRow::Goes && *high > 0.);
-        if self.has_goes.replace(has_goes) != has_goes {
+        let heights = heights(whole, bounds.size.height.into(), self.held);
+        let below = self.rows.iter().zip(&heights);
+        let below = below.filter(|((of, _), _)| of.is_below_field());
+        let now = below.fold(
+            Below {
+                has_goes: false,
+                high: 0.,
+            },
+            |now, ((of, _), high)| Below {
+                has_goes: now.has_goes || *of == FooterRow::Goes && *high > 0.,
+                high: now.high + high,
+            },
+        );
+        if self.was.replace(now).has_goes != now.has_goes {
             let browser = self.window.clone();
             cx.defer(move |cx| {
                 let _ = browser.update(cx, |_, cx| cx.notify());

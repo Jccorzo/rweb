@@ -175,10 +175,9 @@ async fn the_buttons_say_what_the_stage_goes_back_to(cx: &mut TestAppContext) {
     assert_eq!(all(&h, cx), "Show Tabs Side by Side");
 }
 
-/// A page alone in the window stays there: the key of the bar does nothing with it, and the button on its
-/// header does what it says.
+/// The only page of a desk stays where the user sees it: the key of the bar does nothing with it.
 #[gpui_kit::test]
-async fn the_only_page_is_put_away_by_its_button_alone(cx: &mut TestAppContext) {
+async fn the_only_page_stays_on_the_stage(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let (h, tabs) = squares(cx, &server, &["/draft"]).await;
     click(&h, cx, tabs[0], "draft");
@@ -187,14 +186,6 @@ async fn the_only_page_is_put_away_by_its_button_alone(cx: &mut TestAppContext) 
         assert_eq!(on_stage(&h, cx), tabs, "{keys}");
     }
     assert!(focused(&h, cx, tabs[0], "draft"));
-    for keys in ["secondary-d", "secondary-shift-d"] {
-        push(&h, cx, tabs[0], "dock");
-        assert!(on_stage(&h, cx).is_empty());
-        h.press(cx, keys, 1);
-        rest(&h, cx);
-        assert_eq!(on_stage(&h, cx), tabs, "{keys}");
-        assert!(focused(&h, cx, tabs[0], "draft"));
-    }
 }
 
 #[gpui_kit::test]

@@ -22,7 +22,6 @@
 use std::collections::BTreeSet;
 
 use super::Tabs;
-use super::asking::leaves_out;
 use super::goes::{listed, listed_first};
 use super::typed::quoted;
 use crate::address::host_and_path;
@@ -139,7 +138,9 @@ impl Tabs {
         let quotes = compared.iter().filter_map(|(by, _, conversation)| {
             let mut of = Vec::new();
             for source in conversation.told_for_query() {
-                let told = source.told.iter().filter(|piece| !is_picked(piece));
+                let told = source.told.iter();
+                // Of results the page says what they are for.
+                let told = told.filter(|piece| !is_picked(piece));
                 for one in told.map(|piece| self.quotable(source, piece)) {
                     if !of.contains(&one) {
                         of.push(one);
@@ -199,7 +200,7 @@ impl Tabs {
         let whole: BTreeSet<TabKey> = whole.collect();
         let left_out = |square| {
             let mut compared = told.answers.iter();
-            whole.contains(&square) && compared.any(|tab| leaves_out(&self.desks, *tab, square))
+            whole.contains(&square) && compared.any(|tab| self.desks.leaves_out(*tab, square))
         };
         let kept = |square| {
             self.desks.is_locked(square) || (!told.answers.contains(&square) && left_out(square))

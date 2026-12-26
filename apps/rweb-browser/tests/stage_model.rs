@@ -16,7 +16,7 @@ use rweb::doc::{DocBlock, Document, InlineSpan};
 use rweb_browser::address::Address;
 use rweb_browser::ahead::{Ahead, MayGo, NotAhead};
 use rweb_browser::bsp::{DropAction, MAX_STAGE_TILES, SplitSide, TileRect};
-use rweb_browser::closed::MAX_CLOSED;
+use rweb_browser::closed::{Kept, MAX_CLOSED};
 use rweb_browser::desks::{
     ContextRefused, MobileStageMode, NARROW_PX, StageEffect, StageMove, StageRefused,
 };
@@ -492,8 +492,10 @@ fn a_closed_tab_is_had_again_with_its_history_its_places_and_its_lock() {
     go(&mut tabs, StageMove::Close(1));
     assert_eq!(tabs.closed().len(), 1);
     // Nothing of what ran is kept: only where it went.
-    let kept = tabs.closed().last().unwrap();
-    assert!(kept.history.entries().iter().all(|e| e.page().is_none()));
+    let Kept::History(kept) = &tabs.closed().last().unwrap().kept else {
+        panic!("{:?}", tabs.closed())
+    };
+    assert!(kept.entries().iter().all(|e| e.page().is_none()));
     let mv = tabs.to_reopen().expect("it can be had again");
     let effects = tabs.apply(mv.clone()).unwrap();
     let came = [
@@ -1017,6 +1019,7 @@ fn what_goes_on_in_a_tab_that_is_not_on_screen_is_known() {
     let prompt = tabs.active().prompt().expect("a prompt");
     // On screen its square shows it, and its desk is known to have it wherever it is.
     assert_eq!((tabs.meanwhile(1), tabs.asks_on(0)), (None, true));
+    go(&mut tabs, StageMove::Open { beside: None });
     go(&mut tabs, StageMove::DockToBar(1));
     assert_eq!(tabs.meanwhile(1), Some(Meanwhile::Asks));
     go(&mut tabs, StageMove::SwitchDesk(1));

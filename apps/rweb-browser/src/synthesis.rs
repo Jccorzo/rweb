@@ -558,6 +558,13 @@ pub(crate) fn compared(visible: &[AiSquare<'_>]) -> Vec<(Answerer, u64)> {
     answers.map(|(by, s, _)| (by, s.id)).collect()
 }
 
+/// The conversations of `visible` that were asked the same, whether they have answered or not, whose each is
+/// and the id of its tab: none, or two at the least.
+pub(crate) fn asked_the_same(visible: &[AiSquare<'_>]) -> Vec<(Answerer, u64)> {
+    let same = sharing(visible).into_iter();
+    same.map(|(by, s)| (by, s.id)).collect()
+}
+
 /// Who compared the answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ComparedBy {

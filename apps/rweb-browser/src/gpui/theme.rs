@@ -10,9 +10,9 @@ use std::rc::Rc;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AccessibleAction, App, BorderStyle, Bounds, ClickEvent, Corners, ElementId, Hsla, Pixels, Rgba,
-    Role, SharedString, TestSupportExt as _, Window, canvas, div, fill, outline, point, px, rgba,
-    size,
+    AccessibleAction, App, BorderStyle, Bounds, ClickEvent, Corners, ElementId, Entity, Focusable,
+    Hsla, MouseDownEvent, Pixels, Rgba, Role, SharedString, TestSupportExt as _, Window, canvas,
+    div, fill, outline, point, px, rgba, size,
 };
 
 use crate::bsp::TILE_BORDER_PX;
@@ -169,6 +169,20 @@ where
 /// read it yet.
 pub(super) fn goes_on(click: &ClickEvent) -> bool {
     click.click_count() > 1
+}
+
+/// For an element that has `field` and nothing else in it: a press beside the text of the field is one in it
+/// too. The field alone gives the keyboard to a frame of its own then, which takes no text.
+pub(super) fn has_the_keyboard_go_to<F: Focusable>(
+    field: &Entity<F>,
+) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + use<F> {
+    let field = field.clone();
+    move |_, window, cx| {
+        let field = field.focus_handle(cx);
+        if !field.is_focused(window) {
+            window.focus(&field, cx);
+        }
+    }
 }
 
 /// The colours of what the browser itself says in the place of a page: dark on paper in both looks, as

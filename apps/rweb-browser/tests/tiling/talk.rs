@@ -13,6 +13,7 @@ use crate::service::{Keys, NoKeys, Service, chat};
 use super::asking::{
     answered, ask, click_row, conversation, label, launch, said, shows, window_with,
 };
+use super::no_page::pass;
 use super::*;
 
 /// Waits until the conversation of `tab` stands so, and checks that its square says that, beside the
@@ -147,4 +148,34 @@ async fn a_new_question_leaves_what_the_user_selected_before_it(cx: &mut TestApp
     assert_eq!(selected(cx).trim(), "And at midnight.");
     // That line and the three blocks of the question, and nothing of the answer.
     assert_eq!(now - before, 4);
+}
+
+/// A service that is slow is told from one that hangs: after a while the square says for how long it was
+/// waited for, and goes on counting though nothing comes.
+#[gpui_kit::test]
+async fn a_square_says_how_long_it_waits(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    let part = service.answers(200);
+    launch(&h, cx, "When?", &[ProviderId::Local]);
+    let tab = active(&h, cx);
+    stands(&h, cx, tab, Standing::Waiting).await;
+    // The clock alone has the window draw, and only when it says something else.
+    for (ms, draws, says) in [
+        (4_000, false, "Waiting for Local…"),
+        (1_500, true, "Waiting for Local… 5 s"),
+        (200, false, "Waiting for Local… 5 s"),
+        (1_000, true, "Waiting for Local… 6 s"),
+        (1_000, true, "Waiting for Local… 7 s"),
+    ] {
+        assert_eq!(pass(&h, cx, ms) > 0, draws, "{says}");
+        assert_eq!(label(&h, cx, tab, "answer-stands").unwrap(), says);
+    }
+    part.send(&chat("At noon"));
+    stands(&h, cx, tab, Standing::Answering).await;
+    // The next one is waited for from its own start.
+    click_row(&h, cx, tab, "stop-answer");
+    let _part = service.answers(200);
+    click_row(&h, cx, tab, "ask-again");
+    stands(&h, cx, tab, Standing::Waiting).await;
 }

@@ -242,8 +242,9 @@ pub enum TypingEvent {
     Edit(String),
     /// The user pressed escape, or left the bar without submitting.
     Escape,
-    /// The user submitted and the address was accepted, or the tab navigated by other means
-    /// (a link, back, a page's `Navigator`).
+    /// The user had the tab go somewhere: they submitted and the address was accepted, or went back, or
+    /// loaded the page again. Where a page goes by itself, or the server sends the load on, they go on
+    /// typing.
     Navigated,
     /// The user submitted something that nothing came of.
     Refused {
