@@ -638,7 +638,7 @@ async fn a_page_left_in_a_container_is_gone_back_to_there(cx: &mut TestAppContex
     for percent in [100, 110, 90, 200] {
         let (h, server, tab) = open_page(cx, &long_container()).await;
         resize(&h, cx, 800., 600.);
-        // It was read on in, and 100 of its 300 pixels are above the view.
+        // Its text was read on in it, and 100 of its 300 pixels are above the view.
         wheel(&h, cx, tab, Some("scroll"), 700.);
         let area = in_square(&h, cx, tab, |s, _| s.find("page").bounds());
         let top = place(&h, cx, tab, "scroll").top() - area.top();

@@ -203,7 +203,8 @@ impl Spot {
 /// Where the reader of an area was when its text got another size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Reader {
-    /// That other size. `None`: they came back to the page, and were not at this place then.
+    /// How large the text was then. `None`: they came back to the page, whose history does not say that this
+    /// was the place.
     size: Option<TextSize>,
     /// Where the area was scrolled to.
     place: Place,
@@ -748,8 +749,8 @@ impl Scrolls {
 
     /// The frame draws a text of node `node` with these `lines`, or without any a picture, at `rect` inside the
     /// areas `within`, the innermost first, which it drew before. That may be what their readers are at: what
-    /// is first of it where it shows in all of these. A container that is out of sight itself, or of which only
-    /// what is around its texts is not, is as its reader left it: at the first that it shows by itself.
+    /// is first of it where it shows in all of these. A container with nothing of that in sight, as one that is
+    /// out of sight itself, is as its reader left it: at the first that it shows by itself.
     pub fn drew(
         &mut self,
         node: NodeId,
