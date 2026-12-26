@@ -3222,7 +3222,7 @@ fn a_link_of_an_answer_opens_beside_and_takes_no_strict_cookie() {
     let talk = w.talk(ProviderId::Local);
     let before = w.tabs.desks().clone();
     let why = w.tabs.follow(talk, "https://a.test/x", false, &w.registry);
-    assert!(why.unwrap_err().contains("opened in the system browser"));
+    assert!(why.unwrap_err().starts_with("Opened in the system browser"));
     assert_eq!(browser.opened_outside(), ["https://a.test/x"]);
     assert_eq!(w.tabs.desks(), &before);
 }

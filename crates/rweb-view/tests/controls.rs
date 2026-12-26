@@ -1483,6 +1483,14 @@ fn a_submit_is_taken_with_every_named_control_the_form_has_and_no_other() {
         ]
     );
     assert_eq!(take(vec![field("name", "name", 3, text("four"))]), held);
+    // A control said more than once: the last is what counts, also when it cannot be.
+    let last = |value: ControlValue| {
+        let first = field("name", "name", 3, text("Bo"));
+        let between = field("gift", "gift", 0, ControlValue::Checked(true));
+        take(vec![first, between, field("name", "name", 2, value)])
+    };
+    assert_eq!(last(text("Cy"))[0], field("name", "name", 2, text("Cy")));
+    assert_eq!(last(text("four")), held);
 }
 
 #[test]

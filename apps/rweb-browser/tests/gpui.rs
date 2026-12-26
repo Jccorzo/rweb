@@ -276,6 +276,11 @@ impl Harness {
         self.frame(cx, |_, _| ());
     }
 
+    /// Shows the devtools drawer, or hides it: a command of the menu, with a key of its own.
+    fn toggle_devtools(&self, cx: &mut TestAppContext) {
+        self.press(cx, "secondary-alt-i", 1);
+    }
+
     /// Opens an empty tab, as its row in the menu does.
     fn new_tab(&self, cx: &mut TestAppContext) {
         let new_tab = Box::new(rweb_browser::gpui::NewTab);
@@ -443,7 +448,7 @@ async fn browse_find_and_devtools_against_the_example(cx: &mut TestAppContext) {
     // Devtools on a document page: it came as its content, drawn from its data.
     h.update(cx, |w, cx| w.submit(&format!("{origin}/orders/3"), cx));
     h.ready(cx).await;
-    h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
+    h.toggle_devtools(cx);
     h.frame(cx, |w, _| {
         let network = w.find("devtools-network").label().unwrap_or("").to_owned();
         assert!(network.contains("/orders/3"), "{network}");
@@ -458,7 +463,7 @@ async fn browse_find_and_devtools_against_the_example(cx: &mut TestAppContext) {
         assert!(w.try_find("devtools-edit").is_none());
         assert!(w.try_find("devtools-source").is_none());
     });
-    h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
+    h.toggle_devtools(cx);
 
     // The interactive actions page runs as its guest: devtools say so, and where its module
     // came from; there is still no source.
@@ -467,7 +472,7 @@ async fn browse_find_and_devtools_against_the_example(cx: &mut TestAppContext) {
     });
     h.ready(cx).await;
     assert_eq!(h.update(cx, |w, _| status(w)), "Order #1");
-    h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
+    h.toggle_devtools(cx);
     h.frame(cx, |w, _| {
         let network = w.find("devtools-network").label().unwrap_or("").to_owned();
         assert!(network.contains("/orders/1/actions"), "{network}");
@@ -480,7 +485,7 @@ async fn browse_find_and_devtools_against_the_example(cx: &mut TestAppContext) {
         assert!(w.try_find("devtools-edit").is_none());
         assert!(w.try_find("devtools-console").is_some());
     });
-    h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
+    h.toggle_devtools(cx);
 
     // A real click in the page area goes to the guest; its server function's answer shows.
     h.frame(cx, |w, cx| w.within("page").click("refresh", cx));
@@ -1338,12 +1343,18 @@ async fn a_failed_page_shows_why_and_retry_recovers(cx: &mut TestAppContext) {
     })
     .await;
     h.frame(cx, |w, _| {
-        let error = w.find("url-error").label().unwrap_or("").to_owned();
+        // The header has two words for it, and the page area the rest.
+        assert_eq!(w.find("url-error").label(), Some("Not loaded"));
+        let error = w.find("page-error").label().unwrap_or("").to_owned();
+        assert!(error.contains("app.test"), "{error}");
+    });
+    h.frame(cx, |w, cx| w.click("page-details", cx));
+    h.frame(cx, |w, _| {
+        let error = w.find("page-details-text").label().unwrap_or("").to_owned();
         assert!(error.contains("500") || error.contains("down"), "{error}");
-        assert!(w.try_find("page-error").is_some());
     });
     server.answer("/x", scripted::Answer::frames(&doc_bytes("/x", "Back up")));
-    h.frame(cx, |w, cx| w.click("retry", cx));
+    h.frame(cx, |w, cx| w.click("page-retry", cx));
     h.ready(cx).await;
     assert_eq!(h.document_title(cx), "Back up");
     h.frame(cx, |w, _| assert!(w.try_find("url-error").is_none()));
@@ -2056,7 +2067,7 @@ async fn a_page_driven_by_its_server_end_to_end(cx: &mut TestAppContext) {
     h.ready(cx).await;
 
     // Devtools say who drives it, and the exchange; no module came or was asked for.
-    h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
+    h.toggle_devtools(cx);
     h.frame(cx, |w, _| {
         let network = w.find("devtools-network").label().unwrap_or("").to_owned();
         assert!(network.contains("  events  "), "{network}");
@@ -2065,7 +2076,7 @@ async fn a_page_driven_by_its_server_end_to_end(cx: &mut TestAppContext) {
         let stats = w.find("devtools-stats").label().unwrap_or("").to_owned();
         assert!(stats.contains("page: driven by its server"), "{stats}");
     });
-    h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
+    h.toggle_devtools(cx);
 
     // Its server lets it go: a click loads it again, with a notice, and it works.
     clock.advance(Duration::from_secs(60 * 60));
@@ -2168,14 +2179,14 @@ async fn a_page_driven_by_a_node_server_in_the_window(cx: &mut TestAppContext) {
     })
     .await;
 
-    h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
+    h.toggle_devtools(cx);
     h.frame(cx, |w, _| {
         let network = w.find("devtools-network").label().unwrap_or("").to_owned();
         assert!(!network.contains(" guest module "), "{network}");
         let stats = w.find("devtools-stats").label().unwrap_or("").to_owned();
         assert!(stats.contains("page: driven by its server"), "{stats}");
     });
-    h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
+    h.toggle_devtools(cx);
 
     // It refuses someone who is not signed in, and says so.
     h.click(cx, "empty");
@@ -2571,7 +2582,7 @@ async fn an_image_has_its_box_before_its_bytes_and_its_text_when_it_cannot_be_sh
     asked_ahead(&server);
 
     // Devtools say which could not be shown, and why.
-    h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
+    h.toggle_devtools(cx);
     h.frame(cx, |w, _| {
         let stats = w.find("devtools-stats").label().unwrap_or("").to_owned();
         assert!(stats.contains("image /broken.png: not shown: "), "{stats}");
@@ -2581,7 +2592,7 @@ async fn an_image_has_its_box_before_its_bytes_and_its_text_when_it_cannot_be_sh
         );
         assert!(!stats.contains("image /dot.png"), "{stats}");
     });
-    h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
+    h.toggle_devtools(cx);
 
     // The page no longer shows it: its memory is given back.
     h.frame(cx, |w, cx| {
@@ -2711,7 +2722,7 @@ async fn a_document_with_very_many_images_loads_the_first_ones_a_few_at_a_time_a
     let h = open(cx, Rc::new(server.clone()));
     go(&h, cx, "/doc");
     h.ready(cx).await;
-    h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
+    h.toggle_devtools(cx);
     cx.run_until_parked();
     h.frame(cx, |_, _| ());
     assert_eq!(server.requests.borrow().len(), 1 + 6);
@@ -2995,7 +3006,7 @@ async fn a_link_from_a_page_of_one_module_to_a_page_of_the_other_is_followed(
     })
     .await;
     assert_eq!(running(cx), [about.clone(), delivery.clone()]);
-    h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
+    h.toggle_devtools(cx);
     h.frame(cx, |w, _| {
         let stats = w.find("devtools-stats").label().unwrap_or("").to_owned();
         assert!(
@@ -3323,7 +3334,7 @@ fn every_key_the_browser_binds_is_one_a_page_may_not() {
         "secondary-down",
     ];
     // What the other web browsers do something with, and this one too.
-    let web = ["secondary-?".to_owned(), "secondary-d".to_owned()];
+    let web = ["?", "d", "shift-d", "shift-t"].map(|key| format!("secondary-{key}"));
     let desks = (1..=9).map(|n| format!("secondary-{n}"));
     let web: Vec<String> = web.into_iter().chain(desks).collect();
     // They are bound from this list, so one that is not on it would do nothing.
@@ -3340,19 +3351,48 @@ fn every_key_the_browser_binds_is_one_a_page_may_not() {
             owner == KeyOwner::Browser || scrolls.contains(&keys) || web.iter().any(|k| k == keys);
         assert_eq!(bound, its, "{keys}");
     }
-    // Those that are not bound from it are taken before a page hears of them, and no page can name one.
+    // The others are taken before a page hears of them, and no page can name one: not as it is written
+    // here, nor where control is what `secondary` stands for.
+    let unnamed = [
+        "ctrl-tab",
+        "ctrl-pagedown",
+        "ctrl-shift-tab",
+        "ctrl-pageup",
+        "f5",
+        "f12",
+        "secondary-alt-left",
+        "secondary-alt-right",
+        "secondary-alt-up",
+        "secondary-alt-down",
+        "secondary-alt-enter",
+        "f6",
+        "shift-f6",
+        "shift-f10",
+    ];
+    let parse = rweb_view::behaviour::Shortcut::parse;
+    let mut others = Vec::new();
     for (keys, does) in rweb_browser::gpui::shortcuts() {
         if keys == "secondary-k" {
             // But for this one, by which many pages have the user look for something: it is not bound, and
             // is the browser's only when the page with the focus did not bind it.
-            assert!(rweb_view::behaviour::Shortcut::parse(keys).is_ok());
+            assert!(parse(keys).is_ok());
             continue;
         }
-        let refused = rweb_view::behaviour::Shortcut::parse(keys).expect_err(does);
-        let holds_alt = keys.contains("alt-") && refused == ShortcutError::Malformed;
-        assert!(
-            holds_alt || matches!(refused, ShortcutError::Reserved(_)),
-            "{keys}"
-        );
+        match parse(keys).expect_err(does) {
+            ShortcutError::Reserved(_) => assert!(reserved.iter().any(|(k, _)| *k == keys)),
+            ShortcutError::Malformed => others.push(keys),
+        }
+        let as_secondary = keys.replace("ctrl-", "secondary-");
+        assert!(parse(&as_secondary).is_err(), "{keys}");
     }
+    assert_eq!(others, unnamed);
+    // A page can have the one with Enter without `alt`, and that is another key.
+    let enter = parse("secondary-enter").expect("a key of a page's");
+    let pressed = |other| rweb_view::behaviour::Keystroke {
+        key: "enter",
+        secondary: true,
+        shift: false,
+        other,
+    };
+    assert!(enter.is(&pressed(false)) && !enter.is(&pressed(true)));
 }

@@ -91,7 +91,7 @@ async fn pages(
 }
 
 /// What the document of `tab` has marked, on whatever desk: how many matches, and the current one.
-fn marks(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> (usize, Option<usize>) {
+pub(super) fn marks(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> (usize, Option<usize>) {
     drawn(h, cx);
     h.update(cx, |w, cx| {
         let found = w.document_of(tab).unwrap().read(cx).flow().find_summary();
@@ -2144,7 +2144,7 @@ async fn a_press_while_text_is_composed_for_find_scrolls_nothing(cx: &mut TestAp
     }
 }
 
-/// Escape is for what is over the page first, then for find, then for a selection in the page.
+/// Escape closes what is open first, find too, and then clears a selection.
 #[gpui_kit::test]
 async fn escape_closes_find_from_wherever_the_user_is(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
@@ -2262,27 +2262,6 @@ async fn a_letter_too_many_leaves_the_place(cx: &mut TestAppContext) {
         h.update(cx, |w, cx| w.find_text("row", cx));
         assert_eq!(known(&h, cx, one), was, "{kind:?}");
     }
-}
-
-/// What went wrong with an address has the room of the path, also while find is open.
-#[gpui_kit::test]
-async fn how_much_was_found_takes_nothing_from_what_went_wrong(cx: &mut TestAppContext) {
-    let server = scripted::Server::default();
-    let (h, [one, _]) = articles(cx, &server).await;
-    // The page before stays, with what went wrong with the other in its header.
-    go(&h, cx, &format!("/{}", "never-heard-of".repeat(40)));
-    h.until(cx, "the load to fail", |w, _| {
-        matches!(w.active().load_state(), LoadState::Failed { .. })
-    })
-    .await;
-    drawn(&h, cx);
-    let error = |h: &Harness, cx: &mut TestAppContext| {
-        in_square(h, cx, one, |s, _| s.find("url-error").bounds().size.width)
-    };
-    let was = error(&h, cx);
-    h.update(cx, |w, cx| w.find_text("order", cx));
-    assert_eq!(known(&h, cx, one), Some((3, Some(0))));
-    assert_eq!(error(&h, cx), was);
 }
 
 // --- The marks of a text by itself, which the toolkit draws ------------------------------------

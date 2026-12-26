@@ -41,10 +41,12 @@ pub(super) fn finds(h: &Harness, cx: &mut TestAppContext) -> bool {
 }
 
 /// Presses `key` with no frame but the one that was due anyway before it.
-pub(super) fn press_at_once(h: &Harness, cx: &mut TestAppContext, key: &str) {
+pub(super) fn press_at_once(h: &Harness, cx: &mut TestAppContext, name: &str) {
+    use gpui_kit::test::TestEventExt as _;
     let pressed = cx.update_window(h.window, |_, w, cx| {
-        let key = Keystroke::parse_with_os(key, cx.platform_info().os);
+        let key = Keystroke::parse_with_os(name, cx.platform_info().os);
         w.dispatch_keystroke(key.expect("a key"), cx);
+        w.key_up(name, cx);
     });
     pressed.expect("the window is open");
 }
@@ -118,9 +120,11 @@ async fn escape_closes_one_thing_at_a_time(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let (h, tabs) = squares(cx, &server, &["/layers", "/draft"]).await;
     let [one, two] = tabs[..] else { panic!() };
-    // A dialog of the page, find, and an overlay over both.
-    click(&h, cx, one, "ask");
+    // Find, a dialog of the page that has the focus, and an overlay over both.
+    h.update(cx, |w, cx| w.apply_stage(StageMove::Focus(one), cx))
+        .unwrap();
     h.press(cx, "secondary-f", 1);
+    click(&h, cx, one, "ask");
     toggle(&h, cx);
     let open = |h: &Harness, cx: &mut TestAppContext| {
         let dialog = draws(h, cx, one, "sheet");
@@ -408,15 +412,19 @@ async fn nothing_of_the_pointer_goes_through_an_overlay(cx: &mut TestAppContext)
         s.scroll("page", ScrollDelta::Pixels(point(px(0.), px(-300.))), cx)
     });
     assert_eq!(down(&h, cx), was);
-    // A press on what is in it does nothing, another button no more, and a click beside it closes it.
+    // A press on what is in it does nothing, and a click beside it closes it, with any button.
     let words = h.frame(cx, |w, _| w.find("engine-info").bounds()).origin;
     press_at(&h, cx, words + point(px(4.), px(4.)));
     assert!(popover(&h, cx) && in_overlay(&h, cx));
-    mouse(&h, cx, press, MouseButton::Right, true);
-    mouse(&h, cx, press, MouseButton::Right, false);
-    assert!(popover(&h, cx));
-    press_at(&h, cx, press);
-    assert!(!popover(&h, cx));
+    for button in [MouseButton::Right, MouseButton::Left] {
+        for down in [true, false] {
+            assert!(popover(&h, cx), "{button:?}");
+            mouse(&h, cx, press, button, down);
+        }
+        assert!(!popover(&h, cx) && !in_overlay(&h, cx), "{button:?}");
+        toggle(&h, cx);
+    }
+    toggle(&h, cx);
     assert_eq!(active(&h, cx), one);
     assert_eq!(text(&h, cx, two, "n"), "0");
     assert!(draws(&h, cx, one, "choices"), "it was not pressed beside");
@@ -533,7 +541,7 @@ fn popover_in(h: &Harness, cx: &mut TestAppContext, width: f32, height: f32) -> 
 }
 
 #[gpui_kit::test]
-async fn the_engine_popover_is_below_the_toolbar_of_its_square(cx: &mut TestAppContext) {
+async fn the_engine_popover_is_below_the_header_of_its_square(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let (h, tabs) = squares(cx, &server, &["/draft", "/tall"]).await;
     let near = |a: Pixels, b: Pixels| (a - b).abs() <= px(1.);

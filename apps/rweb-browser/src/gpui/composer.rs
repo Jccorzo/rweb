@@ -17,14 +17,14 @@ use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Entity, EntityInputHandler as _, FocusHandle, FontWeight,
-    Rgba, SharedString, Subscription, TestSupportExt as _, Window, div, px,
+    Rgba, Role, SharedString, Subscription, TestSupportExt as _, Window, div, px,
 };
 use rweb_runtime::transport::Fetcher;
 
 use super::overlays::MARGIN_PX;
 use super::stage::{Before, window_rect};
 use super::stops::{Parts, Stops};
-use super::theme::{Colors, of_chrome, on_paper};
+use super::theme::{Colors, of_chrome, on_paper, told};
 use super::topbar::ring;
 use super::{BrowserWindow, has_focus, is_composing};
 use crate::address::Address;
@@ -216,13 +216,12 @@ impl BrowserWindow {
     }
 
     /// Opens the composer: the one way it opens. It is empty, or has what was typed when the user left it,
-    /// all of it selected. Find and the comparison close, so that Escape closes the composer and nothing
-    /// before it. One that is open stays as it is.
+    /// all of it selected. The comparison closes: it is about the squares that what is asked now takes the
+    /// place of. One that is open stays as it is.
     pub fn open_composer(&mut self, cx: &mut Context<Self>) {
         if self.composer_open() {
             return;
         }
-        self.close_find(cx);
         self.close_comparison(cx);
         self.set_overlay(Some(Overlay::Composer), cx);
         if let Some(composer) = &mut self.composer {
@@ -492,7 +491,8 @@ impl BrowserWindow {
         );
         let on_fresh_desk = pill_part(fresh.clone(), "On a fresh desk".into(), on, colors)
             .track_focus(&stops.focus(&fresh, cx))
-            .aria_selected(on)
+            .role(Role::CheckBox)
+            .aria_toggled(on.into())
             .px(px(10.))
             .child("On a fresh desk")
             .on_click(cx.listener(|this, _, _, cx| this.choose_fresh_desk(cx)));
@@ -510,8 +510,8 @@ impl BrowserWindow {
         if let Some(launch) = &instead {
             let id = SharedString::from(INSTEAD);
             let says = SharedString::from(says_instead(launch));
-            let button = div().id(id.clone()).test_support().aria_label(says.clone());
-            let button = of_chrome(button, colors)
+            let button = div().id(id.clone()).test_support().role(Role::Button);
+            let button = of_chrome(button.aria_label(says.clone()), colors)
                 .track_focus(&stops.focus(&id, cx))
                 .w_full()
                 .min_w_0()
@@ -542,6 +542,7 @@ impl BrowserWindow {
         let go = div()
             .id("composer-go")
             .test_support()
+            .role(Role::Button)
             .aria_label(verb.clone());
         let go = of_chrome(go, colors)
             .track_focus(&composer.go)
@@ -600,6 +601,7 @@ impl BrowserWindow {
         let panel = div()
             .id("composer")
             .test_support()
+            .role(Role::Dialog)
             .aria_label("Search or ask")
             // Nothing behind it takes the focus by a press on it.
             .occlude()
@@ -703,14 +705,15 @@ impl BrowserWindow {
         before: Before,
         cx: &mut Context<Self>,
     ) -> Result<Vec<TabKey>, String> {
-        let Launched { moved, opens } = launched.map_err(|why| why.to_string())?;
-        for (tab, way) in moved.flights {
-            // Nothing is drawn that flies: what goes to the stage is there.
-            if way == FlightDir::ToStage {
+        let Launched { mut moved, opens } = launched.map_err(|why| why.to_string())?;
+        if cx.reduce_motion() {
+            // Nothing flies: what goes to the stage is there.
+            let flights = std::mem::take(&mut moved.flights).into_iter();
+            for (tab, _) in flights.filter(|(_, way)| *way == FlightDir::ToStage) {
                 self.tabs.landed(tab);
             }
         }
-        self.carry_out(moved.effects, before, cx);
+        self.carry_out(moved, before, cx);
         self.refocus = true;
         let mut conversations = Vec::new();
         for (tab, target) in opens {
@@ -757,7 +760,8 @@ fn service_pill(
     let pick = service_id("composer", id);
     let button = pill_part(pick.clone(), says.clone(), on, colors)
         .track_focus(&stops.focus(&pick, cx))
-        .aria_selected(on)
+        .role(Role::CheckBox)
+        .aria_toggled(on.into())
         .pl(px(8.))
         .pr(px(if is_alone { 8. } else { 1. }))
         .child(says)
@@ -802,8 +806,8 @@ fn pill_part(
     on: bool,
     colors: Colors,
 ) -> impl StatefulInteractiveElement + Styled + ParentElement + IntoElement {
-    let button = div().id(id).test_support().aria_label(says);
-    of_chrome(button, colors)
+    let button = div().id(id).test_support().role(Role::Button);
+    of_chrome(button.aria_label(says), colors)
         .focus_visible(move |s| s.shadow(ring(colors)))
         .h_full()
         .flex()
@@ -819,6 +823,6 @@ pub(super) fn line(
     color: Rgba,
 ) -> impl Styled + IntoElement {
     let says = says.into();
-    let line = div().id(id).test_support().aria_label(says.clone());
+    let line = told(div().id(id).test_support(), says.clone());
     line.text_color(color).child(says)
 }

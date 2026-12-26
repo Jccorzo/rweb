@@ -20,6 +20,14 @@ pub(super) async fn html_squares_of(
     cx: &mut TestAppContext,
     server: &scripted::Server,
 ) -> (Harness, [(TabKey, ScriptedSurface); 2]) {
+    html_tabs(cx, server).await
+}
+
+/// The same with `N` squares, the last one active.
+pub(super) async fn html_tabs<const N: usize>(
+    cx: &mut TestAppContext,
+    server: &scripted::Server,
+) -> (Harness, [(TabKey, ScriptedSurface); N]) {
     let factory = ScriptedFactory::new();
     let maker = factory.clone();
     let h = open_made(
@@ -34,7 +42,7 @@ pub(super) async fn html_squares_of(
         },
     );
     let mut open = Vec::new();
-    for path in ["/1", "/2"] {
+    for path in (1..=N).map(|n| format!("/{n}")) {
         if !open.is_empty() {
             stage(&h, cx, StageMove::Open { beside: None });
         }
@@ -216,7 +224,7 @@ async fn a_web_view_that_comes_on_the_screen_shows_in_its_place(cx: &mut TestApp
         assert!(!first.is_visible(), "it was not placed yet");
         assert!(second.is_visible(), "the other stays");
     });
-    drawn(&h, cx);
+    rest(&h, cx);
     assert!(first.is_visible() && first.bounds().width < wide.width / 1.9);
     let calls = first.take_calls();
     let shown = calls.iter().position(|c| *c == Call::SetVisible(true));

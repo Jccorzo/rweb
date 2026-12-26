@@ -18,8 +18,9 @@
 //! A paragraph or heading is one text of the document engine ([`TextView`]): its runs wrap as
 //! one flow. A link in it, or a box that is one, is the browser's: a click or Enter follows it
 //! as a document's link is followed (`BrowserWindow::follow`), the pointer resting on it
-//! fetches it ahead, and the page is sent nothing. An image has its box from its first frame,
-//! and shows in it its pixels or, when it cannot, the text that stands for it.
+//! fetches it ahead, the right button opens its menu (`about.rs`), and the page is sent nothing. An
+//! image has its box from its first frame, and shows in it its pixels or, when it cannot, the text that
+//! stands for it.
 //!
 //! A scroll container is a box around an `Area`, and a long list the rows it holds with empty
 //! room between them for the others, so each is at its place among all the list has
@@ -53,8 +54,8 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, BoxShadow, Context, ElementId, Entity, EntityInputHandler as _, FocusHandle,
-    Focusable as _, FontWeight, ObjectFit, Role, SharedString, StyleRefinement, Subscription,
-    TestSupportExt as _, WeakEntity, Window, canvas, div, img, px, rgba,
+    Focusable as _, FontWeight, MouseButton, ObjectFit, Role, SharedString, StyleRefinement,
+    Subscription, TestSupportExt as _, WeakEntity, Window, canvas, div, img, px, rgba,
 };
 use rweb_flow::flat::style as text_style;
 use rweb_flow::gpui::{TextView, TextViews};
@@ -532,6 +533,20 @@ impl Page<'_> {
         }
     }
 
+    /// The text field `field`, which has a menu of its own: the right button opens none of the page there.
+    /// It is a function of its own for the stack, as those that draw the blocks of a text.
+    fn with_own_menu(&self, field: AnyElement) -> gpui_kit::Div {
+        let tab = self.tab;
+        let pressed = self
+            .cx
+            .listener(move |w, _, _, _| w.right_pressed_on(tab, None));
+        div()
+            .flex_1()
+            .min_w_0()
+            .on_mouse_down(MouseButton::Right, pressed)
+            .child(field)
+    }
+
     /// The text of node `id`, which the page shows. Each that [`PageFrame::shown_texts`] tells of is
     /// drawn through here and no other text is, so what is counted is what is marked.
     fn shown_text(&self, id: NodeId, words: Words) -> AnyElement {
@@ -825,7 +840,7 @@ impl Page<'_> {
             .flex()
             .flex_row()
             .gap(px(4.))
-            .child(div().flex_1().min_w_0().child(field));
+            .child(self.with_own_menu(field));
         if required {
             d = d.child(div().text_color(rgba(crate::page::ALERT_TEXT)).child("*"));
         }
@@ -1052,7 +1067,11 @@ impl Link {
         };
         let beside = follow.clone();
         let (hovered, rests_on) = (self.window.clone(), self.href.clone());
+        let (asked, about) = (self.window.clone(), self.href.clone());
         d.cursor_pointer()
+            .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                let _ = asked.update(cx, |w, _| w.right_pressed_on(tab, Some(&about)));
+            })
             .on_click(move |event, _, cx| follow(event.modifiers().secondary(cx), cx))
             .on_aux_click(move |event, _, cx| {
                 if event.is_middle_click() {

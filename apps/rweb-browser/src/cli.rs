@@ -689,15 +689,39 @@ pub fn cache_dir() -> Option<PathBuf> {
 }
 
 fn cache_dir_from(env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    dir_from(env, "Caches", "LOCALAPPDATA", "XDG_CACHE_HOME", ".cache")
+}
+
+/// Where the browser keeps what is the user's: `<platform data dir>/rweb`
+/// (`~/Library/Application Support/rweb` on macOS, `$XDG_DATA_HOME/rweb` or `~/.local/share/rweb`
+/// elsewhere on Unix, `%APPDATA%\rweb` on Windows). `None` when the platform says nothing (no home).
+pub fn data_dir() -> Option<PathBuf> {
+    data_dir_from(&|k| std::env::var_os(k))
+}
+
+fn data_dir_from(env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let (mac, unix) = ("Application Support", ".local/share");
+    dir_from(env, mac, "APPDATA", "XDG_DATA_HOME", unix)
+}
+
+/// The browser's folder in the one of the platform that is `mac` in the user's library on macOS, that
+/// variable `windows` names on Windows, and elsewhere variable `xdg`, else `unix` in the user's home.
+fn dir_from(
+    env: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    mac: &str,
+    windows: &str,
+    xdg: &str,
+    unix: &str,
+) -> Option<PathBuf> {
     let nonempty = |k: &str| env(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     let base = if cfg!(target_os = "macos") {
-        nonempty("HOME").map(|h| h.join("Library").join("Caches"))
+        nonempty("HOME").map(|h| h.join("Library").join(mac))
     } else if cfg!(windows) {
-        nonempty("LOCALAPPDATA")
+        nonempty(windows)
     } else {
-        nonempty("XDG_CACHE_HOME")
+        nonempty(xdg)
             .filter(|p| p.is_absolute())
-            .or_else(|| nonempty("HOME").map(|h| h.join(".cache")))
+            .or_else(|| nonempty("HOME").map(|h| h.join(unix)))
     };
     base.filter(|p| p.is_absolute()).map(|b| b.join("rweb"))
 }
@@ -1039,6 +1063,46 @@ mod tests {
                 cache_dir_from(&env(&[("HOME", "/home/a"), ("XDG_CACHE_HOME", "/c")])),
                 Some(PathBuf::from("/c/rweb"))
             );
+        }
+    }
+
+    #[test]
+    fn data_dirs() {
+        let dir = |pairs: &'static [(&'static str, &'static str)]| {
+            data_dir_from(&move |k: &str| {
+                let mut pairs = pairs.iter();
+                let value = pairs.find(|(n, _)| *n == k).map(|(_, v)| *v);
+                value.map(std::ffi::OsString::from)
+            })
+        };
+        assert_eq!(dir(&[]), None);
+        assert_eq!(dir(&[("HOME", "relative")]), None);
+        assert_eq!(dir(&[("HOME", ""), ("XDG_DATA_HOME", "")]), None);
+        assert_eq!(dir(&[("APPDATA", "relative")]), None);
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                dir(&[("HOME", "/Users/a"), ("XDG_DATA_HOME", "/d")]),
+                Some(PathBuf::from("/Users/a/Library/Application Support/rweb"))
+            );
+        } else if cfg!(windows) {
+            assert_eq!(
+                dir(&[("APPDATA", r"C:\Users\a\AppData\Roaming")]),
+                Some(PathBuf::from(r"C:\Users\a\AppData\Roaming\rweb"))
+            );
+        } else {
+            let at_home = Some(PathBuf::from("/home/a/.local/share/rweb"));
+            assert_eq!(dir(&[("HOME", "/home/a")]), at_home);
+            for not_absolute in ["", "relative"] {
+                let not_absolute: &'static str = not_absolute;
+                let env = move |k: &str| match k {
+                    "HOME" => Some("/home/a".into()),
+                    "XDG_DATA_HOME" => Some(not_absolute.into()),
+                    _ => None,
+                };
+                assert_eq!(data_dir_from(&env), at_home, "{not_absolute:?}");
+            }
+            let given = &[("HOME", "/home/a"), ("XDG_DATA_HOME", "/d")];
+            assert_eq!(dir(given), Some(PathBuf::from("/d/rweb")));
         }
     }
 }

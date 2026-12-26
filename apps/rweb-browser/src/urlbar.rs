@@ -54,6 +54,14 @@ impl Badge {
             }
         }
     }
+
+    /// What it means on a tab that `is_reached` or not ([`EngineBadge::meaning`]).
+    pub fn meaning(self, is_reached: bool) -> String {
+        match self {
+            Self::Engine(engine) => engine.meaning(is_reached).to_owned(),
+            Self::Service(_) => self.description(),
+        }
+    }
 }
 
 /// Which engine shows a page.
@@ -87,6 +95,16 @@ impl EngineBadge {
         match self {
             Self::Rust => "Rust page, shown by the Rust engine",
             Self::Html => "HTML page, shown by the system web view",
+        }
+    }
+
+    /// What it means on a tab that `is_reached` or not ([`crate::tab::BrowserTab::is_reached`]): before
+    /// that there is no page, and it only says which engine is asked for one.
+    pub fn meaning(self, is_reached: bool) -> &'static str {
+        match self {
+            _ if is_reached => self.description(),
+            Self::Rust => "No page yet: the Rust engine is asked first",
+            Self::Html => "No page yet: the system web view is asked for it",
         }
     }
 }
@@ -157,7 +175,7 @@ pub enum UrlBar {
         /// How far it has come.
         progress: Progress,
     },
-    /// The load failed: why, with a retry.
+    /// The load failed.
     Failed {
         /// Why.
         error: String,
@@ -176,13 +194,13 @@ impl UrlBar {
                     progress: *progress,
                 },
                 LoadState::Failed { error, .. } => Self::Failed {
-                    error: error.to_string(),
+                    error: sentence(&error.to_string()),
                 },
                 LoadState::Crashed { reason, .. } => Self::Failed {
-                    error: reason.clone(),
+                    error: sentence(reason),
                 },
                 LoadState::Blocked { reason, .. } => Self::Failed {
-                    error: reason.to_string(),
+                    error: sentence(&reason.to_string()),
                 },
                 LoadState::Blank
                 | LoadState::Conversation
@@ -190,11 +208,6 @@ impl UrlBar {
                 | LoadState::Ready { .. } => Self::Idle,
             },
         }
-    }
-
-    /// Whether the bar offers a retry: a load failed or crashed.
-    pub fn offers_retry(&self) -> bool {
-        matches!(self, Self::Failed { .. })
     }
 }
 
@@ -272,9 +285,46 @@ impl Typing {
     }
 }
 
+/// What went wrong, as the browser says it to the user: `why` as a sentence, without the marks around what
+/// is code to who wrote it.
+pub fn sentence(why: &str) -> String {
+    let why = why.trim();
+    let first = why.split(' ').next().unwrap_or_default();
+    let mut said = why.replace('`', "");
+    // An address, or a name, stays as it is written.
+    if first.chars().all(|c| c.is_ascii_lowercase())
+        && let Some(letter) = said.get_mut(..1)
+    {
+        letter.make_ascii_uppercase();
+    }
+    if !said.is_empty() && !said.ends_with(['.', '!', '?', ':']) {
+        said.push('.');
+    }
+    said
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_went_wrong_is_said_in_a_sentence() {
+        for (why, said) in [
+            (
+                "the page did not load: no route",
+                "The page did not load: no route.",
+            ),
+            ("`a b` is no host", "a b is no host."),
+            (
+                "https://a.test/ has a bad port",
+                "https://a.test/ has a bad port.",
+            ),
+            ("It was not shown.", "It was not shown."),
+            ("  ", ""),
+        ] {
+            assert_eq!(sentence(why), said);
+        }
+    }
     use crate::address::Address;
     use rweb_runtime::tab::TabError;
     use rweb_runtime::transport::{FetchError, FetchErrorKind, LoadError};
@@ -307,7 +357,6 @@ mod tests {
         );
         let bar = UrlBar::of(&t, &failed);
         assert!(matches!(&bar, UrlBar::Failed { error } if error.contains("no route")));
-        assert!(bar.offers_retry());
 
         // Typing wins over the load; focusing again keeps what was typed.
         t.apply(TypingEvent::Focus {
@@ -371,6 +420,10 @@ mod tests {
         assert_eq!(EngineBadge::of(Some(Engine::Web)), Some(EngineBadge::Html));
         assert_eq!(EngineBadge::Html.label(), "HTML");
         assert!(EngineBadge::Html.description().contains("web view"));
+        for badge in [EngineBadge::Rust, EngineBadge::Html] {
+            assert_eq!(badge.meaning(true), badge.description());
+            assert!(badge.meaning(false).starts_with("No page yet"));
+        }
         assert!(Progress::Page.percent() > Progress::Fetching.percent());
     }
 

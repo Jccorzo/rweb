@@ -107,12 +107,11 @@ impl BrowserWindow {
             s.focus(window, cx);
             s.select_all(window, cx);
         });
-        // Its field has the focus now, and not the square that an overlay left it to.
-        self.refocus = false;
         if !self.find_is_open() {
             let query = self.find_input.read(cx).value().to_string();
             self.find_text(&query, cx);
         }
+        self.focus_is_placed();
         cx.notify();
     }
 
@@ -158,9 +157,11 @@ impl BrowserWindow {
     }
 
     /// Closes find, and what it marked goes with its row, on every desk: this is the one way find
-    /// closes. If its field had the focus, the active square has it with the next frame.
+    /// closes. If its field or a button beside that had the focus, the active square has it with the next
+    /// frame.
     pub fn close_find(&mut self, cx: &mut Context<Self>) {
         self.tabs.apply_find(StageFindEvent::Close);
+        self.refocus |= self.seen_in_find;
         self.find_told = Telling::default();
         self.unmark(cx);
         cx.notify();
@@ -411,9 +412,12 @@ impl BrowserWindow {
                 )
                 .children(total.left_out().map(|pages| format!("\u{a0}· {pages}")))
         });
-        // Where there is no hit to go to they are no stops of Tab.
+        // The buttons follow the field in the order of Tab. Where there is no hit to go to they are no
+        // stops of it.
         let step = |id, sign, label, forward| {
-            let button = chrome_button(id, sign, label, colors).role(Role::Button);
+            let button = chrome_button(id, sign, label, colors)
+                .tab_index(0)
+                .role(Role::Button);
             let go = cx.listener(move |this, _, _, cx| this.find_step(forward, cx));
             match hits {
                 true => button.on_click(go).into_any_element(),
@@ -424,6 +428,7 @@ impl BrowserWindow {
             div()
                 .id("find-bar")
                 .test_support()
+                .track_focus(&self.find_focus)
                 .flex_none()
                 .h(px(FIND_PX))
                 .overflow_hidden()
@@ -466,6 +471,7 @@ impl BrowserWindow {
                 .child(step("find-next", "↓", "Next hit (Enter)", true))
                 .child(
                     chrome_button("find-close", "×", "Close find (Esc)", colors)
+                        .tab_index(0)
                         .role(Role::Button)
                         .on_click(cx.listener(|this, _, _, cx| this.close_find(cx))),
                 )

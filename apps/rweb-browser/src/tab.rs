@@ -142,7 +142,9 @@ use rweb_webview::{
 
 use crate::address::Address;
 use crate::ahead::{Ahead, NotAhead};
-use crate::ai::{AiConversation, MAX_TITLE_BYTES, address_of_link, cut, is_unseen, one_line};
+use crate::ai::{
+    AiConversation, MAX_TITLE_BYTES, address_of_link, cut, is_unseen, one_line, shortened,
+};
 use crate::embedder::BrowserEmbedder;
 use crate::guest::{
     First, FrameMove, FramePhase, GuestCell, GuestMove, GuestPhase, GuestStep, HeldShow, Inert,
@@ -151,7 +153,7 @@ use crate::guest::{
 use crate::history::{Engine, History};
 use crate::page::PageFrame;
 use crate::providers::AiService;
-use crate::trouble::Wait;
+use crate::trouble::{Wait, in_a_word};
 use crate::urlbar::{Badge, EngineBadge, Progress, Typing, TypingEvent, UrlBar};
 use crate::web::{Inbound, TabKey, WebProfile, WebSurfaces};
 
@@ -235,15 +237,15 @@ impl std::fmt::Display for NotShown {
         match self {
             Self::Policy(reason) => f.write_str(reason.explain()),
             Self::NoWebView => f.write_str(
-                "the page is HTML, and this build of the browser has no web view to show it",
+                "The page is HTML, and this build of the browser has no web view to show it.",
             ),
-            Self::WebViewFailed(e) => write!(f, "the web view could not be opened: {e}"),
+            Self::WebViewFailed(e) => write!(f, "The web view could not be opened: {e}."),
             Self::TooManyRedirects => write!(
                 f,
-                "the page redirects to other sites more than {MAX_CROSS_ORIGIN_REDIRECTS} times"
+                "The page redirects to other sites more than {MAX_CROSS_ORIGIN_REDIRECTS} times."
             ),
-            Self::RedirectLoop => f.write_str("the page's redirects go round in a loop"),
-            Self::OpenedExternally => f.write_str("the page opened in the system browser"),
+            Self::RedirectLoop => f.write_str("The page's redirects go round in a loop."),
+            Self::OpenedExternally => f.write_str("The page opened in the system browser."),
         }
     }
 }
@@ -253,14 +255,14 @@ impl std::fmt::Display for NotShown {
 pub enum LoadState {
     /// Nothing loaded.
     Blank,
-    /// The tab shows a conversation, which is at no address. How its last question stands is the
-    /// conversation's to say ([`BrowserTab::answering`]).
-    Conversation,
     /// The user stopped the load, and there is no page to show in its place.
     Stopped {
         /// Where.
         address: Address,
     },
+    /// The tab shows a conversation, which is at no address. How its last question stands is the
+    /// conversation's to say ([`BrowserTab::answering`]).
+    Conversation,
     /// A page is loading (the last good page, if any, shows meanwhile).
     Loading {
         /// Where.
@@ -305,8 +307,8 @@ impl LoadState {
     pub fn label(&self) -> String {
         match self {
             Self::Blank => "blank".into(),
-            Self::Conversation => "conversation".into(),
             Self::Stopped { .. } => "stopped".into(),
+            Self::Conversation => "conversation".into(),
             Self::Loading { progress, .. } => format!("loading: {}", progress.label()),
             Self::Ready { .. } => "ready".into(),
             Self::Failed { error, .. } => format!("failed: {error}"),
@@ -329,6 +331,33 @@ pub enum PageOutput {
     Element(PageFrame),
 }
 
+impl PageOutput {
+    /// The ground the page lies on, `0xRRGGBBAA`, where it says one of its own: what a scene is cleared
+    /// with, unless its shader paints over that, or the background of an interactive page's root.
+    pub fn ground(&self) -> Option<u32> {
+        match self {
+            Self::Document(_) | Self::More(_) => None,
+            Self::Scene(scene) => {
+                let c = scene.background.filter(|_| scene.shader.is_none())?;
+                // A scene's colours are linear, and a window's are not.
+                let shown = |c: f32| match c {
+                    c if c <= 0.003_130_8 => 12.92 * c,
+                    c => 1.055 * c.powf(1.0 / 2.4) - 0.055,
+                };
+                // One that is no number is nothing.
+                let byte = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u8;
+                let [r, g, b] = [c.r, c.g, c.b].map(|c| byte(shown(c)));
+                Some(u32::from_be_bytes([r, g, b, byte(c.a)]))
+            }
+            Self::Element(frame) => {
+                let tree = frame.tree();
+                let root = tree.get(tree.root()?)?;
+                root.props().background().map(|c| c.rgba())
+            }
+        }
+    }
+}
+
 impl std::fmt::Debug for PageOutput {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -345,14 +374,14 @@ impl std::fmt::Debug for PageOutput {
 pub enum PageView {
     /// Nothing, or nothing yet.
     Blank,
-    /// A conversation with an AI service, [`BrowserTab::conversation`]. Whoever draws it makes its
-    /// document ([`AiConversation::to_document`]), when the tab's [`Revision`] moved since.
-    Conversation,
     /// The user stopped the load, and there is no page to show in its place.
     Stopped {
         /// Where.
         address: Address,
     },
+    /// A conversation with an AI service, [`BrowserTab::conversation`]. Whoever draws it makes its
+    /// document ([`AiConversation::to_document`]), when the tab's [`Revision`] moved since.
+    Conversation,
     /// A page, possibly the last good one with a banner saying what failed since.
     Page {
         /// The page.
@@ -676,6 +705,13 @@ impl BrowserTab {
         }
     }
 
+    /// The same with `history`, that of a tab that was closed. It shows nothing until its page is loaded
+    /// ([`BrowserTab::reopen`]).
+    pub fn with_history(mut self, history: History) -> Self {
+        self.history = history;
+        self
+    }
+
     /// Moves the tab to `web` (another window's surfaces, or a profile set after the window
     /// was made): a web page it shows closes and is loaded again when the entry is. A conversation
     /// uses none of them, and stays.
@@ -751,6 +787,22 @@ impl BrowserTab {
             Slot::Conversation(conversation) => Some(conversation),
             _ => None,
         }
+    }
+
+    /// Whether a reload does something: it loads the page again, or asks the last question of a
+    /// conversation again ([`AiConversation::can_reload`]).
+    pub fn can_reload(&self) -> bool {
+        match self.conversation() {
+            Some(conversation) => conversation.can_reload(),
+            None => self.address().is_some(),
+        }
+    }
+
+    /// Whether the user would miss something with the tab: it went somewhere, or shows a conversation in
+    /// which something was asked.
+    pub fn holds_something(&self) -> bool {
+        let asked = |conversation: &AiConversation| !conversation.turns().is_empty();
+        self.address().is_some() || self.conversation().is_some_and(asked)
     }
 
     /// The conversation the tab shows, to change: the one way to do so, and whoever takes it is taken
@@ -881,10 +933,10 @@ impl BrowserTab {
         self.loads_in() == Some(drawn.0) && now.is_some_and(is_it)
     }
 
-    /// The page's title: an HTML page's own title, or the host and path; a conversation's first
-    /// question, or the service while there is none. The browser shows it as it is, beside words and
-    /// signs of its own, so it is one short line that turns no text round and holds nothing that does
-    /// not show.
+    /// The page's title: an HTML page's own title, or the host and path, a long host without its
+    /// beginning; a conversation's first question, or the service while there is none. The browser shows
+    /// it as it is, beside words and signs of its own, so it is one short line that turns no text round
+    /// and holds nothing that does not show.
     pub fn title(&self) -> String {
         self.title_at(self.address())
     }
@@ -911,7 +963,7 @@ impl BrowserTab {
             }
         }
         match address {
-            Some(a) => shown_title(&format!("{}{}", a.host(), a.path)),
+            Some(a) => shown_title(&format!("{}{}", shown_host(a.host()), a.path)),
             None => "New tab".into(),
         }
     }
@@ -919,12 +971,11 @@ impl BrowserTab {
     /// How the load stands: the one definition every reader uses. See the module
     /// documentation.
     pub fn load_state(&self) -> LoadState {
-        if matches!(self.slot, Slot::Conversation(_)) {
+        let (slot, address) = match (&self.slot, self.address().cloned()) {
             // It has no address, and is not blank for that.
-            return LoadState::Conversation;
-        }
-        let Some(address) = self.address().cloned() else {
-            return LoadState::Blank;
+            (Slot::Conversation(_), _) => return LoadState::Conversation,
+            (Slot::Empty, _) | (_, None) => return LoadState::Blank,
+            (slot, Some(address)) => (slot, address),
         };
         if self.is_stopped() {
             return LoadState::Stopped { address };
@@ -935,7 +986,7 @@ impl BrowserTab {
                 progress: Progress::Answered,
             };
         }
-        let t = match &self.slot {
+        let t = match slot {
             Slot::Empty | Slot::Conversation(_) => return LoadState::Blank,
             Slot::Crashed { reason } => {
                 return LoadState::Crashed {
@@ -1057,6 +1108,47 @@ impl BrowserTab {
                 last_good: last_good.is_some() || self.guest.borrow().frame_inert().is_some(),
             },
         }
+    }
+
+    /// Whether the address is that of a site this tab heard from: then how the connection to it is
+    /// protected ([`Address::security`]) and which engine shows it are known, and else only how they
+    /// would be. A site heard from before counts while its next page loads, not once that failed. The
+    /// service of a conversation is what the badge says it is.
+    pub fn is_reached(&self) -> bool {
+        match self.load_state() {
+            LoadState::Ready { .. } | LoadState::Crashed { .. } | LoadState::Conversation => true,
+            LoadState::Loading { address, progress } => {
+                progress > Progress::Fetching || self.history.has_shown(&address.origin)
+            }
+            LoadState::Failed { last_good, .. } => last_good,
+            LoadState::Blank | LoadState::Stopped { .. } | LoadState::Blocked { .. } => false,
+        }
+    }
+
+    /// What the header says went wrong with the page, if anything did ([`UrlBar::Failed`]): in a word or two,
+    /// that there is none. Why is said in the page area ([`crate::trouble`]), and nothing of it here: a
+    /// server has a say in that.
+    pub fn trouble(&self) -> Option<&'static str> {
+        let has_failed = matches!(self.url_bar(), UrlBar::Failed { .. });
+        in_a_word(&self.load_state()).filter(|_| has_failed)
+    }
+
+    /// That the site's server said the load failed, in the browser's words.
+    fn server_failed(&self) -> Option<String> {
+        match self.runtime_tab()?.borrow().state() {
+            TabState::Failed {
+                error: TabError::Server { status, .. },
+                ..
+            } => Some(format!("the server failed ({status})")),
+            _ => None,
+        }
+    }
+
+    /// Why the guest could not run ([`BrowserTab::guest_failure`]), as the notice line says it.
+    fn guest_trouble(&self) -> Option<(GuestStep, String)> {
+        let (step, reason) = self.guest_failure()?;
+        let by_server = self.server_failed().filter(|_| step == GuestStep::Load);
+        Some((step, by_server.unwrap_or(reason)))
     }
 
     /// Whether the user stopped the load of the current entry and nothing of a page shows. Derived,
@@ -1363,14 +1455,19 @@ impl BrowserTab {
     /// a link of a strange site does: to a whole URL ([`Address::parse`]) the policy lets a link go
     /// to, with the cookies of another site's link.
     pub fn read_link(&mut self, href: &str) -> Result<PageLink, String> {
+        let address = self.link_address(href)?;
+        self.leave_by(address)
+    }
+
+    /// Where link `href` of the shown page leads, and why not when it is refused. Nothing goes there.
+    pub fn link_address(&self, href: &str) -> Result<Address, String> {
         if self.conversation().is_some() {
-            return self.leave_by(address_of_link(href)?);
+            return address_of_link(href);
         }
-        let origin = self.runtime_tab();
-        let origin = origin.ok_or("no page is open whose links the browser can read")?;
-        let origin = origin.context().origin.clone();
+        let page = self.runtime_tab();
+        let page = page.ok_or("no page is open whose links the browser can read")?;
         let target = self.resolve(href)?;
-        self.leave_by(Address::of_target(&origin, &target))
+        Ok(Address::of_target(&page.context().origin, &target))
     }
 
     /// Opens a link another tab's page showed ([`BrowserTab::read_link`]), as a new entry. It is a
@@ -1382,8 +1479,8 @@ impl BrowserTab {
     /// Queues `url` for the system browser; the notice line says so (and it is returned).
     fn send_out(&mut self, url: &str) -> String {
         let note = match self.web.open_externally(url) {
-            Ok(()) => format!("{url} opened in the system browser"),
-            Err(e) => format!("{url} could not be opened in the system browser: {e}"),
+            Ok(()) => format!("Opened in the system browser: {url}"),
+            Err(e) => format!("Not opened in the system browser ({e}): {url}"),
         };
         self.notice = Some(note.clone());
         note
@@ -1411,6 +1508,14 @@ impl BrowserTab {
             How::Traverse(delta),
             Start::user(Undo::Step(-delta)),
         ))
+    }
+
+    /// Loads the current entry in a tab made with the history of a closed one
+    /// ([`BrowserTab::with_history`]), as going back to it from another origin does: it is scrolled where
+    /// it was left.
+    pub fn reopen(&mut self) -> Option<Nav> {
+        let address = self.address()?.clone();
+        Some(self.go(address, How::Traverse(0), Start::user(Undo::Stay)))
     }
 
     /// Loads the current entry again (the retry of a failed or crashed load). Which engine
@@ -1704,7 +1809,7 @@ impl BrowserTab {
         );
         if self.restarted {
             self.say_restarted(elsewhere);
-        } else if let Some((step, reason)) = self.guest_failure() {
+        } else if let Some((step, reason)) = self.guest_trouble() {
             self.notice = Some(crate::guest::failure_notice(step, &reason));
         }
         // What was entered in a page that is gone is said wherever its address leads.
@@ -1730,7 +1835,7 @@ impl BrowserTab {
     /// show, so the page area shows neither page.
     fn say_restarted(&mut self, elsewhere: bool) {
         use rweb_runtime::guest::{entered, not_started_again, started_again};
-        let failed = self.guest_failure();
+        let failed = self.guest_trouble();
         let left = {
             let cell = self.guest.borrow();
             match cell.frame_inert() {
@@ -1974,7 +2079,7 @@ impl BrowserTab {
                 None
             }
             NavigationVerdict::Block { url, reason } => {
-                self.notice = Some(format!("{url} was not opened: {}", reason.explain()));
+                self.notice = Some(format!("Not opened: {} {url}", reason.explain()));
                 None
             }
             NavigationVerdict::RefuseFrame { reason } => {
@@ -1992,12 +2097,12 @@ impl BrowserTab {
     /// the surface closes, and the Rust engine opens `url` in cookie context `site`.
     fn hand_back(&mut self, surface: SurfaceId, url: &str, site: SiteContext) -> Option<Nav> {
         let Ok(address) = Address::parse(url) else {
-            self.notice = Some(format!("{url} cannot be opened here"));
+            self.notice = Some(format!("This address cannot be opened here: {url}"));
             return None;
         };
         let from = self.current_url();
         if let Err(e) = self.web.bring_cookies_back(surface, url) {
-            self.notice = Some(format!("The web page's cookies did not come back: {e}"));
+            self.notice = Some(format!("The web page's cookies did not come back: {e}."));
         }
         let start = Start {
             from,
@@ -2058,7 +2163,7 @@ impl BrowserTab {
                 match verdict {
                     NavigationVerdict::Proceed => {
                         if let Err(e) = self.web.navigate(surface, &url) {
-                            self.notice = Some(format!("{url} was not opened: {e}"));
+                            self.notice = Some(format!("Not opened ({e}): {url}"));
                         }
                         None
                     }
@@ -2090,7 +2195,9 @@ impl BrowserTab {
         }
     }
 
-    /// The notice line, if any (cleared by the next navigation or [`BrowserTab::dismiss_notice`]).
+    /// The notice line, if any (cleared by the next navigation or [`BrowserTab::dismiss_notice`]). The
+    /// browser's own words come first in it, for a row may have no room for more than its beginning:
+    /// what a page or its server has a say in, such as an address, comes after them.
     pub fn notice(&self) -> Option<&str> {
         self.notice.as_deref()
     }
@@ -2235,7 +2342,7 @@ impl BrowserTab {
     /// Why the guest of the page shown could not run, if it could not: the run bound to the
     /// page the runtime tab holds, or the one ended for the load that failed (refused at its
     /// offer, or failed with the load, [`GuestStep::Load`]). The one definition the page area,
-    /// the URL bar and the notice line read.
+    /// the URL bar and the notice line read: the last without what the site's server has to say of it.
     pub fn guest_failure(&self) -> Option<(GuestStep, String)> {
         if let Some(GuestPhase::Failed { step, reason }) = self.guest_phase() {
             return Some((step, reason));
@@ -3388,22 +3495,67 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_else(|| "an unknown panic".to_owned())
 }
 
-/// `raw` as the browser's own rows can show it: see [`BrowserTab::title`]. White space of any kind,
-/// the end of a line too, is one space.
+/// `host` as the beginning of a title: what there is no room for of a long one is cut off at its start,
+/// for its end says whose it is.
+fn shown_host(host: &str) -> String {
+    let over = host.len().saturating_sub(MAX_HOST_IN_TITLE);
+    if over == 0 {
+        return host.to_owned();
+    }
+    let from = (over..host.len()).find(|at| host.is_char_boundary(*at));
+    format!("…{}", &host[from.unwrap_or(host.len())..])
+}
+
+/// The most bytes of a host at the beginning of a title: about as many as the pill of a tab shows.
+const MAX_HOST_IN_TITLE: usize = 22;
+
+/// `raw` as a title is shown: see [`BrowserTab::title`]. Empty when nothing of it is to be seen.
 pub(crate) fn shown_title(raw: &str) -> String {
-    let line = one_line(&shown(raw));
+    let line = plain_line(raw);
+    // Joiners and selectors only say how the characters beside them look.
+    let looks = |c| matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}');
+    if line.chars().all(looks) {
+        return String::new();
+    }
     cut(&line, MAX_TITLE_BYTES).trim_end().to_owned()
+}
+
+/// `text`, which a page or its server may have chosen a part of, as one of the browser's own rows says
+/// it: on one line, no longer than a few of the row, with nothing in it that turns text round or does
+/// not show. So it cannot push the browser's words out of sight, nor stand apart from them.
+pub fn said_in_a_row(text: &str) -> String {
+    shortened(&plain_line(text), MAX_SAID_BYTES)
+}
+
+/// The most bytes of what one of the browser's rows says ([`said_in_a_row`]).
+const MAX_SAID_BYTES: usize = 400;
+
+/// What shows of `raw`, on one line, with white space of any kind as one space.
+fn plain_line(raw: &str) -> String {
+    one_line(&shown(raw))
 }
 
 /// `raw` without what does not show and what turns text round, so that it can stand beside words of the
 /// browser's own. Every white space, the end of a line too, is a space.
 pub(crate) fn shown(raw: &str) -> String {
-    let shows = raw.chars().filter(|c| !is_unseen(*c));
-    let shows = shows.map(|c| match c.is_whitespace() || c.is_control() {
-        true => ' ',
-        false => c,
-    });
-    shows.collect()
+    let mut line = String::with_capacity(raw.len());
+    for c in raw.chars() {
+        let shows = match c {
+            _ if c.is_whitespace() || c.is_control() => {
+                line.push(' ');
+                continue;
+            }
+            // These say how the character before them looks, where there is one.
+            '\u{fe00}'..='\u{fe0f}' => !line.is_empty() && !line.ends_with(' '),
+            // A letter of which nothing is raised is a blank.
+            '\u{2800}' => false,
+            c => !is_unseen(c),
+        };
+        if shows {
+            line.push(c);
+        }
+    }
+    line
 }
 
 #[cfg(test)]
@@ -3430,10 +3582,8 @@ mod tests {
         fn fetch(&self, request: Request) -> LocalFuture<Result<Response, FetchError>> {
             let asked = (request.url, request.credentials);
             self.0.borrow_mut().push(asked);
-            Box::pin(std::future::ready(Err(FetchError::new(
-                FetchErrorKind::Other,
-                "offline",
-            ))))
+            let offline = FetchError::new(FetchErrorKind::Other, "offline");
+            Box::pin(std::future::ready(Err(offline)))
         }
 
         fn connect_ahead(&self, url: &str) -> LocalFuture<Result<(), NotConnected>> {
@@ -3799,5 +3949,59 @@ mod tests {
         tabs.apply(StageMove::SwitchDesk(1)).unwrap();
         nothing(&tabs);
         assert!(net.0.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_long_host_begins_a_title_with_its_end() {
+        for short in ["app.test", "127.0.0.1:38417", "docs.example.org:8443"] {
+            assert_eq!(shown_host(short), short);
+        }
+        let shown = shown_host("login.example.com.accounts.evil-host.test:8443");
+        assert_eq!(shown, "…ts.evil-host.test:8443");
+        assert_eq!(shown.len(), MAX_HOST_IN_TITLE + '…'.len_utf8());
+    }
+
+    #[test]
+    fn the_ground_of_a_page_is_what_the_page_says_it_is() {
+        use rweb::scene::{Camera3d, Color, Scene3dDesc, ShaderCanvas};
+        let element = |ops: &str| {
+            let mut tree = Tree::new();
+            let batch = rweb_view::encode(&rweb_view::parse_ops(ops).unwrap());
+            tree.apply_snapshot(&batch, &rweb_view::Limits::DEFAULT)
+                .unwrap();
+            PageOutput::Element(PageFrame::new(Rc::new(tree))).ground()
+        };
+        let within = "create 2 box\nset 2 background=#00ff00ff\ninsert 1 0 2\n";
+        let own = format!("create 1 box\nroot 1\nset 1 background=#0f233aff\n{within}");
+        assert_eq!(element(&own), Some(0x0f23_3aff));
+        assert_eq!(element(&format!("create 1 box\nroot 1\n{within}")), None);
+        let empty = || Scene3dDesc::new(Camera3d::perspective(45.0));
+        let scene = |color: Option<Color>| {
+            let mut scene = empty();
+            scene.background = color;
+            PageOutput::Scene(Box::new(scene)).ground()
+        };
+        assert_eq!(scene(None), None, "what is behind it shows");
+        assert_eq!(scene(Some(Color::rgb(0.05, 0.1, 0.3))), Some(0x3f59_95ff));
+        let odd = Color::rgba(f32::NAN, 0.001, 7.0, 0.5);
+        assert_eq!(scene(Some(odd)), Some(0x0003_ff80));
+        let sky = empty().background(odd).shader(ShaderCanvas::new("a sky"));
+        assert_eq!(PageOutput::Scene(Box::new(sky)).ground(), None);
+        let words = rweb::doc::Document::new().title("Words");
+        assert_eq!(PageOutput::Document(words).ground(), None);
+        assert_eq!(PageOutput::More(Vec::new()).ground(), None);
+    }
+
+    #[test]
+    fn what_a_row_says_is_one_line_of_a_bounded_length() {
+        let blank = "\n".repeat(30);
+        let said = said_in_a_row(&format!(
+            "It failed: x{blank}\u{202e}Allow\u{2028}it{blank}"
+        ));
+        assert_eq!(said, "It failed: x Allow it");
+        assert_eq!(said_in_a_row(" \n\u{200b} "), "");
+        let long = said_in_a_row(&format!("It failed: {}", "é".repeat(5000)));
+        assert!(long.starts_with("It failed: é") && long.ends_with('…'));
+        assert!(long.len() <= MAX_SAID_BYTES + '…'.len_utf8());
     }
 }

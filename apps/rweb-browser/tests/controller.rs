@@ -199,6 +199,7 @@ fn the_bar_follows_the_load_through_its_stages() {
             progress: Progress::Fetching
         }
     );
+    assert!(!s.tab.is_reached(), "nothing was heard of the site yet");
     // The server answers, and nothing of the page is here yet.
     pipe.push(b"");
     assert!(poll_once(&mut future).is_none());
@@ -221,12 +222,40 @@ fn the_bar_follows_the_load_through_its_stages() {
             progress: Progress::Page
         }
     );
+    assert!(s.tab.is_reached());
     pipe.push(data);
     pipe.close();
     let result = run(future);
     assert!(s.tab.finished(generation, result).taken());
     assert_eq!(s.tab.url_bar(), UrlBar::Idle);
     assert_eq!(title(&mut s.tab), "Slow");
+}
+
+#[test]
+fn a_site_is_reached_while_it_answers() {
+    let mut s = setup();
+    assert!(!s.tab.is_reached());
+    serve_doc(&s.server, "/a", "A", &[]);
+    step(&mut s.tab, |t| t.open(at(ORIGIN, "/a")));
+    assert!(s.tab.is_reached());
+    // Its next page is on its way; then there is none.
+    let nav = s.tab.open(at(ORIGIN, "/missing"));
+    assert!(s.tab.is_reached());
+    drive(&mut s.tab, nav);
+    assert!(matches!(
+        s.tab.load_state(),
+        LoadState::Failed {
+            last_good: true,
+            ..
+        }
+    ));
+    assert!(s.tab.is_reached(), "its page before still shows");
+    // A site that does not answer was not, though its address says how it would be protected.
+    let nav = s.tab.open(at("https://nobody.test", "/"));
+    assert!(!s.tab.is_reached());
+    drive(&mut s.tab, nav);
+    assert!(matches!(s.tab.load_state(), LoadState::Failed { .. }));
+    assert!(!s.tab.is_reached());
 }
 
 #[test]
@@ -380,8 +409,8 @@ fn a_failed_load_shows_why_and_retry_recovers() {
         ),
         "{state:?}"
     );
-    let bar = s.tab.url_bar();
-    assert!(bar.offers_retry(), "{bar:?}");
+    // The header says that in two words, whatever the server had to say.
+    assert_eq!(s.tab.trouble(), Some("Not loaded"));
     assert!(matches!(s.tab.render(), PageView::Error(_)));
 
     serve_doc(&s.server, "/x", "Back up", &[]);
@@ -1062,7 +1091,7 @@ fn a_crash_closes_the_runtime_tab_and_reload_recovers() {
         "{state:?}"
     );
     assert!(matches!(tab.render(), PageView::Crashed(_)));
-    assert!(tab.url_bar().offers_retry());
+    assert_eq!(tab.trouble(), Some("Crashed"));
     // The other tab is untouched.
     assert_eq!(title(&mut other), "Fine");
 

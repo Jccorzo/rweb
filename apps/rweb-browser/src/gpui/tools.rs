@@ -1,13 +1,15 @@
 //! What the browser says of a page to who asks: the engine popover and the devtools drawer.
 
+use std::time::Duration;
+
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, FontWeight, SharedString, TestSupportExt as _, Window, div, px,
+    AnyElement, Context, FontWeight, Role, SharedString, TestSupportExt as _, Window, div, px,
 };
 
 use super::BrowserWindow;
 use super::stops::Parts;
-use super::theme::{DEVTOOLS_PX, chrome_button};
+use super::theme::chrome_button;
 use crate::devtools::{Snapshot, bytes_text};
 use crate::urlbar::{Badge, EngineBadge};
 use crate::web::TabKey;
@@ -23,7 +25,9 @@ impl BrowserWindow {
     ) -> Option<AnyElement> {
         let tab = self.tabs.tab(id)?;
         let badge = tab.badge();
-        let what = badge.map_or("No page".to_owned(), Badge::description);
+        let what = badge.map_or("No page".to_owned(), |badge| {
+            badge.meaning(tab.is_reached())
+        });
         let line = Snapshot::of(tab).engine_line();
         let colors = self.colors();
         let inspector = cfg!(debug_assertions)
@@ -51,6 +55,7 @@ impl BrowserWindow {
         let popover = div()
             .id("engine-info")
             .test_support()
+            .role(Role::Dialog)
             .aria_label(label)
             .flex()
             .flex_col()
@@ -66,10 +71,15 @@ impl BrowserWindow {
             .track_scroll(&self.stops.scroll)
             .occlude()
             .children(parts);
-        self.below_toolbar(id, popover, window)
+        self.below_header(id, popover, window)
     }
 
-    pub(super) fn render_devtools(&self, window: &Window) -> Option<AnyElement> {
+    pub(super) fn render_devtools(
+        &self,
+        now: Duration,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if !self.devtools.is_open() {
             return None;
         }
@@ -101,12 +111,14 @@ impl BrowserWindow {
         if let Some(ui) = self.ui.get(&self.active_id()) {
             stats.extend(ui.images.failures());
         }
+        stats.extend(self.no_site_icon(self.active_id()));
         let mut diagnostics: Vec<String> = s.error.iter().cloned().collect();
         diagnostics.extend(s.diagnostics.iter().map(|d| d.to_string()));
         let lines = |id: &'static str, label: &'static str, items: Vec<String>| {
             div()
                 .id(id)
                 .test_support()
+                .role(Role::Group)
                 .aria_label(SharedString::from(items.join("\n")))
                 .flex()
                 .flex_col()
@@ -122,11 +134,10 @@ impl BrowserWindow {
             div()
                 .id("devtools")
                 .test_support()
-                .map(|d| match self.is_framed() {
-                    true => d.flex_none().h(px(self.drawer_px(window))),
-                    // It gives way to the rows of the one square.
-                    false => d.h(px(DEVTOOLS_PX)),
-                })
+                .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)))
+                .h(px(self.drawer_px(window)))
+                // It gives way to the rows of a square that is alone.
+                .when(self.is_framed(now), |d| d.flex_none())
                 .flex()
                 .flex_row()
                 .gap(px(8.))

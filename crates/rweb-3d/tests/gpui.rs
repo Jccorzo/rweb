@@ -200,6 +200,62 @@ fn dragging_orbits_the_camera(cx: &mut TestAppContext) {
     assert!(d1 < d0, "{d0} -> {d1}");
 }
 
+/// An embedder that stops drawing the view while a button is held ends the drag: the release is not
+/// heard, and the pointer goes on over something else.
+#[gpui_kit::test]
+fn a_drag_that_was_ended_turns_and_picks_nothing_more(cx: &mut TestAppContext) {
+    let (handle, view) = open(cx, source(), 64 << 20, false);
+    view.update(cx, |v, cx| v.set_scene(&scene(), cx));
+    frame(cx, handle);
+    let middle = point(px(W / 2.), px(H / 2.));
+    let press = |cx: &mut TestAppContext| {
+        let press = MouseDownEvent {
+            button: MouseButton::Left,
+            position: middle,
+            click_count: 1,
+            ..Default::default()
+        };
+        cx.update_window(any(handle), |_, window, cx| {
+            window.dispatch_event(press.to_platform_input(), cx);
+        })
+        .unwrap();
+    };
+    let to = |cx: &mut TestAppContext, x: f32| {
+        let moves = MouseMoveEvent {
+            position: middle + point(px(x), px(0.)),
+            pressed_button: Some(MouseButton::Left),
+            ..Default::default()
+        };
+        cx.update_window(any(handle), |_, window, cx| {
+            window.dispatch_event(moves.to_platform_input(), cx);
+        })
+        .unwrap();
+        view.read_with(cx, |v, _| v.viewport().orbit().unwrap().eye())
+    };
+    let still = to(cx, 0.);
+    press(cx);
+    let turned = to(cx, 40.);
+    assert_ne!(turned, still);
+    view.update(cx, |v, cx| v.end_drag(cx));
+    assert_eq!(to(cx, 80.), turned);
+    // Ended before it was a drag, it is no click either.
+    press(cx);
+    view.update(cx, |v, cx| v.end_drag(cx));
+    let release = MouseUpEvent {
+        button: MouseButton::Left,
+        position: middle,
+        click_count: 1,
+        ..Default::default()
+    };
+    cx.update_window(any(handle), |_, window, cx| {
+        window.dispatch_event(release.to_platform_input(), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let events = cx.read(|cx| handle.read(cx).unwrap().events.clone());
+    assert!(events.is_empty(), "{events:?}");
+}
+
 #[gpui_kit::test]
 fn a_click_picks_the_model_under_the_pointer(cx: &mut TestAppContext) {
     let (handle, view) = open(cx, source(), 64 << 20, false);

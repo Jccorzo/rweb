@@ -6,11 +6,16 @@
 //! component takes its colours from one theme for the whole program, which the fields of pages use
 //! too.
 
+use std::rc::Rc;
+
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    BorderStyle, Bounds, ElementId, Hsla, PathBuilder, Pixels, Rgba, SharedString,
-    TestSupportExt as _, Window, canvas, div, outline, point, px, rgba, size,
+    AccessibleAction, App, BorderStyle, Bounds, ClickEvent, Corners, ElementId, Hsla, Pixels, Rgba,
+    Role, SharedString, TestSupportExt as _, Window, canvas, div, fill, outline, point, px, rgba,
+    size,
 };
+
+use crate::bsp::TILE_BORDER_PX;
 
 /// How high the bar is while it is above or below the stage, in pixels.
 pub(super) const BAR_PX: f32 = 40.0;
@@ -19,17 +24,14 @@ pub(super) const BAR_PX: f32 = 40.0;
 pub(super) const FIND_PX: f32 = 36.0;
 
 /// How wide the bar is while it is a rail left or right of the stage, in pixels.
-pub(super) const RAIL_PX: f32 = 210.0;
+pub(super) const RAIL_PX: f32 = crate::desks::RAIL_PX;
 
 /// How high the header of a square is, in pixels.
 pub(super) const HEADER_PX: f32 = 34.0;
 
-/// How wide the frame of a square is that is one of several, in pixels.
-pub(super) const FRAME_PX: f32 = 1.0;
-
 /// How high a square is at least for what its page asks to be answered there, in pixels: below its header
 /// an answer shows whole.
-pub(super) const ASKING_PX: f32 = HEADER_PX + 2.0 * FRAME_PX + 26.0;
+pub(super) const ASKING_PX: f32 = HEADER_PX + 2.0 * TILE_BORDER_PX + 26.0;
 
 /// How high the devtools drawer is where there is room for it, in pixels.
 pub(super) const DEVTOOLS_PX: f32 = 300.0;
@@ -69,6 +71,7 @@ impl Look {
         match self {
             Self::Dark => Colors {
                 stage: rgba(0x0808_0aff),
+                dots: rgba(0xffff_ff14),
                 chrome: rgba(0x1010_13ff),
                 raised: rgba(0x1919_1eff),
                 line: rgba(0xffff_ff1f),
@@ -80,6 +83,7 @@ impl Look {
             },
             Self::Light => Colors {
                 stage: rgba(0xeaea_efff),
+                dots: rgba(0x0909_0b1f),
                 chrome: rgba(0xffff_ffff),
                 raised: rgba(0xf0f0_f4ff),
                 line: rgba(0x0909_0b21),
@@ -99,6 +103,8 @@ impl Look {
 pub(super) struct Colors {
     /// What the squares lie on.
     pub stage: Rgba,
+    /// The dots on that.
+    pub dots: Rgba,
     /// The ground of the bar and of the browser's rows.
     pub chrome: Rgba,
     /// What stands out from it: a prompt, a popover, what the pointer is on.
@@ -132,6 +138,39 @@ where
         .cursor_pointer()
 }
 
+/// Has `line` be what it `says` in words to who cannot see it. Without a role nobody is told of it, and a label
+/// is called what its value is.
+pub(super) fn told<E: StatefulInteractiveElement>(line: E, says: impl Into<SharedString>) -> E {
+    let says = says.into();
+    line.role(Role::Label)
+        .aria_label(says.clone())
+        .aria_value(says)
+}
+
+/// Has `button` do what it `does` for assistive technology too, wherever it is. GPUI presses it for that with
+/// the pointer, in the middle of it: where that is scrolled or cut out of sight, something else is there.
+pub(super) fn does<E, F>(button: E, does: F) -> E
+where
+    E: StatefulInteractiveElement,
+    F: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+{
+    let does = Rc::new(does);
+    let told = does.clone();
+    button
+        .on_click(move |click, window, cx| does(click, window, cx))
+        .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+            // As with a key: where the pointer is does not matter, and it is no double click.
+            told(&ClickEvent::default(), window, cx);
+        })
+}
+
+/// Whether `click` goes on with the one before it, as the second one of a double click does. A button
+/// whose first click puts another one in its place has that one do nothing for the second: nobody has
+/// read it yet.
+pub(super) fn goes_on(click: &ClickEvent) -> bool {
+    click.click_count() > 1
+}
+
 /// The colours of what the browser itself says in the place of a page: dark on paper in both looks, as
 /// a page is.
 pub(super) fn on_paper() -> Colors {
@@ -144,8 +183,9 @@ fn button(
     label: impl Into<SharedString>,
     colors: Colors,
 ) -> impl StatefulInteractiveElement + Styled + ParentElement + IntoElement {
-    let button = div().id(id).test_support().aria_label(label.into());
-    of_chrome(button, colors)
+    // Without a role nobody is told of it who cannot see it, whatever its label is.
+    let button = div().id(id).test_support().role(Role::Button);
+    of_chrome(button.aria_label(label.into()), colors)
         .flex_none()
         .rounded(px(5.))
         .hover(move |s| s.bg(colors.line))
@@ -196,9 +236,21 @@ pub(super) enum Icon {
     },
 }
 
+impl Icon {
+    /// The id of what it is drawn on.
+    fn id(self) -> &'static str {
+        match self {
+            Self::Spread => "icon-spread",
+            Self::Alone => "icon-alone",
+            Self::Shield { on: true } => "icon-shield-on",
+            Self::Shield { on: false } => "icon-shield",
+        }
+    }
+}
+
 /// `icon` in the colour of the text around it.
 pub(super) fn icon(icon: Icon) -> impl IntoElement {
-    canvas(
+    let sign = canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {
             let color = window.text_style().color;
@@ -212,8 +264,9 @@ pub(super) fn icon(icon: Icon) -> impl IntoElement {
                 Icon::Shield { on } => paint_shield(bounds, on, color, window),
             }
         },
-    )
-    .size(px(14.))
+    );
+    let drawn_on = div().id(icon.id()).test_support().size(px(14.));
+    drawn_on.child(sign.size_full())
 }
 
 /// The outline of a square with sides of `side` pixels, at `at` in `bounds`.
@@ -230,21 +283,20 @@ fn paint_square(
     window.paint_quad(line.corner_radii(px(side / 5.)));
 }
 
+/// A box that is round below. It is no path: the first one of a window has its graphics made ready for
+/// paths, which the first page would wait for.
 fn paint_shield(bounds: Bounds<Pixels>, filled: bool, color: Hsla, window: &mut Window) {
-    let mut shield = match filled {
-        true => PathBuilder::fill(),
-        false => PathBuilder::stroke(px(1.2)),
+    let at = bounds.origin + point(px(1.5), px(1.));
+    let at = Bounds::new(at, size(px(11.), px(12.)));
+    let corners = Corners {
+        top_left: px(2.),
+        top_right: px(2.),
+        bottom_right: px(5.5),
+        bottom_left: px(5.5),
     };
-    let at = |x: f32, y: f32| bounds.origin + point(px(x), px(y));
-    shield.move_to(at(7., 0.8));
-    shield.line_to(at(12.4, 2.8));
-    shield.line_to(at(12.4, 6.8));
-    shield.curve_to(at(7., 13.4), at(12., 11.2));
-    shield.curve_to(at(1.6, 6.8), at(2., 11.2));
-    shield.line_to(at(1.6, 2.8));
-    shield.close();
-    // A path that cannot be made is a sign less, and the button is there all the same.
-    if let Ok(path) = shield.build() {
-        window.paint_path(path, color);
-    }
+    let shield = match filled {
+        true => fill(at, color),
+        false => outline(at, color, BorderStyle::Solid),
+    };
+    window.paint_quad(shield.corner_radii(corners));
 }

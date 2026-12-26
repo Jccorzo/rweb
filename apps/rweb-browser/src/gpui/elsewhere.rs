@@ -3,7 +3,7 @@
 //! Nothing goes before one is pressed.
 
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, SharedString, TestSupportExt as _, div, px};
+use gpui_kit::{Context, Role, SharedString, TestSupportExt as _, div, px};
 
 use super::BrowserWindow;
 use super::composer::{line, service_id};
@@ -44,8 +44,8 @@ impl BrowserWindow {
                 Offer::Beside(_) => "beside",
             };
             let stop: SharedString = service_id(kind, service);
-            let button = div().id(stop.clone()).test_support().aria_label(label);
-            let button = of_chrome(button, colors)
+            let button = div().id(stop.clone()).test_support().role(Role::Button);
+            let button = of_chrome(button.aria_label(label), colors)
                 .track_focus(&self.stops.focus(&stop, cx))
                 .flex_none()
                 .px(px(6.))

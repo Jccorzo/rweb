@@ -42,7 +42,7 @@ use rweb_webview::BlockReason;
 
 use crate::address::Address;
 use crate::ai::{MAX_TITLE_BYTES, cut, shortened};
-use crate::tab::{MAX_CROSS_ORIGIN_REDIRECTS, NotShown, shown};
+use crate::tab::{LoadState, MAX_CROSS_ORIGIN_REDIRECTS, NotShown, shown};
 
 /// The most bytes shown of what a server said of an error.
 pub const MAX_SERVER_SAID_BYTES: usize = 300;
@@ -215,13 +215,13 @@ impl Trouble {
             // Nothing is offered that leads around it.
             FetchErrorKind::Certificate => Self::new(
                 format!("The connection to {host} is not secure"),
-                format!("The site could not prove that it is {host}. Nothing was sent."),
+                format!("The site could not prove that it is {host}. Nothing was sent to it."),
             )
             .for_good(),
             FetchErrorKind::Unreadable => Self::no_page(address),
             FetchErrorKind::Redirect => Self::new(
                 NOT_OPENED,
-                "The way to it leads to no page that this browser opens.",
+                "The site sends this browser on, but never to a page it can open.",
             )
             .for_good(),
             // `Other`, and any kind that these words do not know.
@@ -403,6 +403,31 @@ pub fn is_not_secure(error: &TabError) -> bool {
     matches!(error, LoadError::Fetch(e) if e.kind() == FetchErrorKind::Certificate)
 }
 
+/// What the header says of a load that ended without its page: a word or two in the place of the path,
+/// the same whoever failed. `None` while there is nothing to say. The page area has the rest.
+pub fn in_a_word(load: &LoadState) -> Option<&'static str> {
+    Some(match load {
+        LoadState::Failed { error, .. } if is_not_secure(error) => "Not secure",
+        // It shows as far as it came.
+        LoadState::Failed {
+            error: TabError::Cut(_),
+            ..
+        } => "Not complete",
+        // The page from before still shows.
+        LoadState::Failed {
+            last_good: true, ..
+        } => "Not updated",
+        LoadState::Failed { .. } => "Not loaded",
+        LoadState::Blocked { .. } => "Not opened",
+        LoadState::Crashed { .. } => "Crashed",
+        LoadState::Blank
+        | LoadState::Conversation
+        | LoadState::Loading { .. }
+        | LoadState::Stopped { .. }
+        | LoadState::Ready { .. } => return None,
+    })
+}
+
 /// `path` as a sentence has it: one short line.
 fn short(path: &str) -> String {
     shortened(&shown(path), MAX_TITLE_BYTES)
@@ -511,6 +536,33 @@ mod tests {
         TabError::Load { path, error }
     }
 
+    #[test]
+    fn a_header_says_in_a_word_or_two_how_a_load_ended() {
+        let address = at("https://a.test/x");
+        let request = |kind| load(LoadError::Fetch(FetchError::new(kind, "no route")));
+        for (error, last_good, word) in [
+            (request(FetchErrorKind::Other), false, "Not loaded"),
+            (request(FetchErrorKind::Other), true, "Not updated"),
+            (request(FetchErrorKind::Certificate), false, "Not secure"),
+            (request(FetchErrorKind::Certificate), true, "Not secure"),
+            (server(500, "https://bank.example"), false, "Not loaded"),
+            (TabError::Cut("closed".to_owned()), true, "Not complete"),
+        ] {
+            let load = LoadState::Failed {
+                address: address.clone(),
+                error,
+                last_good,
+            };
+            assert_eq!(in_a_word(&load), Some(word), "{load:?}");
+        }
+        let load = LoadState::Crashed {
+            address: address.clone(),
+            reason: "it fell over".to_owned(),
+        };
+        assert_eq!(in_a_word(&load), Some("Crashed"));
+        assert_eq!(in_a_word(&LoadState::Stopped { address }), None);
+    }
+
     /// The words for every kind of request that failed. `RAW` is what each error says itself, which would
     /// have one think of another kind and of another host.
     #[test]
@@ -552,7 +604,7 @@ mod tests {
                 "https://localhost:18398/x",
                 FetchErrorKind::Certificate,
                 "The connection to localhost:18398 is not secure",
-                "The site could not prove that it is localhost:18398. Nothing was sent.",
+                "The site could not prove that it is localhost:18398. Nothing was sent to it.",
                 false,
             ),
             (
@@ -574,7 +626,7 @@ mod tests {
                 "127.0.0.1:18311/slow/a",
                 FetchErrorKind::Redirect,
                 "This page was not opened",
-                "The way to it leads to no page that this browser opens.",
+                "The site sends this browser on, but never to a page it can open.",
                 false,
             ),
             (

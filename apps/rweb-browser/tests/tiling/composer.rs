@@ -5,14 +5,16 @@
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
 use gpui_kit::{Keystroke, Modifiers, point};
-use rweb_browser::gpui::ToggleMenu;
+use rweb_browser::gpui::{ToggleMenu, ToggleShortcuts};
 use rweb_browser::providers::{ProviderId, ProviderRegistry, Secret, SecretLookup};
 use rweb_browser::urlbar::Typing;
 
 use crate::service::{KEY, Keys, NoKeys, Service, chat};
 
-use super::asking::{conversation, question_with_focus, said, shows, talk, window_with};
-use super::bar::tab_to;
+use super::asking::{answered, conversation, question_with_focus, said, shows, talk, window_with};
+use super::bar::{NOTHING, tab_to, untold};
+use super::commands::act;
+use super::find::query;
 use super::gestures::{finds, in_overlay, press_at_once, typing};
 use super::talk::{NoKey, Standing, stands};
 use super::web_views::html_squares;
@@ -57,7 +59,7 @@ fn buttons(h: &Harness, cx: &mut TestAppContext) -> Vec<(String, bool)> {
     drawn(h, cx);
     h.frame(cx, |w, _| {
         let elements = w.within("composer").elements().into_iter();
-        let buttons = elements.filter_map(|e| Some((e.label()?.to_owned(), e.selected()?)));
+        let buttons = elements.filter_map(|e| Some((e.label()?.to_owned(), e.checked()?)));
         buttons.collect()
     })
 }
@@ -288,7 +290,7 @@ async fn an_address_opens_from_the_composer_and_can_be_asked_instead(cx: &mut Te
     assert_eq!((verb(&h, cx), instead(&h, cx)), ("Ask 2".into(), None));
     choose(&h, cx, &["composer-search"]);
     // Of a long one the site is all there.
-    let host = format!("shop.test.{}.elsewhere.test", "a".repeat(200));
+    let host = format!("shop.test.{0}.{0}.{0}.elsewhere.test", "a".repeat(60));
     let long = format!("https://{host}/{}", "b".repeat(3000));
     let field = its_field(&h, cx);
     h.frame(cx, |w, cx| {
@@ -515,13 +517,15 @@ async fn secondary_k_is_the_page_s_when_the_page_bound_it(cx: &mut TestAppContex
     click(&h, cx, draft, "draft");
     h.press(cx, "secondary-f", 1);
     h.press(cx, "secondary-k", 1);
-    assert!(is_open(&h, cx) && !finds(&h, cx));
+    assert!(is_open(&h, cx) && finds(&h, cx));
     // It does nothing more while it is open, held down or pressed again.
     h.types(cx, "a");
     h.press(cx, "secondary-k", 2);
     assert_eq!((is_open(&h, cx), typed(&h, cx)), (true, "a".to_owned()));
     h.press(cx, "escape", 1);
-    assert!(focused(&h, cx, draft, "draft"));
+    assert!(!is_open(&h, cx) && finds(&h, cx), "find is as it was");
+    h.press(cx, "escape", 1);
+    assert!(!finds(&h, cx) && focused(&h, cx, draft, "draft"));
 
     // What is open over the page or in it keeps its keys.
     click(&h, cx, layers, "ask");
@@ -668,17 +672,6 @@ async fn an_empty_desk_shows_the_composer_and_a_url_or_a_smoke_run_never_does(
     h.update(cx, |w, cx| w.apply_stage(StageMove::AddDesk, cx))
         .expect("one more");
     assert_eq!((is_open(&h, cx), desks(&h, cx).0), (true, 3));
-    // Not over a find that is open: what comes by itself takes nothing from who types there.
-    h.press(cx, "escape", 1);
-    h.press(cx, "secondary-f", 1);
-    h.types(cx, "or");
-    assert_eq!(to(&h, cx, "secondary-2"), (false, 1));
-    h.types(cx, "der");
-    assert_eq!(super::find::query(&h, cx).as_deref(), Some("order"));
-    h.press(cx, "secondary-f", 1);
-    h.press(cx, "escape", 1);
-    assert_eq!(super::find::query(&h, cx), None);
-    assert_eq!(to(&h, cx, "secondary-4"), (true, 3));
     // One that has an empty tab beside another is left as it was.
     h.press(cx, "escape", 1);
     h.new_tab(cx);
@@ -724,24 +717,34 @@ async fn escape_closes_the_composer_and_nothing_else(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let (h, tabs) = squares(cx, &server, &["/layers", "/draft"]).await;
     let [one, two] = tabs[..] else { panic!() };
-    // A dialog of a page, and find, which closes as the composer opens.
+    // A dialog of a page, and find, which stays as it is below the composer.
     click(&h, cx, one, "ask");
     h.press(cx, "secondary-f", 1);
     assert!(finds(&h, cx));
     compose(&h, cx);
-    assert!(!finds(&h, cx));
+    assert!(finds(&h, cx));
     h.types(cx, "tides");
     choose(&h, cx, &["composer-add-local", "composer-fresh-desk"]);
     let now = |h: &Harness, cx: &mut TestAppContext| (is_open(h, cx), draws(h, cx, one, "sheet"));
     assert_eq!(now(&h, cx), (true, true));
     h.press(cx, "escape", 1);
     assert_eq!(now(&h, cx), (false, true));
-    assert!(focused(&h, cx, one, "name"), "the dialog has the keys");
+    h.types(cx, "x");
+    assert_eq!(
+        query(&h, cx).as_deref(),
+        Some("x"),
+        "find has the keys again"
+    );
     // What was typed and chosen went with it.
     compose(&h, cx);
     assert_eq!(typed(&h, cx), "");
     assert_eq!(chosen(&h, cx), ["DuckDuckGo"]);
-    h.press(cx, "escape", 2);
+    h.press(cx, "escape", 1);
+    assert_eq!((now(&h, cx), finds(&h, cx)), ((false, true), true));
+    h.press(cx, "escape", 1);
+    assert_eq!((now(&h, cx), finds(&h, cx)), ((false, true), false));
+    assert!(focused(&h, cx, one, "name"), "the dialog has the keys");
+    h.press(cx, "escape", 1);
     assert_eq!(now(&h, cx), (false, false));
 
     // An address that is being typed goes on, and so does the one in the page.
@@ -1094,7 +1097,7 @@ async fn every_way_to_the_composer_opens_it(cx: &mut TestAppContext) {
     h.frame(cx, |w, cx| w.click("new-tab", cx));
     assert!(is_open(&h, cx));
     assert_eq!(h.update(cx, |w, _| w.tabs().len()), 2, "and no tab");
-    // The sheet has its row, with both keys. In the menu is what has no button: there a new tab is.
+    // The sheet has its row, with both keys. The menu has none: there is a button for it beside it.
     h.press(cx, "secondary-?", 1);
     assert!(!is_open(&h, cx));
     let row = "command-search-or-ask";
@@ -1110,7 +1113,7 @@ async fn every_way_to_the_composer_opens_it(cx: &mut TestAppContext) {
     h.frame(cx, |w, cx| w.dispatch_action(menu, cx));
     drawn(&h, cx);
     let has = |id: &'static str| h.frame(cx, |w, _| w.try_find(id).is_some());
-    assert_eq!(["command-new-tab", row].map(has), [true, false]);
+    assert_eq!(["command-new-desk", row].map(has), [true, false]);
     h.press(cx, "escape", 1);
     assert_eq!(active(&h, cx), tabs[1]);
     // An empty tab has a button for it in the place of a page, which says its key too.
@@ -1119,6 +1122,83 @@ async fn every_way_to_the_composer_opens_it(cx: &mut TestAppContext) {
     assert_eq!(says, px(36.));
     h.frame(cx, |w, cx| w.click("blank-compose", cx));
     assert!(is_open(&h, cx));
+}
+
+#[gpui_kit::test]
+async fn it_opens_by_itself_on_a_desk_that_a_tab_left_and_over_nothing_that_is_open(
+    cx: &mut TestAppContext,
+) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft"]).await;
+    let go_to = |h: &Harness, cx: &mut TestAppContext, mv: StageMove| {
+        begin(h, cx, mv);
+        rest(h, cx);
+        is_open(h, cx)
+    };
+    // The only tab goes to another desk, and nothing is left on this one.
+    let away = StageMove::MoveToDesk {
+        tab: tabs[0],
+        desk: 1,
+    };
+    assert!(go_to(&h, cx, away));
+    h.press(cx, "escape", 1);
+    assert!(!go_to(&h, cx, StageMove::SwitchDesk(1)));
+    assert!(go_to(&h, cx, StageMove::SwitchDesk(0)));
+    h.press(cx, "escape", 1);
+    assert!(!go_to(&h, cx, StageMove::SwitchDesk(1)));
+    // Who looks for something through the desks goes on with that.
+    h.press(cx, "secondary-f", 1);
+    h.types(cx, "x");
+    assert!(!go_to(&h, cx, StageMove::SwitchDesk(0)));
+    assert_eq!(query(&h, cx).as_deref(), Some("x"));
+    h.press(cx, "secondary-t", 1);
+    assert!(is_open(&h, cx), "but where they ask for it");
+    assert_eq!(query(&h, cx).as_deref(), Some("x"));
+    h.press(cx, "escape", 1);
+    assert_eq!(query(&h, cx).as_deref(), Some("x"));
+    h.press(cx, "escape", 1);
+    assert_eq!(query(&h, cx), None);
+    // Nor does it take the place of another overlay.
+    assert!(!go_to(&h, cx, StageMove::SwitchDesk(1)));
+    act(&h, cx, Box::new(ToggleMenu));
+    assert!(!go_to(&h, cx, StageMove::SwitchDesk(0)));
+    assert!(in_overlay(&h, cx));
+}
+
+#[gpui_kit::test]
+async fn all_of_it_is_told_to_who_cannot_see_it(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    fixture::serve(&server, "/draft", "/draft", CapabilityMask::EMPTY);
+    go(&h, cx, "/draft");
+    h.ready(cx).await;
+    let page = active(&h, cx);
+    compose(&h, cx);
+    assert_eq!(untold(&h, cx), NOTHING);
+    choose(&h, cx, &["composer-claude", "composer-add-gemini"]);
+    h.types(cx, "When?");
+    assert_eq!(untold(&h, cx), NOTHING);
+    h.press(cx, "escape", 1);
+    // The conversations with their chips, the comparison, and what is offered elsewhere.
+    let (first, _part) = answered(&h, cx, &service, "When?", "At noon. Bring a hat.").await;
+    assert_eq!(untold(&h, cx), NOTHING);
+    stage(&h, cx, StageMove::ToggleLock(page));
+    assert_eq!(untold(&h, cx), NOTHING);
+    let view = h.update(cx, |w, _| w.document_of(first).cloned()).unwrap();
+    view.update(cx, |d, cx| d.select_all(cx));
+    assert_eq!(untold(&h, cx), NOTHING);
+    talk(&h, cx, ProviderId::Claude);
+    h.types(cx, "When?");
+    h.press(cx, "enter", 1);
+    assert_eq!(untold(&h, cx), NOTHING);
+    // What the browser lists.
+    let lists: [Box<dyn gpui_kit::Action>; 2] = [Box::new(ToggleMenu), Box::new(ToggleShortcuts)];
+    for list in lists {
+        act(&h, cx, list);
+        assert!(in_overlay(&h, cx));
+        assert_eq!(untold(&h, cx), NOTHING);
+        h.press(cx, "escape", 1);
+    }
 }
 
 #[gpui_kit::test]

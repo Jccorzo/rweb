@@ -213,6 +213,37 @@ fn html_the_policy_blocks_is_never_shown_and_its_body_never_asked_for() {
 }
 
 #[test]
+fn a_closed_tab_whose_page_goes_outside_by_now_says_so_and_sends_it_once() {
+    let app = Site::start("127.0.0.1");
+    let other = Site::start("localhost");
+    other.answer("/form", page("/form", "Form"));
+    let b = Browser::new(
+        app_shell(&app.origin, UnlistedHtml::OpenExternally),
+        &[],
+        Some(ScriptedFactory::new()),
+        8,
+        false,
+    );
+    let mut tab = b.tab();
+    visit(&mut tab, |t| t.submit(&other.url("/form")));
+    let history = tab.history().without_pages();
+    tab.close();
+    other.answer("/form", Reply::html("<form></form>"));
+    let mut tab = b.tab().with_history(history);
+    let state = visit(&mut tab, BrowserTab::reopen);
+    let is_out = matches!(
+        state,
+        LoadState::Blocked {
+            reason: NotShown::OpenedExternally,
+            ..
+        }
+    );
+    assert!(is_out, "{state:?}");
+    assert_eq!(b.opened_outside(), [other.url("/form")]);
+    assert_eq!(tab.address().unwrap().url(), other.url("/form"));
+}
+
+#[test]
 fn html_the_policy_sends_outside_leaves_the_tab_where_it_was() {
     let app = Site::start("127.0.0.1");
     let other = Site::start("localhost");
@@ -256,7 +287,11 @@ fn html_the_policy_sends_outside_leaves_the_tab_where_it_was() {
         "the page it stayed on was kept, not asked again"
     );
     assert_eq!(tab.history().entries().len(), 2);
-    assert!(tab.notice().unwrap().contains("system browser"));
+    let notice = tab.notice().unwrap();
+    assert!(
+        notice.starts_with("Opened in the system browser: "),
+        "{notice}"
+    );
 
     // From another origin's page (whose runtime tab the navigation closed), the page before
     // is loaded again.
@@ -487,7 +522,7 @@ fn a_way_that_leads_nowhere_is_not_to_be_tried_again() {
     app.answer("/ftp", Reply::redirect(302, "ftp://shop.test/x"));
     app.answer("/there", Reply::redirect(302, &other.url("/back")));
     other.answer("/back", Reply::redirect(302, &app.url("/there")));
-    let way = "The way to it leads to no page that this browser opens.";
+    let way = "The site sends this browser on, but never to a page it can open.";
     for (path, sentence) in [
         ("/round", way),
         ("/http", way),

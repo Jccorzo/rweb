@@ -26,12 +26,12 @@ use std::mem::{Discriminant, discriminant};
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Div, FocusHandle, FontWeight, HighlightStyle, KeyDownEvent,
+    AnyElement, App, Context, Div, FocusHandle, FontWeight, HighlightStyle, KeyDownEvent, Role,
     ScrollHandle, SharedString, StyledText, Task, TestSupportExt as _, Window, div, point, px,
 };
 
 use super::BrowserWindow;
-use super::theme::{Colors, chrome_button};
+use super::theme::{Colors, chrome_button, told};
 use crate::bsp::TileRect;
 use crate::providers::AiService;
 use crate::scroll::LINE;
@@ -245,7 +245,7 @@ impl BrowserWindow {
         self.comparison_in(self.bar_and_room(window).1)
     }
 
-    /// The same where `room` is all there is for the stage and what is below it.
+    /// The same where the bar and the row of find leave this `room`.
     pub(super) fn comparison_in(&self, room: TileRect) -> f32 {
         let most = room.h * MOST_OF_ROOM;
         match self.comparison.consensus.state() {
@@ -281,6 +281,7 @@ impl BrowserWindow {
             div()
                 .id("comparison")
                 .test_support()
+                .role(Role::Group)
                 .aria_label("Comparison of the answers")
                 .track_focus(&self.comparison.focus)
                 .flex_none()
@@ -384,6 +385,7 @@ impl BrowserWindow {
         div()
             .id("comparison-text")
             .test_support()
+            .role(Role::Group)
             .aria_label("What was compared")
             .track_focus(&self.comparison.text)
             .flex_1()
@@ -455,10 +457,7 @@ impl BrowserWindow {
             let way = text.find(service.way());
             let way = way.map(|at| (at..text.len(), style));
             let text = SharedString::from(text);
-            div()
-                .id("comparison-goes")
-                .test_support()
-                .aria_label(text.clone())
+            told(div().id("comparison-goes").test_support(), text.clone())
                 .flex_1()
                 .min_w(px(LINE_PX.min(room)))
                 .whitespace_normal()
@@ -546,10 +545,7 @@ fn said_in_full(
     text: String,
 ) -> impl StatefulInteractiveElement + Styled + ParentElement + IntoElement {
     let text = SharedString::from(text);
-    div()
-        .id(id)
-        .test_support()
-        .aria_label(text.clone())
+    told(div().id(id).test_support(), text.clone())
         .min_w_0()
         .whitespace_normal()
         .child(text)
@@ -578,6 +574,7 @@ fn column(
         div()
             .id((id, n))
             .test_support()
+            .role(Role::Paragraph)
             .aria_label(label)
             .pl(px(8.))
             .border_l_1()
@@ -590,6 +587,7 @@ fn column(
     div()
         .id(id)
         .test_support()
+        .role(Role::Group)
         .aria_label(title)
         .flex_1()
         .min_w_0()

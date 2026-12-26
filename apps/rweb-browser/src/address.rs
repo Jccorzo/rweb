@@ -248,7 +248,8 @@ mod tests {
         assert_eq!(a.cut_to(13), "https://shop.test/orders/1?x=2");
         assert_eq!(a.cut_to(12), "https://shop.test/orders/1?x=…");
         assert_eq!(a.cut_to(0), "https://shop.test…");
-        let host = format!("bank.test.{}.elsewhere.test:8443", "a".repeat(300));
+        let labels = ["a".repeat(60), "a".repeat(60), "a".repeat(60)].join(".");
+        let host = format!("bank.test.{labels}.elsewhere.test:8443");
         let long = ok(&format!("https://{host}/ä/{}", "b".repeat(5000)));
         assert_eq!(long.cut_to(4), format!("https://{host}/ä/b…"));
         let turned = ok("https://shop.test/a\u{202e}b\u{200b}c");

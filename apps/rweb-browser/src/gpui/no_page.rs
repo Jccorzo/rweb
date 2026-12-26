@@ -111,8 +111,7 @@ impl BrowserWindow {
         self.trouble(id, trouble, window, cx)
     }
 
-    /// A tab without a page, which may be loading its first. One that is not has the button that opens the
-    /// composer.
+    /// A tab without a page, which may be loading its first.
     fn nothing_yet(
         &mut self,
         id: TabKey,
@@ -127,7 +126,7 @@ impl BrowserWindow {
                 let says = tab.wait().map_or(Waiting::Quiet, |wait| wait.says());
                 (says.words(asked), says.offers_stop())
             }
-            _ => return blank_page(cx).into_any_element(),
+            _ => return self.nothing_asked(id, window, cx),
         };
         let colors = on_paper();
         let [button, ..] = &ui.said.focus;
@@ -157,6 +156,56 @@ impl BrowserWindow {
                 )
             })
             .children(stop.map(|stop| div().flex_none().mb_auto().child(stop)))
+            .into_any_element()
+    }
+
+    /// A tab that was asked for nothing: the button that opens the composer.
+    fn nothing_asked(
+        &mut self,
+        id: TabKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(ui) = self.ui.get_mut(&id) else {
+            return div().into_any_element();
+        };
+        let colors = on_paper();
+        let says = "Search, ask or open an address";
+        let keys = Command::of(&SearchOrAsk).and_then(|command| command.keys.first());
+        let keys = SharedString::from(written(keys.copied(), cx));
+        let [button, ..] = &ui.said.focus;
+        let compose = div()
+            .id("blank-compose")
+            .test_support()
+            .role(Role::Button)
+            .aria_label(says);
+        let compose = of_chrome(compose, colors)
+            .track_focus(button)
+            .flex_none()
+            .max_w_full()
+            .my_auto()
+            .h(px(36.))
+            .px(px(14.))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(12.))
+            .rounded(px(8.))
+            .border_color(colors.line_strong)
+            .text_color(colors.text)
+            .hover(move |s| s.bg(colors.line))
+            .on_click(cx.listener(|this, _, _, cx| this.open_composer(cx)))
+            .child(div().min_w_0().truncate().child(says))
+            .child(div().flex_none().text_color(colors.faint).child(keys));
+        ui.said.follow_focus([Some(0), None, None], window);
+        scrolls("page-blank", &ui.said.scroll)
+            .items_center()
+            // The address being typed goes on.
+            .on_any_mouse_down(cx.listener(move |this, _, window, _| {
+                this.address_pressed(id);
+                window.prevent_default();
+            }))
+            .child(compose)
             .into_any_element()
     }
 
@@ -317,7 +366,13 @@ impl BrowserWindow {
         div()
             .id("url-progress")
             .test_support()
+            .role(Role::ProgressIndicator)
             .aria_label(progress.label())
+            .when(progress != Progress::Fetching, |d| {
+                d.aria_min_numeric_value(0.)
+                    .aria_max_numeric_value(100.)
+                    .aria_numeric_value(progress.percent().into())
+            })
             .absolute()
             .left_0()
             .right_0()
@@ -374,41 +429,6 @@ impl BrowserWindow {
         let piece = (runs && !cx.reduce_motion()).then(|| wait.piece_moves_in());
         words.into_iter().chain(piece).min()
     }
-}
-
-/// A tab that has no page and is to have none yet: the button that opens the composer.
-fn blank_page(cx: &mut Context<BrowserWindow>) -> impl IntoElement {
-    let colors = on_paper();
-    let says = "Search, ask or open an address";
-    let keys = Command::of(&SearchOrAsk).and_then(|command| command.keys.first());
-    let keys = SharedString::from(written(keys.copied(), cx));
-    let button = div().id("blank-compose").test_support().aria_label(says);
-    let button = of_chrome(button, colors)
-        .flex_initial()
-        .min_w_0()
-        .h(px(36.))
-        .px(px(14.))
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(12.))
-        .rounded(px(8.))
-        .border_color(colors.line_strong)
-        .text_color(colors.text)
-        .hover(move |s| s.bg(colors.line))
-        .on_click(cx.listener(|this, _, _, cx| this.open_composer(cx)))
-        .child(div().min_w_0().truncate().child(says))
-        .child(div().flex_none().text_color(colors.faint).child(keys));
-    div()
-        .id("page-blank")
-        .size_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .p(px(24.))
-        // The address being typed goes on.
-        .on_any_mouse_down(|_, window, _| window.prevent_default())
-        .child(button)
 }
 
 /// The element `id` with what the browser itself says in the place of a page, in lines from its top,

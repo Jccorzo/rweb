@@ -56,7 +56,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Bounds, ClickEvent, Context, DispatchPhase, Div, Element, ElementId, Entity,
     EntityInputHandler as _, FocusHandle, Focusable as _, GlobalElementId, HighlightStyle,
-    InspectorElementId, LayoutId, MouseButton, MouseUpEvent, Pixels, Position, ScrollHandle,
+    InspectorElementId, LayoutId, MouseButton, MouseUpEvent, Pixels, Position, Role, ScrollHandle,
     SharedString, Style, StyledText, Subscription, Task, TestSupportExt as _, WeakEntity, Window,
     canvas, div, point, px, relative, rgba, size,
 };
@@ -69,8 +69,7 @@ use rweb_runtime::tab::yield_now;
 use rweb_runtime::transport::{FetchError, FetchErrorKind};
 
 use super::footer::FooterRows;
-use super::keys::Dismiss;
-use super::theme::{Colors, FRAME_PX, HEADER_PX, INK, Icon, icon, of_chrome, on_paper};
+use super::theme::{Colors, INK, Icon, icon, of_chrome, on_paper, told};
 use super::topbar::ring;
 use super::{BrowserWindow, TabUi, has_focus, is_composing};
 use crate::ai::{
@@ -147,6 +146,8 @@ pub(super) struct Question {
     pub(super) field: Entity<TextareaState>,
     /// How many lines that shows at most.
     lines: Cell<usize>,
+    /// It, and all that goes with it below the conversation.
+    pub(super) around: FocusHandle,
     /// How far the chips are scrolled, where there is little room for them.
     scroll: ScrollHandle,
     /// What has the focus while a chip does: that of a square, or, with no tab, that of the passage.
@@ -517,6 +518,7 @@ impl BrowserWindow {
                 ui.question = Some(Question {
                     field,
                     lines: Cell::new(FIELD_LINES),
+                    around: cx.focus_handle(),
                     scroll: ScrollHandle::new(),
                     chips: RefCell::default(),
                     chip_seen: Cell::default(),
@@ -572,12 +574,6 @@ impl BrowserWindow {
             InputEvent::Blur => field.update(cx, |s, cx| s.unmark_text(window, cx)),
             InputEvent::Focus => {}
         }
-    }
-
-    /// How high the square of tab `id` is without its header, in pixels.
-    fn below_header(&self, id: TabKey) -> f32 {
-        let square = self.layout.rects.get(&id);
-        square.map_or(0.0, |rect| rect.h - HEADER_PX - 2.0 * FRAME_PX)
     }
 
     /// What is below the conversation of tab `id`, `width` pixels wide, if it shows one: how that stands, a
@@ -636,13 +632,10 @@ impl BrowserWindow {
                 };
                 (at..at + service.way().len(), style)
             });
-            div()
-                .id(id)
-                .test_support()
-                .aria_label(text.clone())
+            told(div().id(id).test_support(), text.clone())
                 .child(StyledText::new(text).with_highlights(way))
         };
-        let most = self.below_header(id) * FIELD_SHARE;
+        let most = self.page_size(id).1 * FIELD_SHARE;
         let lines = 1.0 + (most - FIELD_PX) / FIELD_LINE_PX;
         let lines = (lines.max(1.0) as usize).min(FIELD_LINES);
         if question.lines.replace(lines) != lines {
@@ -746,15 +739,10 @@ impl BrowserWindow {
                 .bg(colors.chrome)
                 .border_t_1()
                 .border_color(colors.line)
+                .track_focus(&question.around)
                 // Also of its buttons. The field has its own.
                 .text_size(px(12.))
                 .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)))
-                // Everything that can be open went before this.
-                .on_action(cx.listener(move |this, _: &Dismiss, window, cx| {
-                    if let Some(ui) = this.ui.get(&id) {
-                        this.take_focus(&ui.document.focus_handle(cx), window, cx);
-                    }
-                }))
                 .child(rows)
                 .into_any_element(),
         )
@@ -1040,7 +1028,8 @@ impl BrowserWindow {
         };
         let button = |id: &'static str, says: String| {
             let says = SharedString::from(says);
-            let button = part(div()).id(id).test_support().aria_label(says.clone());
+            let button = part(div()).id(id).test_support();
+            let button = button.role(Role::Button).aria_label(says.clone());
             of_chrome(button, colors)
                 .border_color(rgba(0))
                 .rounded(px(OFFER_PX / 2.))
@@ -1052,7 +1041,7 @@ impl BrowserWindow {
         let pill = match offer {
             Offer::Locked => {
                 let says = part(div()).gap(px(6.)).child(shield()).child(OFF_LIMITS);
-                pill.aria_label(OFF_LIMITS).child(says)
+                told(pill, OFF_LIMITS).child(says)
             }
             Offer::Passage { ask, search } => {
                 let both = ask.is_some() && search.is_some();
@@ -1107,41 +1096,41 @@ fn link_line(href: &str, colors: Colors) -> Option<AnyElement> {
     let path = SharedString::from(ai::seen(&address.path));
     let origin = SharedString::from(address.origin);
     Some(
-        div()
-            .id("link-leads")
-            .test_support()
-            .aria_label(SharedString::from(format!("{origin}{path}")))
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .flex()
-            .flex_row()
-            .text_size(px(12.))
-            .text_color(colors.text)
-            .whitespace_nowrap()
-            // The end of a name says whose it is: that is the last to go.
-            .child(
-                div()
-                    .id("link-site")
-                    .test_support()
-                    .flex_shrink(1.)
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis_start()
-                    .child(origin),
-            )
-            .child(
-                div()
-                    .id("link-path")
-                    .test_support()
-                    .flex_shrink(100_000.)
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis_middle()
-                    .child(path),
-            )
-            .into_any_element(),
+        told(
+            div().id("link-leads").test_support(),
+            format!("{origin}{path}"),
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .flex()
+        .flex_row()
+        .text_size(px(12.))
+        .text_color(colors.text)
+        .whitespace_nowrap()
+        // The end of a name says whose it is: that is the last to go.
+        .child(
+            div()
+                .id("link-site")
+                .test_support()
+                .flex_shrink(1.)
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis_start()
+                .child(origin),
+        )
+        .child(
+            div()
+                .id("link-path")
+                .test_support()
+                .flex_shrink(100_000.)
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis_middle()
+                .child(path),
+        )
+        .into_any_element(),
     )
 }
 
@@ -1174,7 +1163,6 @@ impl ChipLook {
             .id(id)
             .test_support()
             .aria_label(SharedString::from(label))
-            .aria_selected(goes)
             .h(px(CHIP_PX))
             .max_w(px(widest.min(self.most)))
             .min_w(px(CHIP_NARROW_PX))
@@ -1220,7 +1208,7 @@ fn shield() -> impl IntoElement {
 /// Text in a chip, which is cut where it has no room.
 fn part(id: &'static str, text: String) -> impl Styled + IntoElement + use<> {
     let text = SharedString::from(text);
-    let part = div().id(id).test_support().aria_label(text.clone());
+    let part = told(div().id(id).test_support(), text.clone());
     part.min_w_0().truncate().child(text)
 }
 
@@ -1267,7 +1255,7 @@ fn render_chip(
         None => CHIP_WIDE_PX,
     };
     let element = look
-        .chip(("chip", square).into(), widest, label, goes)
+        .chip(("chip", square).into(), widest, label.clone(), goes)
         .children(goes.then_some("✓"))
         .children(is_off.then_some("+"))
         .children((chip.state == ChipState::Locked).then(shield))
@@ -1275,8 +1263,9 @@ fn render_chip(
         .children(look.host(chip.host))
         .children(state.map(|state| look.state(state)));
     if !goes && !is_off {
-        return look.dead(element).into_any_element();
+        return told(look.dead(element), label).into_any_element();
     }
+    let element = element.role(Role::CheckBox).aria_toggled(goes.into());
     let colors = look.colors;
     of_chrome(element, colors)
         .track_focus(&focus)
@@ -1318,7 +1307,8 @@ fn render_passage(
         .child(part("chip-title", format!("“{text}”")))
         .children(look.host(passage.host().map(shown_title)))
         .children(state.map(|state| look.state(state.to_owned())))
-        .child("×");
+        .child("×")
+        .role(Role::Button);
     let colors = look.colors;
     let element = match goes {
         true => element,

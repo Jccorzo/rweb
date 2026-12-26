@@ -150,6 +150,12 @@ impl PageScrolls {
         self.0.borrow().scrolls.rooms(list)
     }
 
+    /// Where the page's content is in the window, from its top to its bottom ([`Scrolls::page_span`]).
+    pub(super) fn page_span(&self) -> (Pixels, Pixels) {
+        let (top, bottom) = self.0.borrow().scrolls.page_span();
+        (to_px(top), to_px(bottom))
+    }
+
     /// Whether container `node` holds more than it shows, as the last frame drew it.
     pub(super) fn overflows(&self, node: NodeId) -> bool {
         self.0.borrow().scrolls.thumb(AreaId::Node(node)).is_some()
@@ -322,6 +328,14 @@ impl PageScrolls {
                 && state.scrolls.reveal(at.at, &at.within);
         }
         new.is_some_and(|to| state.scrolls.reveal(to.place.at, &to.place.within))
+    }
+
+    /// Where a menu of the element with the focus stands in the window: right below where the last frame
+    /// drew that.
+    pub(super) fn below_focused(&self) -> Option<Point<Pixels>> {
+        let state = self.0.borrow();
+        let at = state.focused.as_ref()?.place.at;
+        Some(point(to_px(at.x), to_px(at.bottom())))
     }
 
     /// An element, as large as the one it is put in, that notes where node `id`, which has the

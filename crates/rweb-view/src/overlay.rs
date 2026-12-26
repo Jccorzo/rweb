@@ -10,10 +10,10 @@
 //! An overlay is placed in the page's area, wherever it is in the tree: a row or a scroll container
 //! it is declared in does not cut it off.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::behaviour::{has_box, within};
+use crate::behaviour::{Names, has_box, within};
 use crate::control::{Action, ControlKind, Controls};
 use crate::op::NodeId;
 use crate::tree::{NodeKind, Tree};
@@ -184,16 +184,17 @@ pub(crate) fn chain(tree: &Tree, node: NodeId) -> BTreeSet<NodeId> {
 }
 
 /// The overlays of `tree`, those of its nodes `declared` in document order, when its disclosures
-/// toggle `toggles` and `keyed` holds the nodes of each key; or the first that cannot be one.
+/// toggle `toggles`, `openers` has the disclosure of each node toggled and `keyed` the nodes of each
+/// key; or the first that cannot be one.
 pub(crate) fn resolve(
     tree: &Tree,
     declared: &[(NodeId, OverlayKind)],
     toggles: &BTreeMap<NodeId, NodeId>,
-    keyed: &HashMap<&str, Vec<NodeId>>,
+    openers: &BTreeMap<NodeId, NodeId>,
+    keyed: &Names<'_>,
 ) -> Result<BTreeMap<NodeId, Overlay>, (NodeId, OverlayError)> {
-    let kinds: BTreeMap<NodeId, OverlayKind> = declared.iter().copied().collect();
-    let openers: BTreeMap<NodeId, NodeId> = toggles.iter().map(|(d, t)| (*t, *d)).collect();
-    let is_menu = |id: NodeId| kinds.get(&id) == Some(&OverlayKind::Menu);
+    let kind_of = |id: NodeId| tree.get(id).and_then(|n| OverlayKind::of(n.kind()));
+    let is_menu = |id: NodeId| kind_of(id) == Some(OverlayKind::Menu);
     let menu_of = |id: NodeId| {
         around(tree, id, |k| OverlayKind::of(k).is_some()).filter(|around| is_menu(*around))
     };
@@ -211,10 +212,10 @@ pub(crate) fn resolve(
         let mut anchor = opener;
         if kind != OverlayKind::Dialog {
             if let Some(key) = tree.get(id).and_then(|n| n.props().anchor()) {
-                anchor = match keyed.get(key).map(Vec::as_slice) {
+                anchor = match keyed.get(key) {
                     None => return refuse(OverlayError::AnchorMissing),
-                    Some([one]) => *one,
-                    Some(_) => return refuse(OverlayError::AnchorAmbiguous),
+                    Some(Some(one)) => one,
+                    Some(None) => return refuse(OverlayError::AnchorAmbiguous),
                 };
                 if within(tree, anchor, |n| n == id) {
                     return refuse(OverlayError::AnchorInside);
@@ -238,8 +239,8 @@ pub(crate) fn resolve(
             let opens = |d: NodeId| {
                 toggles
                     .get(&d)
-                    .and_then(|t| kinds.get(t))
-                    .is_some_and(|k| *k != OverlayKind::Popover)
+                    .and_then(|t| kind_of(*t))
+                    .is_some_and(|k| k != OverlayKind::Popover)
             };
             if let Some(node) = no_item(tree, id, opens) {
                 return refuse(OverlayError::Holds(node));

@@ -154,8 +154,7 @@ async fn the_find_row_is_at_the_end_and_can_be_closed_in_any_window(cx: &mut Tes
     assert!(h.frame(cx, |w, _| w.try_find("find-bar").is_none()));
 }
 
-/// The rows above a page keep their height, and the drawer gives way: what is asked can be answered,
-/// and the drawer closed again.
+/// The rows above a page keep their height, and the drawer gives way: what is asked can be answered.
 #[gpui_kit::test]
 async fn the_drawer_leaves_the_toolbar_and_the_prompt_of_a_page_in_sight(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
@@ -172,7 +171,7 @@ async fn the_drawer_leaves_the_toolbar_and_the_prompt_of_a_page_in_sight(cx: &mu
             h.frame(cx, |w, _| {
                 let find = w.try_find("find-bar").map(|f| f.bounds().size.height);
                 assert_eq!(find, row.then_some(px(36.)));
-                for id in ["url", "devtools-toggle", "prompt", "prompt-allow-page"] {
+                for id in ["url", "lock", "prompt", "prompt-allow-page"] {
                     let found = w.find(id);
                     assert!(found.visible(), "{id} in a window {height} high");
                     let drawer = w.find("devtools").bounds();

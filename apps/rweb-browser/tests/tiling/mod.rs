@@ -3,13 +3,23 @@
 
 mod asking;
 mod bar;
+mod closed;
 mod commands;
 mod composer;
 mod find;
 mod focus;
 mod gestures;
+mod given_back;
+mod icons;
+mod keeping;
+mod keyboard;
 mod links;
+mod menu_keys;
+mod menus;
 mod no_page;
+mod pointer;
+mod quitting;
+mod remembers;
 mod rooms;
 mod talk;
 mod web_views;
@@ -30,14 +40,44 @@ use rweb_example_orders::orders::TICK;
 
 use super::*;
 
-/// Makes a move of the stage and draws what it leaves: of a desk that was empty its empty tab.
+/// Makes a move of the stage and draws what it leaves, once nothing moves any more: of a desk that was empty
+/// its empty tab.
 fn stage(h: &Harness, cx: &mut TestAppContext, mv: StageMove) {
-    h.update(cx, |w, cx| w.apply_stage(mv, cx))
-        .expect("a move that is made");
-    drawn(h, cx);
+    begin(h, cx, mv);
+    rest(h, cx);
     if h.update(cx, |w, _| w.composer_open()) {
         leave_composer(h, cx);
     }
+}
+
+/// Makes a move of the stage and draws its first frame: what moves is where it was before.
+fn begin(h: &Harness, cx: &mut TestAppContext, mv: StageMove) {
+    h.update(cx, |w, cx| w.apply_stage(mv, cx))
+        .expect("a move that is made");
+    h.frame(cx, |_, _| ());
+}
+
+/// Turns the clock of the window by `ms` milliseconds and draws what is where by then.
+fn turn(h: &Harness, cx: &mut TestAppContext, ms: u64) {
+    cx.executor().advance_clock(Duration::from_millis(ms));
+    cx.run_until_parked();
+    h.frame(cx, |_, _| ());
+}
+
+fn is_moving(h: &Harness, cx: &mut TestAppContext) -> bool {
+    h.update(cx, |w, cx| w.is_moving(cx))
+}
+
+/// Turns the clock until nothing on the stage moves any more.
+fn rest(h: &Harness, cx: &mut TestAppContext) {
+    drawn(h, cx);
+    let mut turns = 0;
+    while is_moving(h, cx) {
+        turn(h, cx, 100);
+        turns += 1;
+        assert!(turns < 30, "it never rests");
+    }
+    drawn(h, cx);
 }
 
 /// Closes the composer, which is open.
@@ -285,6 +325,7 @@ fn handler<F: Field>(field: &Entity<F>) -> ElementInputHandler<F> {
 }
 
 /// The field with the focus.
+#[track_caller]
 fn field_with_focus(h: &Harness, cx: &mut TestAppContext) -> Entity<InputState> {
     drawn(h, cx);
     let view = h.view.clone();
@@ -643,6 +684,8 @@ async fn a_press_makes_its_square_the_active_one_and_does_what_it_is_on(cx: &mut
     mouse(&h, cx, ground, MouseButton::Right, true);
     mouse(&h, cx, ground, MouseButton::Right, false);
     assert_eq!(active(&h, cx), two);
+    // The right one has a menu.
+    h.press(cx, "escape", 1);
     // A document stops the press that it selects by.
     server.answer("/long", scripted::Answer::frames(&long_document("/long")));
     let article = beside(&h, cx, "/long").await;

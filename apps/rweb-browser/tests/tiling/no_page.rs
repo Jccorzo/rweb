@@ -149,9 +149,10 @@ async fn fails(h: &Harness, cx: &mut TestAppContext, what: &str) {
 #[gpui_kit::test]
 async fn a_square_says_what_it_waits_for_and_offers_to_stop(cx: &mut TestAppContext) {
     let (server, h, tab) = clocked(cx);
-    // An empty tab waits for nothing.
-    let begins = told(&h, cx, tab, "blank-compose");
-    assert_eq!(begins.as_deref(), Some("Search, ask or open an address"));
+    // An empty tab waits for nothing: there is a button for what is to be there.
+    assert_eq!(says(&h, cx, tab), "");
+    let compose = told(&h, cx, tab, "blank-compose");
+    assert_eq!(compose.as_deref(), Some("Search, ask or open an address"));
     assert_eq!(pass(&h, cx, 60_000), 0);
     let pipe = waits(&h, cx, &server, ORIGIN);
     assert_eq!(says(&h, cx, tab), "");
@@ -623,7 +624,7 @@ async fn a_request_that_failed_says_what_there_is_to_do(cx: &mut TestAppContext)
             ORIGIN,
             "/pay",
             "The connection to bank.test is not secure. The site could not prove that it is bank.test. \
-             Nothing was sent.",
+             Nothing was sent to it.",
             "https://bank.test/x",
             false,
         ),
