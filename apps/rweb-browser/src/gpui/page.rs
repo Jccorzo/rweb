@@ -33,7 +33,9 @@
 //! All of it is as large as the texts of the tab are ([`TextSize`]). What the page says of a length is that
 //! already ([`crate::page::Draw::at`], which `Page::draw` goes through), and what the browser adds goes
 //! through `Page::px` and `Page::line`. The toolkit's controls take most of theirs from the window's rem size,
-//! which the element around the page sets (`text_size::Larger`).
+//! which the element around the page sets (`text_size::Larger`). Of what they say in pixels the room around the
+//! text of a field is made to go with the size (`area_room`), and a checkbox gets no smaller than its corners
+//! allow (`check_by`).
 //!
 //! What can be clicked can be reached with Tab, in tree order, and pressed with Enter or
 //! Space; disabled controls are skipped.
@@ -76,7 +78,7 @@ use super::images::{Look, PageImages};
 use super::marks::{Marks, Words};
 use super::overlay::{Layer, Overs, Said, SharedTips, Tipped, Told, Where};
 use super::scroll::{Area, Around, PageFocus, PageScrolls, to_px};
-use super::text_size::with_text;
+use super::text_size::{Larger, with_text};
 use super::theme::has_the_keyboard_go_to;
 use crate::find::PageFind;
 use crate::page::{
@@ -129,6 +131,8 @@ struct Held {
 #[derive(Default)]
 pub(super) struct PageInputs {
     fields: HashMap<NodeId, Held>,
+    /// How large the texts in them are.
+    size: TextSize,
 }
 
 /// What the page says of one text input, as [`sync_state`] gives it to its field.
@@ -162,17 +166,19 @@ impl PageInputs {
         }
     }
 
-    /// Makes a field for each text input of `frame` (of browser tab `tab`) that has none, and
-    /// forgets those of nodes gone. A field takes the value the frame shows only while it does
+    /// Makes a field for each text input of `frame` (of browser tab `tab`, whose texts are of `size`) that has
+    /// none, and forgets those of nodes gone. A field takes the value the frame shows only while it does
     /// not have the focus. Which input has it is the frame's controls' to say, as it is for
     /// the page's writes ([`rweb_view::control::decide`]), so the two cannot disagree.
     pub(super) fn sync(
         &mut self,
         frame: &PageFrame,
         tab: u64,
+        size: TextSize,
         window: &mut Window,
         cx: &mut Context<BrowserWindow>,
     ) {
+        let by = size.factor() / std::mem::replace(&mut self.size, size).factor();
         let tree = frame.tree();
         self.fields.retain(|id, held| {
             tree.get(*id).and_then(text_field) == Some(matches!(held.field, Field::Lines(_)))
@@ -233,7 +239,14 @@ impl PageInputs {
                     });
                     sync_state!(s, given, window, cx);
                 }
-                Field::Lines(s) => sync_state!(s, given, window, cx),
+                Field::Lines(s) => {
+                    sync_state!(s, given, window, cx);
+                    // The field is scrolled by a number of pixels, and would show other lines at another size.
+                    // One with the focus has its caret in view by itself.
+                    if by != 1.0 && !s.read(cx).focus_handle(cx).is_focused(window) {
+                        s.update(cx, |s, cx| s.set_scroll_offset(s.scroll_offset() * by, cx));
+                    }
+                }
             }
         }
     }
@@ -313,6 +326,15 @@ impl PageInputs {
         match &self.fields.get(&self.focused(window, cx)?)?.field {
             Field::Line(s) => Some(s.clone()),
             Field::Lines(_) => None,
+        }
+    }
+
+    /// The field of node `id`, if that is one of several lines.
+    #[cfg(feature = "gpui-test")]
+    pub(super) fn lines_of(&self, id: NodeId) -> Option<Entity<TextareaState>> {
+        match &self.fields.get(&id)?.field {
+            Field::Line(_) => None,
+            Field::Lines(s) => Some(s.clone()),
         }
     }
 
@@ -565,7 +587,7 @@ impl Page<'_> {
 
     /// The text field `field` of text input `id`, which has a menu of its own: the right button opens none
     /// of the page there. That menu is of its text alone, which has the focus once it was pressed. On the
-    /// rim about the text the page's opens. The left button has the caret in a line wherever it is pressed.
+    /// rim about the text the page's opens. The left button has the caret in it wherever it is pressed.
     /// It is a function of its own for the stack, as those that draw the blocks of a text.
     /// One that the page has `off` is given no focus.
     fn with_own_menu(&self, id: NodeId, off: bool, field: AnyElement) -> gpui_kit::Div {
@@ -578,8 +600,10 @@ impl Page<'_> {
         });
         let written_in = self.cx.listener(move |w, event, window, cx| {
             let held = w.ui.get(&tab).and_then(|ui| ui.inputs.fields.get(&id));
-            if let Some(Field::Line(line)) = held.map(|held| &held.field) {
-                has_the_keyboard_go_to(line)(event, window, cx);
+            match held.map(|held| &held.field) {
+                Some(Field::Line(line)) => has_the_keyboard_go_to(line)(event, window, cx),
+                Some(Field::Lines(lines)) => has_the_keyboard_go_to(lines)(event, window, cx),
+                None => {}
             }
         });
         div()
@@ -875,7 +899,14 @@ impl Page<'_> {
                 }
             }
             Some(Field::Lines(s)) => {
-                let t = Textarea::new(s).h(self.px(72.)).readonly(read_only);
+                let (like, [beside, above]) = area_room(self.drawn.size);
+                let t = Textarea::new(s)
+                    .with_size(like)
+                    .text_sm()
+                    .px(beside)
+                    .py(above)
+                    .h(self.px(72.))
+                    .readonly(read_only);
                 let t = match name {
                     Some(name) => t.aria_label(name),
                     None => t,
@@ -952,12 +983,16 @@ impl Page<'_> {
                 .on_click(flip)
                 .into_any_element()
         } else {
-            Checkbox::new(mark)
+            let mark = Checkbox::new(mark)
                 .checked(checked)
                 .disabled(disabled)
                 .accessibility_label(name)
-                .on_click(flip)
-                .into_any_element()
+                .on_click(flip);
+            let larger = Larger {
+                by: check_by(self.drawn.size),
+                element: mark.into_any_element(),
+            };
+            larger.into_any_element()
         };
         let mut d = self
             .styled(style)
@@ -2005,6 +2040,32 @@ fn focus_ring(s: StyleRefinement, size: TextSize) -> StyleRefinement {
     s.bg(rgba(0xdbe9_ffff)).shadow(vec![ring])
 }
 
+/// By how much a checkbox is larger than the page around it with texts of `size`. Its corners are as round at
+/// each size, so one that is much smaller than usual would be a circle, as a radio button is.
+fn check_by(size: TextSize) -> f32 {
+    const LEAST: f32 = 0.8;
+    (LEAST / size.factor()).max(1.0)
+}
+
+/// How the toolkit's field of several lines has the room around its text go with texts of `size`: which of the
+/// toolkit's sizes it is to have, and how much room it is given besides, at its sides and above and below. The
+/// toolkit says that room in pixels for each of these, so of those that have no more than is wanted it is the
+/// largest.
+fn area_room(size: TextSize) -> (Size, [Pixels; 2]) {
+    let has = |like: Size| [like.input_px(), like.input_py()];
+    let wanted = has(Size::Medium).map(|room| room * size.factor());
+    let is_no_more = |like: &Size| {
+        has(*like)
+            .iter()
+            .zip(&wanted)
+            .all(|(has, most)| has <= most)
+    };
+    let mut all = [Size::Large, Size::Medium, Size::Small].into_iter();
+    let like = all.find(is_no_more).unwrap_or(Size::XSmall);
+    let [beside, above] = has(like);
+    (like, [wanted[0] - beside, wanted[1] - above])
+}
+
 /// Which of the sizes the toolkit's switch has is the nearest to a usual one with texts of `size`: it has
 /// three and none between them, in pixels.
 fn switch_size(size: TextSize) -> Size {
@@ -2156,15 +2217,26 @@ fn styled(mut d: gpui_kit::Div, s: &BoxStyle, size: TextSize) -> gpui_kit::Div {
 mod tests {
     use super::*;
 
-    /// What nobody can see in a test of the window: a ring is a shadow, and the switch is the toolkit's.
+    /// What the toolkit says in pixels, and what nobody can see in a test of the window: a ring is a shadow.
     #[test]
-    fn a_ring_and_a_switch_go_with_the_size() {
+    fn a_ring_and_what_the_toolkit_has_in_pixels_go_with_the_size() {
         let at = |percent| TextSize::of_percent(percent).unwrap();
         let ring = |percent| {
             let style = focus_ring(StyleRefinement::default(), at(percent));
             style.box_shadow.unwrap()[0].spread_radius
         };
         assert_eq!([50, 100, 175].map(ring), [px(1.), px(2.), px(3.5)]);
+        assert_eq!(
+            [50, 80, 100, 200].map(|percent| check_by(at(percent))),
+            [1.6, 1., 1., 1.]
+        );
+        for size in TextSize::all() {
+            let (like, [beside, above]) = area_room(size);
+            let room = [like.input_px() + beside, like.input_py() + above];
+            assert_eq!(room, [px(10.) * size.factor(), px(8.) * size.factor()]);
+            assert!(beside >= px(0.) && above >= px(0.), "{size}");
+        }
+        assert_eq!(area_room(TextSize::NORMAL), (Size::Medium, [px(0.); 2]));
         let switches = [50, 80, 90, 110, 125, 200].map(|percent| switch_size(at(percent)));
         let (small, medium, large) = (Size::Small, Size::Medium, Size::Large);
         assert_eq!(switches, [small, small, medium, medium, large, large]);

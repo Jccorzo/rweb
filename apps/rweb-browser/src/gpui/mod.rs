@@ -196,6 +196,8 @@ use std::time::{Duration, Instant};
 use crate::ai::AskRefused;
 use crate::bsp::TileRect;
 use crate::tab::{PageOutput, PageView};
+#[cfg(feature = "gpui-test")]
+use gpui_kit::component::input::TextareaState;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -1034,6 +1036,12 @@ impl BrowserWindow {
         let mut fields = addresses.chain(questions.map(|q| &q.field));
         let of_browser = fields.find(|field| has_focus(field, window, cx)).cloned();
         self.ui.values().find_map(of_page).or(of_browser)
+    }
+
+    /// The text field of several lines that node `node` of the active tab's page is.
+    #[cfg(feature = "gpui-test")]
+    pub fn text_area(&self, node: rweb_view::NodeId) -> Option<Entity<TextareaState>> {
+        self.ui.get(&self.active_id())?.inputs.lines_of(node)
     }
 
     /// The active tab's scene view, while it shows a scene.

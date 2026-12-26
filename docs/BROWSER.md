@@ -793,9 +793,10 @@ host leaves none, the button is left out, and the command does the same.
   each length it says of a node, its images and controls, and what the browser adds, the room in a button or
   a tooltip, its dialogs, popovers and menus. A line that is there stays a pixel thick at the least. The
   page is told nothing of it. `page::Draw::at` is the one place where its lengths become those of the
-  window. Of the toolkit's controls a few lengths are in pixels and stay: the line around a field, the room
-  above and below the text of one of several lines, and the switch, of which the nearest of its three sizes
-  is taken.
+  window. Of the toolkit's controls a few lengths are in pixels and stay: the line around a field, and the
+  switch, of which the nearest of its three sizes is taken. The corners of a checkbox are as round at every
+  size, so it gets no smaller than at 80 percent: it would be a circle then, as a radio button is. A field of
+  several lines that nobody is writing in is as far into its text as it was.
 - **A scene** stays as it is. What the browser says over it goes with the size. So does all that it says
   [where there is no page](#where-there-is-no-page).
 - **The reader stays where they are.** The first line in view begins at the same height at the other size, or

@@ -8,7 +8,7 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::input::InputState;
+use gpui_kit::base::input::{InputBaseState, InputModeKind};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AccessibleAction, App, BorderStyle, Bounds, ClickEvent, Corners, ElementId, Entity,
@@ -217,9 +217,9 @@ pub(super) fn goes_on(click: &ClickEvent) -> bool {
 
 /// For an element that has `field` and nothing else in it: a press beside the text of the field is one in it
 /// too. The field alone gives the keyboard to a frame of its own then, which takes no text.
-pub(super) fn has_the_keyboard_go_to(
-    field: &Entity<InputState>,
-) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + use<> {
+pub(super) fn has_the_keyboard_go_to<M: InputModeKind>(
+    field: &Entity<InputBaseState<M>>,
+) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + use<M> {
     let field = field.clone();
     move |_, window, cx| {
         let is_off = field.read(cx).presentation().is_disabled();

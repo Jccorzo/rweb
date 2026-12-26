@@ -5,11 +5,12 @@ use std::collections::BTreeMap;
 
 use gpui_kit::accesskit::Role;
 use gpui_kit::{
-    ElementId, Hsla, ScaledPixels, ScrollDelta, ScrollEvent, SharedString, point, rgba,
+    ElementId, Hsla, Quad, ScaledPixels, ScrollDelta, ScrollEvent, SharedString, point, rgba,
 };
 use rweb_browser::tip::REST;
 use rweb_flow::theme::{Color, Theme};
 use rweb_flow::units::Lu;
+use rweb_view::NodeId;
 use rweb_view::vocab::Prop;
 
 use super::bar::resize;
@@ -277,6 +278,7 @@ async fn look_at_twice_the_size(cx: &mut TestAppContext, asks: bool) {
     assert_eq!(draws(&h, cx, tab, "rweb-tooltip"), !asks);
     assert_eq!(draws(&h, cx, tab, "sheet"), asks);
     let by_itself = places(&h, cx, tab);
+    let painted = lines_and_corners(&h, cx, tab);
 
     // A page area twice as wide and high, with the rows of the browser as they are.
     set(&h, cx, tab, 200);
@@ -306,14 +308,38 @@ async fn look_at_twice_the_size(cx: &mut TestAppContext, asks: bool) {
         let off = sides.iter().map(|(was, is)| (*was * 2. - *is).abs());
         let off = off.fold(px(0.), Pixels::max);
         // A box is drawn at whole pixels of the display. What the toolkit has in pixels stays: the line
-        // around a field, and its switch, of which the largest is taken.
+        // around a field, and its switch, of which the largest is taken. A field of several lines is given
+        // some of the room around its text, which its box is not told of.
         let most = match path {
             path if path.contains("rweb-check") && path.contains("switch") => px(28.),
+            path if path.contains("Textarea") => px(10.),
             path if path.contains("input-state") => px(2.),
             _ => px(1.),
         };
         assert!(off <= most, "{path}: {was:?} {is:?}");
     }
+    let twice = painted.iter().map(|sides| sides.map(|of| of * 2.));
+    assert_eq!(lines_and_corners(&h, cx, tab), twice.collect::<Vec<_>>());
+    assert!(painted.len() > 30, "{}", painted.len());
+}
+
+/// How thick the lines are around what is on the page of `tab`, and how round its corners are, in the order it is
+/// painted in, but for the fields and the marks, which the toolkit draws.
+fn lines_and_corners(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Vec<[f32; 2]> {
+    let toolkit = ["name", "note", "check", "switch", "radio_group"];
+    let toolkit = toolkit.map(|id| place(h, cx, tab, id));
+    let page = in_square(h, cx, tab, |s, _| s.find("page").bounds());
+    h.frame(cx, |w, _| {
+        let scale = w.scale_factor();
+        let is_its = |q: &Quad| {
+            let at = q.bounds.center();
+            let is_in = |around: Bounds<Pixels>| around.scale(scale).contains(&at);
+            is_in(page) && !toolkit.iter().any(|of| is_in(*of))
+        };
+        let quads = w.painted_quads().into_iter().filter(is_its);
+        let sides = quads.map(|q| [q.border_widths.left, q.corner_radii.top_left]);
+        sides.map(|sides| sides.map(|of| of.0 / scale)).collect()
+    })
 }
 
 /// What a picture is like that is higher than a view of it at each size.
@@ -946,5 +972,157 @@ async fn a_strip_is_where_it_was_when_the_size_comes_back(cx: &mut TestAppContex
     for (percent, is) in [(50, 0.), (100, -300.), (125, -375.), (100, -300.)] {
         set(&h, cx, tab, percent);
         assert_eq!(along(&h, cx), px(is), "{percent}");
+    }
+}
+
+/// The toolkit has the corners of a checkbox as round as at the usual size, so a small one would be a circle, as
+/// a radio button is.
+#[gpui_kit::test]
+async fn a_checkbox_is_no_circle_at_any_size(cx: &mut TestAppContext) {
+    let (h, _, tab) = open_page(cx, &everything(false)).await;
+    resize(&h, cx, 1000., 1900.);
+    for percent in there_and_back() {
+        set(&h, cx, tab, percent);
+        let mark = in_square(&h, cx, tab, |s, _| {
+            let page = s.within("page");
+            let elements = page.elements();
+            let mut marks = elements.iter().filter(|e| {
+                let path = format!("{:?}", e.path());
+                path.contains("rweb-check") && path.contains("\"check\"")
+            });
+            marks.next().expect("its mark").bounds()
+        });
+        let quads = h.frame(cx, |w, _| {
+            let mark = mark.scale(w.scale_factor());
+            let quads = w.painted_quads().into_iter();
+            quads
+                .filter(|q| mark.contains(&q.bounds.center()))
+                .collect::<Vec<_>>()
+        });
+        let round = quads.iter().map(|q| {
+            let corner = q.corner_radii.top_left.0 * 2. / q.bounds.size.width.0;
+            (q.bounds.size.width.0, corner)
+        });
+        let round: Vec<_> = round.collect();
+        assert!(!round.is_empty());
+        assert!(
+            round.iter().all(|(_, corner)| *corner < 0.7),
+            "{percent}: {round:?}"
+        );
+    }
+}
+
+/// The node of the page of the active tab that has this id.
+fn node(h: &Harness, cx: &mut TestAppContext, key: &str) -> NodeId {
+    h.update(cx, |w, _| {
+        let page = w.active().guest_page().expect("a page that runs");
+        let tree = page.tree();
+        let found = tree.walk().find(|(_, n, _)| n.props().key() == Some(key));
+        found.expect("an element").0
+    })
+}
+
+/// The text of a field of several lines is as far from its sides as that of one line above it, at each size, and
+/// who presses there writes in it.
+#[gpui_kit::test]
+async fn the_room_around_the_text_of_a_field_goes_with_the_size(cx: &mut TestAppContext) {
+    let (h, _, tab) = open_page(cx, &everything(false)).await;
+    resize(&h, cx, 1000., 1900.);
+    // From the top left of a field to its caret, in an empty one.
+    let caret = |h: &Harness, cx: &mut TestAppContext, id: &'static str, at: Point<Pixels>| {
+        let field = place(h, cx, tab, id);
+        h.frame(cx, |w, cx| w.blur(cx));
+        press_at(h, cx, field.origin + at);
+        drawn(h, cx);
+        let carets = h.frame(cx, |w, _| {
+            let scale = w.scale_factor();
+            let quads = w.painted_quads().into_iter();
+            let within = quads.filter(|q| field.scale(scale).contains(&q.bounds.center()));
+            let thin = within.filter(|q| q.bounds.size.width.0 <= 2. * scale);
+            thin.map(|q| q.bounds.origin.map(|at| px(at.0 / scale)))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(carets.len(), 1, "{id}");
+        carets[0] - field.origin
+    };
+    for percent in there_and_back() {
+        set(&h, cx, tab, percent);
+        let by = f32::from(percent) / 100.;
+        let middle = point(px(60. * by), px(10. * by));
+        let (line, lines) = (caret(&h, cx, "name", middle), caret(&h, cx, "note", middle));
+        assert!(
+            (line.x - lines.x).abs() <= px(1.),
+            "{percent}: {line:?} {lines:?}"
+        );
+        // The line around it is a pixel, and what is over the letters of a line is in it.
+        let above = lines.y - px(8. * by + 1.);
+        assert!(
+            above >= px(-1.) && above <= px(4. * by),
+            "{percent}: {lines:?}"
+        );
+        // Beside the text, right at the line around it.
+        let beside = caret(&h, cx, "note", point(px(1.5), px(30. * by)));
+        assert_eq!(beside, lines, "{percent}");
+    }
+}
+
+/// A field of several lines that nobody is writing in shows the same of its text.
+#[gpui_kit::test]
+async fn a_field_of_several_lines_is_as_far_down_at_every_size(cx: &mut TestAppContext) {
+    let (h, _, tab) = open_page(cx, &everything(false)).await;
+    resize(&h, cx, 1000., 1900.);
+    click(&h, cx, tab, "note");
+    for n in 0..9 {
+        h.types(cx, &format!("line {n}"));
+        h.press(cx, "enter", 1);
+    }
+    h.frame(cx, |w, cx| w.blur(cx));
+    drawn(&h, cx);
+    let note = node(&h, cx, "note");
+    let field = h.update(cx, |w, _| w.text_area(note)).expect("its field");
+    // Each line has seven letters, with the end of it.
+    let line = |cx: &mut TestAppContext, n: usize| {
+        let at = field.read_with(cx, |f, _| f.range_to_bounds(&(7 * n..7 * n + 1)));
+        at.map(|at| at.top())
+    };
+    let down = field.read_with(cx, |f, _| f.scroll_offset().y);
+    assert!(down < px(-50.), "{down:?}");
+    let shown = |h: &Harness, cx: &mut TestAppContext| {
+        let at = place(h, cx, tab, "note");
+        let first = (0..9).find(|n| line(cx, *n).is_some_and(|y| y >= at.top()));
+        let first = first.expect("a line in view");
+        (first, line(cx, first).unwrap() - at.top())
+    };
+    let was = shown(&h, cx);
+    for percent in [200, 125, 150, 100] {
+        set(&h, cx, tab, percent);
+        let is = shown(&h, cx);
+        assert_eq!(is.0, was.0, "{percent}");
+        let expected = was.1 * (f32::from(percent) / 100.);
+        assert!(
+            (is.1 - expected).abs() <= px(2.),
+            "{percent}: {is:?} {was:?}"
+        );
+    }
+}
+
+/// A page can say that a text is larger than any number holds that its lines are counted with. It is drawn, as
+/// far as there is anything of that to see.
+#[gpui_kit::test]
+async fn no_length_of_a_page_is_too_long_for_a_larger_size(cx: &mut TestAppContext) {
+    for zeros in [14, 37] {
+        let length = format!("3{}px", "0".repeat(zeros));
+        let mut p = Page::default();
+        let lengths = format!("key=\"root\" text_size={length} padding_left={length} gap={length}");
+        let root = p.add(0, "box", &lengths);
+        for _ in 0..3 {
+            add_words(&mut p, root, &mut 0, 3);
+            p.text(root, "text", "", "A text by itself");
+        }
+        let (h, _, tab) = open_page(cx, &p).await;
+        for percent in [100, 200, 50] {
+            set(&h, cx, tab, percent);
+            assert!(draws(&h, cx, tab, "root"), "{length} at {percent}");
+        }
     }
 }

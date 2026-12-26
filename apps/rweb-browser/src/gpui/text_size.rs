@@ -116,10 +116,10 @@ pub(super) fn with_text<E: Styled>(d: E, text: f32, size: TextSize) -> E {
     d.text_size(px(text)).line_height(line * size.factor())
 }
 
-/// An element whose text is of `size`: the toolkit's components in it, which take their lengths from the
-/// window's rem size, are as much larger.
+/// An element that is `by` so much larger than what is around it: the toolkit's components in it, which take
+/// their lengths from the window's rem size.
 pub(super) struct Larger {
-    pub(super) size: TextSize,
+    pub(super) by: f32,
     pub(super) element: AnyElement,
 }
 
@@ -130,7 +130,7 @@ impl Larger {
         window: &mut Window,
         f: impl FnOnce(&mut AnyElement, &mut Window) -> R,
     ) -> R {
-        let rem = window.rem_size() * self.size.factor();
+        let rem = window.rem_size() * self.by;
         window.with_rem_size(Some(rem), |window| f(&mut self.element, window))
     }
 }

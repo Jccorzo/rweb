@@ -51,7 +51,7 @@ impl BrowserWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let page = Larger {
-            size: self.text_size(id),
+            by: self.text_size(id).factor(),
             element: self.page_of(id, window, cx),
         };
         self.focus_asked(id, window, cx);
@@ -216,7 +216,7 @@ impl BrowserWindow {
                 scene.into_any_element()
             }
             PageOutput::Element(frame) => {
-                ui.inputs.sync(&frame, id, window, cx);
+                ui.inputs.sync(&frame, id, text_size, window, cx);
                 ui.focus.sync(frame.tree(), cx);
                 // Without these it would count as a document, and that be given the focus.
                 let scrolls = ui

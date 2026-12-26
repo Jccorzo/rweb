@@ -8,11 +8,12 @@
 //! | A new tab | Its size |
 //! |---|---|
 //! | for a link of another one, wherever it opens | that one's |
-//! | for something else of another one: a passage of it that is looked for or asked about, the same question to another service, what is typed in the address field of a conversation | that one's |
+//! | for something else of another one: a passage of it that is looked for or asked about, the same question to another service, a question or a search that is typed in its address field and opens beside it | that one's |
 //! | from the composer, empty, or for several services at once | 100 % |
 //!
-//! Who needs larger text in the one needs it in what they open from there. Which tab a move of the stage opens
-//! another one from is said by [`crate::desks::StageMove::opens_from`], and
+//! Who needs larger text in the one needs it in what they open from there. An empty tab that is there already is
+//! no new one: what the composer opens in it, or an address, has the size the tab has. Which tab a move of the
+//! stage opens another one from is said by [`crate::desks::StageMove::opens_from`], and
 //! [`crate::tabs::Tabs::apply`] is the one place that makes a tab.
 //!
 //! Not every page follows it: whether the one of a tab does is
@@ -25,6 +26,10 @@ use rweb_flow::units::Lu;
 
 /// The steps, in percent of the size that texts have by themselves.
 const PERCENTS: [u16; 10] = [50, 67, 80, 90, 100, 110, 125, 150, 175, 200];
+
+/// No length of a page is longer than this in the window, in pixels, whatever the page says: with one that is
+/// much longer, the heights of the lines of a text are more than the numbers hold that count them.
+const LONGEST: f32 = 1e7;
 
 /// Which of them is 100.
 const NORMAL: u8 = 4;
@@ -72,7 +77,7 @@ impl TextSize {
 
     /// How long in the window a length of a page is that is `px` pixels long by itself.
     pub fn length(self, px: f32) -> f32 {
-        px * self.factor()
+        (px * self.factor()).min(LONGEST)
     }
 
     /// How thick in the window a line is that is `px` pixels thick by itself: one that is there is never
@@ -220,6 +225,10 @@ mod tests {
         let at = |percent| TextSize::of_percent(percent).unwrap();
         assert_eq!((at(200).length(7.0), at(50).length(7.0)), (14.0, 3.5));
         assert_eq!(TextSize::NORMAL.length(7.3), 7.3);
+        assert_eq!(
+            [50, 100, 200].map(|percent| at(percent).length(f32::MAX)),
+            [LONGEST; 3]
+        );
         let lines = |percent| [0.0, 0.5, 1.0, 3.0].map(|px| at(percent).line(px));
         assert_eq!(lines(50), [0.0, 0.5, 1.0, 1.5]);
         assert_eq!(lines(200), [0.0, 1.0, 2.0, 6.0]);

@@ -253,6 +253,8 @@ struct Area {
     keeps: Keeps,
     /// How many others it is in.
     depth: usize,
+    /// It shows, as far as disclosures go.
+    shown: bool,
     /// The long lists that scroll with it, in document order.
     lists: Vec<NodeId>,
     /// Where it is in the window.
@@ -270,6 +272,7 @@ impl Area {
             first: None,
             keeps: Keeps::Nothing,
             depth: 0,
+            shown: true,
             lists: Vec::new(),
             view: Rect::default(),
             content: Lu::ZERO,
@@ -472,7 +475,7 @@ impl Scrolls {
             match n.kind().drawn() {
                 Some(Element::Scroll) => {
                     let axis = axis(p.scroll_axis());
-                    boxes.push((id, p.key(), axis, depth_in));
+                    boxes.push((id, p.key(), axis, (depth_in, shown)));
                     if axis == Axis::Vertical {
                         inside.push((depth, In::Scroll(id)));
                     }
@@ -502,7 +505,7 @@ impl Scrolls {
                     inside.push((depth, In::List));
                 }
                 _ if OverlayKind::of(n.kind()).is_some() => {
-                    boxes.push((id, p.key(), Axis::Vertical, depth_in));
+                    boxes.push((id, p.key(), Axis::Vertical, (depth_in, shown)));
                     inside.push((depth, In::Over(id)));
                 }
                 _ => {}
@@ -512,13 +515,13 @@ impl Scrolls {
             .sync(boxes.iter().map(|(id, key, ..)| (*id, *key)), |_| {
                 Area::new(Axis::Vertical)
             });
-        for (id, _, axis, depth) in boxes {
+        for (id, _, axis, (depth, shown)) in boxes {
             if let Some(area) = self.boxes.get_mut(id) {
                 area.lists.clear();
                 if area.axis != axis {
                     *area = Area::new(axis);
                 }
-                area.depth = depth;
+                (area.depth, area.shown) = (depth, shown);
             }
         }
         self.page.lists.clear();
@@ -658,9 +661,11 @@ impl Scrolls {
         shared.or(own)
     }
 
-    /// What the next layout is to have where it was, of each area that has such.
+    /// What the next layout is to have where it was, of each area that has such. One that is hidden has it when
+    /// it shows again.
     pub fn wanted_spots(&self) -> Vec<(AreaId, Spot)> {
-        let wants = self.areas().filter_map(|(id, area)| match area.keeps {
+        let shown = self.areas().filter(|(_, area)| area.shown);
+        let wants = shown.filter_map(|(id, area)| match area.keeps {
             Keeps::Wants(reader) => Some((id, reader.spot?)),
             _ => None,
         });
@@ -2219,8 +2224,14 @@ mod tests {
             s.wheel(&[AreaId::Page], (px(0), px(down)));
             texts.frame(&mut s, at(100));
             if is_hidden {
-                // A frame without it.
-                s.laid(AreaId::Page, VIEW, px(5_000));
+                // Frames without it, also at another size.
+                s.sync(&tree(CONTAINER), &BTreeSet::from([id(7)]), true);
+                for percent in [100, 150, 150] {
+                    s.resize(at(percent));
+                    assert_eq!(s.wanted_spots(), []);
+                    s.laid(AreaId::Page, VIEW, px(5_000));
+                }
+                s.sync(&tree(CONTAINER), &NONE, true);
             }
             assert_eq!(s.spot(boxed), Some(line), "{down} further down");
             for size in there_and_back() {
