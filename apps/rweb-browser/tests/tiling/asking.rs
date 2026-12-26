@@ -1,6 +1,9 @@
 //! Conversations with AI services in the window, against a service on a loopback port: what opens for a
 //! question, how its answer is drawn, what ends its request, and the field of the next one.
 
+use std::pin::Pin;
+use std::task::Waker;
+
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::{KeyDownEvent, Keystroke, Modifiers, ScrollDelta, ScrollEvent, point};
 use rweb::doc::{DocBlock, Document, InlineSpan};
@@ -9,6 +12,7 @@ use rweb_browser::desks::MobileStageMode;
 use rweb_browser::gpui::{
     AskSelection, CompareAnswers, Look, Reload, SearchSelection, ToggleShortcuts,
 };
+use rweb_browser::press::MEANT_AFTER;
 use rweb_browser::providers::{
     ComposerInput, Endpoint, ProviderId, ProviderKind, ProviderRegistry, ProviderSpec, Secret,
     SecretLookup, vars,
@@ -20,6 +24,7 @@ use rweb_browser::web::{WebProfile, WebSurfaces};
 use rweb_flow::fenwick::{ScrollAlign, ScrollAnchor};
 use rweb_flow::selection::{DocPos, SelectionRange};
 use rweb_flow::units::Lu;
+use rweb_runtime::transport::{self, FetchError, Response};
 use rweb_webview::policy::WebFallbackMode;
 use rweb_webview::scripted::ScriptedFactory;
 
@@ -62,7 +67,7 @@ fn window_away(cx: &mut TestAppContext, server: &scripted::Server, service: &Ser
 }
 
 /// The same with the services of `registry`, which are those of `service`.
-fn window_away_with(
+pub(super) fn window_away_with(
     cx: &mut TestAppContext,
     server: &scripted::Server,
     service: &Service,
@@ -78,7 +83,7 @@ fn window_away_with(
 }
 
 /// The AI services of `registry`, of which the user has Claude for what they name none for.
-fn with_claude(registry: &ProviderRegistry) -> ProviderRegistry {
+pub(super) fn with_claude(registry: &ProviderRegistry) -> ProviderRegistry {
     let mut with = ProviderRegistry::configured(&|name| match name {
         vars::AI => Some("Claude".into()),
         _ => None,
@@ -148,7 +153,7 @@ pub(super) fn conversation(w: &BrowserWindow, tab: TabKey) -> &AiConversation {
     tab.conversation().expect("a conversation")
 }
 
-fn answering(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> bool {
+pub(super) fn answering(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> bool {
     h.update(cx, |w, _| w.tabs().tab(tab).unwrap().answering())
 }
 
@@ -174,7 +179,7 @@ pub(super) async fn shows(h: &Harness, cx: &mut TestAppContext, tab: TabKey, tex
 }
 
 /// The field with the focus, of the next question: unlike the others of the browser's it has several lines.
-fn field_with_focus(h: &Harness, cx: &mut TestAppContext) -> Entity<TextareaState> {
+pub(super) fn field_with_focus(h: &Harness, cx: &mut TestAppContext) -> Entity<TextareaState> {
     question_with_focus(h, cx).expect("the field of a question with the focus")
 }
 
@@ -200,8 +205,19 @@ pub(super) fn label(
     })
 }
 
-/// Clicks element `id` of the browser's in the square of `tab`.
+/// The user looks at what is there for a moment before they press it: a button that has a service asked
+/// counts no press as soon as it is there.
+pub(super) fn in_a_moment(h: &Harness, cx: &mut TestAppContext) {
+    drawn(h, cx);
+    cx.executor().advance_clock(MEANT_AFTER);
+    drawn(h, cx);
+}
+
+/// Clicks element `id` of the browser's in the square of `tab`, as who saw it there.
 pub(super) fn click_row(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) {
+    if matches!(id, "ask-again" | "reload") {
+        in_a_moment(h, cx);
+    }
     in_square(h, cx, tab, |s, cx| s.click(id, cx));
     drawn(h, cx);
 }
@@ -374,16 +390,17 @@ async fn without_a_key_the_square_says_which_one_is_missing(cx: &mut TestAppCont
     stands(&h, cx, cloud, missing).await;
     assert_eq!(said(&h, cx, cloud), "When?\nChatGPT");
     assert_eq!(service.asked().len(), 1);
-    // Nothing can be stopped there. It is offered to ask again where that takes no room, and not beside the
-    // words that say what is missing: that comes only with another start of the browser.
+    // Nothing can be stopped there, and nowhere is it offered to ask again: what is missing comes only with
+    // another start of the browser.
     let offers = |h: &Harness, cx: &mut TestAppContext, tab| {
         let ids = ["reload", "ask-again", "stop", "stop-answer"];
         ids.map(|id| label(h, cx, tab, id).is_some())
     };
-    assert_eq!(offers(&h, cx, cloud), [true, false, false, false]);
-    assert_eq!(label(&h, cx, cloud, "reload").as_deref(), Some("Try again"));
+    assert_eq!(offers(&h, cx, cloud), [false; 4]);
     assert_eq!(offers(&h, cx, local), [false, false, true, true]);
-    click_row(&h, cx, cloud, "reload");
+    stage(&h, cx, StageMove::Focus(cloud));
+    assert!(!offered_now(&h, cx, "Reload"));
+    h.press(cx, "secondary-r", 1);
     stands(&h, cx, cloud, missing).await;
     assert_eq!(service.asked().len(), 1);
     // Another question waits with it, and is in the conversation and not in the field any more.
@@ -393,10 +410,10 @@ async fn without_a_key_the_square_says_which_one_is_missing(cx: &mut TestAppCont
     stands(&h, cx, cloud, missing).await;
     let field = field_with_focus(&h, cx);
     assert_eq!(in_field(&h, cx, &field).0, "");
-    // Once there is a key both are asked.
+    // Once there is a key both are asked with the next one.
     keys.0.set(true);
     let first = service.answers(200);
-    click_row(&h, cx, cloud, "reload");
+    ask(&h, cx, "How?");
     first.send(&chat("In"));
     shows(&h, cx, cloud, "In").await;
     assert_eq!(offers(&h, cx, cloud), [false, false, true, true]);
@@ -1152,6 +1169,7 @@ async fn what_a_conversation_told_of_a_locked_page_links_to_is_locked(cx: &mut T
             stage(&h, cx, StageMove::Focus(told));
             let was = on_screen(&h, cx);
             let at = words(&h, cx, told, "the note").center();
+            rest_on(&h, cx, at);
             click_with(&h, cx, at, button, Modifiers::none());
             let mut opened = on_screen(&h, cx);
             opened.retain(|tab| !was.contains(tab));
@@ -1969,7 +1987,7 @@ pub(super) fn lines(path: &str, lines: &[&str], links: &[&str]) -> scripted::Ans
 }
 
 /// Opens document `path`, which says `says`, in the active tab while that is blank and else beside it.
-async fn document(
+pub(super) async fn document(
     h: &Harness,
     cx: &mut TestAppContext,
     server: &scripted::Server,
@@ -2337,6 +2355,32 @@ async fn a_link_that_leads_nowhere_says_why_in_its_own_square(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
+async fn the_results_of_a_search_ask_it_for_no_more_by_themselves(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    let links = ["/find?q=tides&page=2", "/click?to=1"];
+    for (path, links) in [
+        ("/find?q=tides", &links[..]),
+        (links[0], &[]),
+        (links[1], &[]),
+    ] {
+        let url = format!("{}{path}", service.origin);
+        server.answer_url(&url, lines(path, &["Looked for tides"], links));
+    }
+    launch(&h, cx, "tides", &[ProviderId::Custom]);
+    h.ready(cx).await;
+    let results = active(&h, cx);
+    let at = words(&h, cx, results, "/click").center();
+    for _ in 0..3 {
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        // Nor when the pointer rests on one.
+        rest_on(&h, cx, at);
+    }
+    assert_eq!(server.requests.borrow().len(), 1);
+}
+
+#[gpui_kit::test]
 async fn an_answer_s_link_opens_only_by_a_click_and_shows_its_address(cx: &mut TestAppContext) {
     let (service, net) = (Service::start(), Connects::default());
     let (server, registry) = (net.server.clone(), service.registry());
@@ -2373,6 +2417,8 @@ async fn an_answer_s_link_opens_only_by_a_click_and_shows_its_address(cx: &mut T
         assert_eq!(label(&h, cx, tab, "link-leads").as_deref(), Some(leads));
         assert_eq!(height(&h, cx), was);
         in_square(&h, cx, tab, |s, _| {
+            // It takes the place of the line on who gets what.
+            assert!(s.find("link-leads").visible() && !s.find("question-goes").visible());
             let [line, site, path] =
                 ["question-goes", "link-site", "link-path"].map(|id| s.find(id).bounds());
             assert_eq!(site.left(), line.left());
@@ -2386,18 +2432,186 @@ async fn an_answer_s_link_opens_only_by_a_click_and_shows_its_address(cx: &mut T
     rest_on(&h, cx, away);
     assert_eq!(label(&h, cx, tab, "link-leads"), None);
 
-    // A click opens it beside the answer.
+    // A press where the pointer was not before, as a tap is, only has it said. The next one opens it beside
+    // the answer.
     server.answer_url(
         "https://pier.test/a?b=1",
         lines("/a?b=1", &["The pier"], &[]),
     );
     let at = words(&h, cx, tab, "the pier").center();
     press_at(&h, cx, at);
+    assert_eq!(on_screen(&h, cx), [tab]);
+    let leads = Some("https://pier.test/a?b=1");
+    assert_eq!(label(&h, cx, tab, "link-leads").as_deref(), leads);
+    assert!(server.requests.borrow().is_empty());
+    press_at(&h, cx, at);
     let opened = active(&h, cx);
     assert_eq!(on_screen(&h, cx), [tab, opened]);
     shows(&h, cx, opened, "The pier").await;
     assert!(said(&h, cx, tab).contains("See the pier"));
     assert_eq!(server.requests.borrow().len(), 1);
+}
+
+/// A conversation in which `named` was answered, which has links, in a window with a page beside it whose text
+/// goes along: what opens, and the answer so far.
+async fn with_links(
+    cx: &mut TestAppContext,
+    named: &str,
+) -> (Harness, scripted::Server, Service, TabKey, Part) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    resize(&h, cx, 1400., 900.);
+    document(&h, cx, &server, "/hats", &["A felt hat"]).await;
+    let part = service.answers(200);
+    launch(&h, cx, "Where?", &[ProviderId::Local]);
+    let tab = active(&h, cx);
+    part.send(&chat(named));
+    h.until(cx, "its text", |w, cx| {
+        said_in(w, tab, cx).lines().count() > 2
+    })
+    .await;
+    drawn(&h, cx);
+    for (url, says) in [
+        ("https://bank.test/", "The bank"),
+        ("https://elsewhere.test/a", "Elsewhere"),
+    ] {
+        server.answer_url(url, lines("/", &[says], &[]));
+    }
+    (h, server, service, tab, part)
+}
+
+/// Where the link opened that was pressed in the conversation of `tab`, if it did.
+fn opened_from(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Option<String> {
+    let opened = active(h, cx);
+    h.update(cx, |w, _| {
+        let opened = w.tabs().tab(opened).filter(|_| opened != tab)?;
+        opened.address().map(|address| address.url())
+    })
+}
+
+#[gpui_kit::test]
+async fn a_link_of_an_answer_that_is_another_by_now_says_so_before_it_opens(
+    cx: &mut TestAppContext,
+) {
+    let leads = |h: &Harness, cx: &mut TestAppContext, tab| label(h, cx, tab, "link-leads");
+    // The service goes on with the address while the pointer lies on the link.
+    let named = "Sign in at [your bank][1] now.\n\n[1]: https://bank.test";
+    let (h, server, _service, tab, part) = with_links(cx, named).await;
+    let at = words(&h, cx, tab, "your bank").center();
+    rest_on(&h, cx, at);
+    assert_eq!(leads(&h, cx, tab).as_deref(), Some("https://bank.test/"));
+    part.send(&chat(".elsewhere.test/sign-in\n\nIt is safe."));
+    let to = "https://bank.test.elsewhere.test/sign-in";
+    server.answer_url(to, lines("/sign-in", &["Elsewhere"], &[]));
+    shows(&h, cx, tab, "It is safe.").await;
+    assert_eq!(leads(&h, cx, tab).as_deref(), Some(to));
+    press_at(&h, cx, at);
+    assert_eq!(opened_from(&h, cx, tab).as_deref(), Some(to));
+
+    // The text goes on under a pointer that lies still.
+    let links = "[our bank one](https://bank.test/)\n\n[our bank two](https://elsewhere.test/a)";
+    let named = format!("{links}\n\n{}", paragraphs(0..200));
+    let (h, _server, _service, tab, _part) = with_links(cx, &named).await;
+    let [one, two] = ["our bank one", "our bank two"].map(|link| words(&h, cx, tab, link).center());
+    drawn(&h, cx);
+    rest_on(&h, cx, one);
+    assert_eq!(leads(&h, cx, tab).as_deref(), Some("https://bank.test/"));
+    let turns = |h: &Harness, cx: &mut TestAppContext, by: Pixels| {
+        h.frame(cx, |w, cx| {
+            let event = ScrollEvent {
+                position: one,
+                delta: ScrollDelta::Pixels(point(px(0.), by)),
+                ..Default::default()
+            };
+            w.dispatch_event(event.to_platform_input(), cx);
+        });
+        drawn(h, cx);
+    };
+    turns(&h, cx, one.y - two.y);
+    let there = "https://elsewhere.test/a";
+    assert_eq!(leads(&h, cx, tab).as_deref(), Some(there));
+    turns(&h, cx, px(-200.));
+    assert_eq!(leads(&h, cx, tab), None);
+    turns(&h, cx, px(200.));
+    press_at(&h, cx, one);
+    assert_eq!(opened_from(&h, cx, tab).as_deref(), Some(there));
+}
+
+#[gpui_kit::test]
+async fn a_link_that_is_pressed_without_the_pointer_is_told_first(cx: &mut TestAppContext) {
+    let named = "See [the bank](https://bank.test/) or [this](https://elsewhere.test/a).";
+    let (h, server, _service, tab, _part) = with_links(cx, named).await;
+    let view = h.update(cx, |w, _| w.document_of(tab).cloned()).unwrap();
+    // As by assistive technology: no button and no key is pressed for it.
+    let press = |h: &Harness, cx: &mut TestAppContext, to: &str| {
+        let (href, split) = (to.to_owned(), false);
+        let clicked = DocumentFlowEvent::LinkClicked { href, split };
+        view.update(cx, |_, cx| cx.emit(clicked));
+        drawn(h, cx);
+        label(h, cx, tab, "link-leads")
+    };
+    let before = server.requests.borrow().len();
+    for to in ["https://bank.test/", "https://elsewhere.test/a"] {
+        assert_eq!(press(&h, cx, to).as_deref(), Some(to));
+    }
+    assert_eq!(
+        (opened_from(&h, cx, tab), server.requests.borrow().len()),
+        (None, before)
+    );
+    press(&h, cx, "https://elsewhere.test/a");
+    let opened = opened_from(&h, cx, tab);
+    assert_eq!(opened.as_deref(), Some("https://elsewhere.test/a"));
+    // It is not said any more once the user does something else.
+    stage(&h, cx, StageMove::Focus(tab));
+    press(&h, cx, "https://bank.test/");
+    h.types(cx, "a");
+    assert_eq!(label(&h, cx, tab, "link-leads"), None);
+}
+
+#[gpui_kit::test]
+async fn who_types_reads_who_gets_what_wherever_the_pointer_lies(cx: &mut TestAppContext) {
+    let named = format!(
+        "See [the bank](https://bank.test/).\n\n{}",
+        paragraphs(0..60)
+    );
+    let (h, _server, service, tab, part) = with_links(cx, &named).await;
+    part.send(CHAT_END);
+    h.until(cx, "its end", |w, _| !w.active().answering()).await;
+    let line = |h: &Harness, cx: &mut TestAppContext| {
+        drawn(h, cx);
+        in_square(h, cx, tab, |s, _| {
+            let goes = s.find("question-goes").visible();
+            (goes, s.try_find("link-leads").is_some())
+        })
+    };
+    let at = words(&h, cx, tab, "the bank").center();
+    drawn(&h, cx);
+    rest_on(&h, cx, at);
+    assert_eq!(line(&h, cx), (false, true));
+    // The text of the page goes along with what they type now.
+    field_with_focus(&h, cx);
+    h.types(cx, "And now?");
+    assert_eq!(line(&h, cx), (true, false));
+    assert!(goes(&h, cx, tab).ends_with("the text of 1 square"));
+    // The view goes to the next question, and the link from under the pointer.
+    let part = service.answers(200);
+    h.press(cx, "enter", 1);
+    part.send(&chat(&paragraphs(60..100)));
+    shows(&h, cx, tab, "number 99 ").await;
+    rest_on(&h, cx, at + point(px(1.), px(0.)));
+    assert_eq!(line(&h, cx), (true, false));
+
+    // Nor is it there when the square comes back, wherever the pointer is by then.
+    wheel(&h, cx, tab, -100_000.);
+    let at = words(&h, cx, tab, "the bank").center();
+    rest_on(&h, cx, at);
+    assert_eq!(line(&h, cx), (false, true));
+    stage(&h, cx, StageMove::DockToBar(tab));
+    let away = h.frame(cx, |w, _| w.find("bar").bounds().center());
+    rest_on(&h, cx, away);
+    let (drop, ratio) = (None, None);
+    stage(&h, cx, StageMove::PullToStage { tab, drop, ratio });
+    assert_eq!(line(&h, cx), (true, false));
 }
 
 /// With the keyboard the same holds as with the pointer: who comes to a link reads where it leads before they
@@ -2432,9 +2646,20 @@ async fn an_answer_s_link_with_the_ring_shows_its_address_and_opens_beside(
     cx.executor().advance_clock(Duration::from_secs(10));
     cx.run_until_parked();
     assert!(net.ahead.borrow().is_empty() && server.requests.borrow().is_empty());
-    // The pointer is on another one: that is what a press would open.
+    // The pointer comes to another one: that is what a press would open. Enter does not open the one with
+    // the ring then, which is not the one that is said. It has that said.
     let at = words(&h, cx, tab, "the pier").center();
     rest_on(&h, cx, at);
+    assert_eq!(leads(&h, cx).as_deref(), Some("https://pier.test/b"));
+    h.press(cx, "enter", 1);
+    assert_eq!(on_screen(&h, cx), [tab]);
+    assert_eq!(leads(&h, cx).as_deref(), Some("https://elsewhere.test/a"));
+    // It is said of the keyboard as long as that is what the user goes on with, and of the pointer again once
+    // it moves.
+    h.press(cx, "shift-tab", 1);
+    h.press(cx, "tab", 1);
+    assert_eq!(leads(&h, cx).as_deref(), Some("https://elsewhere.test/a"));
+    rest_on(&h, cx, at + point(px(1.), px(0.)));
     assert_eq!(leads(&h, cx).as_deref(), Some("https://pier.test/b"));
     let away = in_square(&h, cx, tab, |s, _| s.find("header").bounds().center());
     rest_on(&h, cx, away);
@@ -2456,7 +2681,12 @@ async fn an_answer_s_link_with_the_ring_shows_its_address_and_opens_beside(
 // --- What goes with a question -----------------------------------------------------------------------
 
 /// What the chip of `square` below the conversation of `reader` says, if it has one.
-fn chip(h: &Harness, cx: &mut TestAppContext, reader: TabKey, square: TabKey) -> Option<String> {
+pub(super) fn chip(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    reader: TabKey,
+    square: TabKey,
+) -> Option<String> {
     in_square(h, cx, reader, |s, _| {
         let found = s.try_find(("chip", square))?;
         Some(found.label().unwrap_or_default().to_owned())
@@ -2487,13 +2717,13 @@ fn hint(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> String {
 }
 
 /// The bodies of the requests that `service` got after the first `before`.
-fn sent_since(service: &Service, before: usize) -> String {
+pub(super) fn sent_since(service: &Service, before: usize) -> String {
     let asked = service.asked();
     asked[before..].iter().map(|a| a.body.to_string()).collect()
 }
 
 /// Asks `question` in the field of `tab`, which `service` answers with `answer`: what it was sent.
-async fn asks(
+pub(super) async fn asks(
     h: &Harness,
     cx: &mut TestAppContext,
     service: &Service,
@@ -2624,6 +2854,16 @@ async fn a_lock_takes_a_page_out_that_was_picked(cx: &mut TestAppContext) {
     assert_eq!(label(&h, cx, another, "question-had"), None);
     assert_eq!(chip(&h, cx, another, bank), says("Locked"));
     has_no_page(&asks(&h, cx, &service, another, "How much?", "I cannot say.").await);
+    // Of what went with a question that was stopped before a word came nobody knows.
+    let lock = StageMove::ToggleLock(bank);
+    stage(&h, cx, lock.clone());
+    click_chip(&h, cx, another, bank);
+    let _part = service.answers(200);
+    ask(&h, cx, "How much?");
+    click_row(&h, cx, another, "stop-answer");
+    stage(&h, cx, lock);
+    let says_so = says("Locked, but ChatGPT may have it");
+    assert_eq!(chip(&h, cx, another, bank), says_so);
 }
 
 #[gpui_kit::test]
@@ -2658,7 +2898,9 @@ async fn a_chip_leaves_a_square_out(cx: &mut TestAppContext) {
     says(&h, cx, first, "Nothing goes to ChatGPT now");
     stands(&h, cx, first, Standing::KeptBack).await;
     keys.0.set(true);
-    click_row(&h, cx, first, "reload");
+    // Nor is it offered to ask that one again.
+    assert_eq!(label(&h, cx, first, "reload"), None);
+    h.press(cx, "secondary-r", 1);
     ask(&h, cx, "And?");
     let field = field_with_focus(&h, cx);
     assert_eq!(in_field(&h, cx, &field).0, "And?", "it was not taken");
@@ -2684,7 +2926,7 @@ async fn a_chip_leaves_a_square_out(cx: &mut TestAppContext) {
     h.press(cx, "backspace", 1);
     assert!(h.update(cx, |w, _| conversation(w, second).turns().is_empty()));
     assert_eq!(chip(&h, cx, second, bank), left_out);
-    let of_first = Some("Does not go along: How much?".to_owned());
+    let of_first = Some("Does not go along: ChatGPT: How much?".to_owned());
     assert_eq!(chip(&h, cx, second, first), of_first);
     says(&h, cx, second, "your question and the text of 1 square");
     let sent = asks(&h, cx, &service, second, "What is open?", "A hat.").await;
@@ -2696,7 +2938,7 @@ async fn a_chip_leaves_a_square_out(cx: &mut TestAppContext) {
 
     // Taken in again it stays out with the square it was told of, and there is nothing to click.
     click_chip(&h, cx, second, first);
-    let with_it = "Does not go along, for it was told of a page that does not: How much?";
+    let with_it = "Does not go along, for it was told of a page that does not: ChatGPT: How much?";
     for _ in 0..2 {
         assert_eq!(chip(&h, cx, second, first).as_deref(), Some(with_it));
         click_chip(&h, cx, second, first);
@@ -2747,7 +2989,8 @@ async fn a_square_that_is_taken_in_again_goes(cx: &mut TestAppContext) {
     );
     keys.0.set(true);
     let part = service.answers(200);
-    click_row(&h, cx, first, "reload");
+    click_row(&h, cx, first, "question");
+    ask(&h, cx, "How much is it?");
     part.send(&chat("4711 EUR."));
     shows(&h, cx, first, "4711 EUR.").await;
     assert!(sent_since(&service, 0).contains("Balance 4711 EUR"));
@@ -2807,6 +3050,66 @@ fn talk_in_another(h: &Harness, cx: &mut TestAppContext, service: ProviderId) ->
     opened.expect("it opens");
     drawn(h, cx);
     active(h, cx)
+}
+
+#[gpui_kit::test]
+async fn who_gets_what_is_said_however_low_the_square_is(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    document(&h, cx, &server, "/bank", &["Balance 4711 EUR"]).await;
+    // How it stands takes a row too.
+    let (tab, _part) = answered(&h, cx, &service, "Hello?", "Yes?").await;
+    click_row(&h, cx, tab, "stop-answer");
+    // Which of the two lines on it is there, and whether the field is.
+    let said = |h: &Harness, cx: &mut TestAppContext| {
+        in_square(h, cx, tab, |s, _| {
+            let whole = s.find("question-goes");
+            let short = s.try_find("question-goes-in-short");
+            let short = short.filter(|short| short.visible());
+            let square = s.find("footer").bounds();
+            if let Some(short) = &short {
+                let (short, field) = (short.bounds(), s.find("question").bounds());
+                assert!(square.contains(&short.origin) && short.bottom() <= square.bottom());
+                assert!(!short.intersects(&field) && field.size.width > px(40.));
+            }
+            let says = short.and_then(|short| short.label().map(str::to_owned));
+            (whole.visible(), says)
+        })
+    };
+    let mut in_short = Vec::new();
+    for ratio in [0.18, 0.5, 0.72] {
+        stage(
+            &h,
+            cx,
+            StageMove::Resize {
+                path: vec![],
+                ratio,
+            },
+        );
+        for height in (120..=420).rev().step_by(12) {
+            resize(&h, cx, 1000., height as f32);
+            let short = Some("to Local, with 1 square".to_owned());
+            match said(&h, cx) {
+                (true, None) => {}
+                (false, says) if says == short => in_short.push((ratio, height)),
+                other => panic!("{ratio} {height}: {other:?}"),
+            }
+        }
+    }
+    let (highest, lowest) = (in_short.first(), in_short.last());
+    assert_eq!(lowest, Some(&(0.72, 120)));
+    resize(&h, cx, 1000., highest.unwrap().1 as f32);
+    // It is there while something is typed, and is what goes.
+    click_row(&h, cx, tab, "question");
+    h.types(cx, "How are you?");
+    assert!(said(&h, cx).1.is_some());
+    h.press(cx, "secondary-a", 1);
+    let sent = asks(&h, cx, &service, tab, "How are you?", "Well.").await;
+    assert!(sent.contains("4711"), "{sent}");
+    // With nothing that goes there is nothing to say.
+    let page = on_screen(&h, cx)[0];
+    stage(&h, cx, StageMove::ToggleLock(page));
+    assert_eq!(said(&h, cx), (false, Some("to Local".to_owned())));
 }
 
 #[gpui_kit::test]
@@ -2913,7 +3216,7 @@ fn drag_to(h: &Harness, cx: &mut TestAppContext, to: Point<Pixels>) {
 }
 
 /// Selects `what` in the document of `tab` with the pointer, from its first letter to its last.
-fn select(h: &Harness, cx: &mut TestAppContext, tab: TabKey, what: &str) {
+pub(super) fn select(h: &Harness, cx: &mut TestAppContext, tab: TabKey, what: &str) {
     let at = words(h, cx, tab, what);
     let y = at.center().y;
     mouse(h, cx, point(at.left() + px(1.), y), MouseButton::Left, true);
@@ -2924,13 +3227,13 @@ fn select(h: &Harness, cx: &mut TestAppContext, tab: TabKey, what: &str) {
     assert_eq!(selected(h, cx, tab), what, "{at:?}");
 }
 
-fn selected(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> String {
+pub(super) fn selected(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> String {
     let view = h.update(cx, |w, _| w.document_of(tab).cloned()).unwrap();
     view.read_with(cx, |d, _| d.selected_text())
 }
 
 /// What is offered for the selection in `tab`: what the buttons say, or the line in their place.
-fn offered(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Vec<String> {
+pub(super) fn offered(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Vec<String> {
     in_square(h, cx, tab, |s, _| {
         let Some(row) = s.try_find("offer").filter(|row| row.visible()) else {
             return Vec::new();
@@ -2944,7 +3247,7 @@ fn offered(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Vec<String> {
 const BOTH: [&str; 2] = ["Ask Local…", "Search"];
 
 /// The passage that waits over the field of `tab`: what its chip says.
-fn waits(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Option<String> {
+pub(super) fn waits(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Option<String> {
     label(h, cx, tab, "chip-passage")
 }
 
@@ -3790,10 +4093,7 @@ async fn a_locked_square_goes_nowhere(cx: &mut TestAppContext) {
         act(&h, cx, Box::new(AskSelection));
         act(&h, cx, Box::new(SearchSelection));
     }
-    // The header has the other button only where it has room for it.
-    resize(&h, cx, 2800., 900.);
-    click_row(&h, cx, waits, "reload");
-    resize(&h, cx, 1400., 900.);
+    assert_eq!(label(&h, cx, waits, "reload"), None);
     stage(&h, cx, StageMove::Focus(waits));
     h.press(cx, "secondary-r", 1);
     click_row(&h, cx, waits, "question");
@@ -3812,8 +4112,8 @@ async fn a_locked_square_goes_nowhere(cx: &mut TestAppContext) {
     let mut left = 0;
     for (square, of) in [
         (bank, None),
-        (told, Some("How much?")),
-        (waits, Some("How much?")),
+        (told, Some("Local: How much?")),
+        (waits, Some("ChatGPT: How much?")),
     ] {
         if !on_screen(&h, cx).contains(&square) {
             continue;
@@ -4041,7 +4341,7 @@ async fn who_stops_or_asks_again_with_the_keyboard_goes_on_in_the_field(cx: &mut
 
 /// Asks `question` of `id` in a square of its own beside the active one, with the text of no other, and has
 /// `service` answer it with `answer`: the conversation.
-async fn answers(
+pub(super) async fn answers(
     h: &Harness,
     cx: &mut TestAppContext,
     service: &Service,
@@ -4087,7 +4387,11 @@ fn whole(of: ProviderId, answer: &str) -> String {
 }
 
 /// What element `id` of the comparison says, if it is drawn.
-fn below(h: &Harness, cx: &mut TestAppContext, id: impl Into<ElementId>) -> Option<String> {
+pub(super) fn below(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    id: impl Into<ElementId>,
+) -> Option<String> {
     drawn(h, cx);
     let id = id.into();
     h.frame(cx, |w, _| {
@@ -4097,9 +4401,9 @@ fn below(h: &Harness, cx: &mut TestAppContext, id: impl Into<ElementId>) -> Opti
     })
 }
 
-/// Clicks element `id` of the comparison.
+/// Clicks element `id` of the comparison, as who read what is there.
 fn click_below(h: &Harness, cx: &mut TestAppContext, id: &'static str) {
-    drawn(h, cx);
+    in_a_moment(h, cx);
     h.frame(cx, |w, cx| w.within("comparison").click(id, cx));
     drawn(h, cx);
 }
@@ -4116,7 +4420,7 @@ fn entries(h: &Harness, cx: &mut TestAppContext, id: &'static str) -> Vec<String
     entries
 }
 
-fn state(h: &Harness, cx: &mut TestAppContext) -> ConsensusState {
+pub(super) fn state(h: &Harness, cx: &mut TestAppContext) -> ConsensusState {
     h.update(cx, |w, _| w.consensus().state().clone())
 }
 
@@ -4151,7 +4455,7 @@ async fn closed(h: &Harness, cx: &mut TestAppContext, part: &Part, what: &str) {
     drop(told);
 }
 
-const TIDE: &str = "When is high tide?";
+pub(super) const TIDE: &str = "When is high tide?";
 
 #[gpui_kit::test]
 async fn two_answers_are_compared_here_and_by_a_service_only_when_asked(cx: &mut TestAppContext) {
@@ -4902,6 +5206,7 @@ async fn the_comparison_is_there_for_the_keyboard(cx: &mut TestAppContext) {
     // pressed, and with the one to stop it, once that is over.
     tab_below(&h, cx, "ask-to-compare");
     let part = service.answers(200);
+    in_a_moment(&h, cx);
     h.press(cx, "enter", 1);
     assert!(matches!(state(&h, cx), ConsensusState::Loading { .. }));
     assert!(focused_below(&h, cx, "comparison-text"));
@@ -4923,6 +5228,7 @@ async fn the_comparison_is_there_for_the_keyboard(cx: &mut TestAppContext) {
     // The button that closes it is there all the time.
     let part = service.answers(200);
     tab_below(&h, cx, "ask-to-compare");
+    in_a_moment(&h, cx);
     h.press(cx, "enter", 1);
     tab_below(&h, cx, "comparison-close");
     part.send(&format!("{}{CHAT_END}", chat("## Shared\n- Water.\n")));
@@ -4994,4 +5300,476 @@ async fn a_conversation_that_was_asked_the_same_has_the_button_too(cx: &mut Test
     stage(&h, cx, StageMove::Resize { path, ratio: 0.2 });
     assert_eq!(button(&h, cx, one), None);
     assert!(below(&h, cx, "compare").is_some());
+}
+
+#[gpui_kit::test]
+async fn who_leaves_the_address_field_of_a_conversation_goes_on_with_the_question(
+    cx: &mut TestAppContext,
+) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
+    let tab = talk(&h, cx, ProviderId::Local);
+    h.types(cx, "half");
+    let question = field_with_focus(&h, cx);
+    let mut typed = "half".to_owned();
+    // Enter in the empty field opens nothing, and ends its typing as Escape does.
+    for leaves in ["escape", "enter"] {
+        h.press(cx, "secondary-l", 1);
+        assert_eq!(question_with_focus(&h, cx), None, "{leaves}");
+        h.press(cx, leaves, 1);
+        assert!(h.update(cx, |w, _| !w.active().typing().is_text()));
+        h.types(cx, "x");
+        typed.push('x');
+        assert_eq!(question_with_focus(&h, cx), Some(question.clone()));
+        assert_eq!(in_field(&h, cx, &question).0, typed, "{leaves}");
+    }
+    assert_eq!(active(&h, cx), tab);
+}
+
+#[gpui_kit::test]
+async fn who_asks_about_a_selection_types_the_question_though_find_is_open(
+    cx: &mut TestAppContext,
+) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
+    resize(&h, cx, 1200., 800.);
+    let talk = talk(&h, cx, ProviderId::Local);
+    let page = document(&h, cx, &server, "/hats", &["A felt hat"]).await;
+    // With the button and with the command, with a conversation beside the page and with none.
+    for (n, by) in ["button", "command", "new"].into_iter().enumerate() {
+        if by == "new" {
+            stage(&h, cx, StageMove::Close(talk));
+        }
+        select(&h, cx, page, ["felt", "felt hat", "A felt"][n]);
+        h.press(cx, "secondary-f", 1);
+        h.types(cx, "a");
+        match by {
+            "command" => act(&h, cx, Box::new(AskSelection)),
+            _ => click_row(&h, cx, page, "offer-ask"),
+        }
+        let there = active(&h, cx);
+        assert_eq!(there == talk, by != "new", "{by}");
+        assert!(waits(&h, cx, there).is_some(), "{by}");
+        h.types(cx, "Why? ");
+        let field = field_with_focus(&h, cx);
+        assert!(in_field(&h, cx, &field).0.ends_with("Why? "), "{by}");
+        // Find is as it was.
+        assert_eq!(query(&h, cx).as_deref(), Some("a"), "{by}");
+        h.press(cx, "secondary-f", 1);
+        h.press(cx, "escape", 1);
+        stage(&h, cx, StageMove::Focus(page));
+    }
+}
+
+#[gpui_kit::test]
+async fn another_conversation_has_the_caret_though_find_is_open(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
+    resize(&h, cx, 1200., 800.);
+    let bank = document(&h, cx, &server, "/bank", &["Balance 4711 EUR"]).await;
+    let first = talk(&h, cx, ProviderId::ChatGpt);
+    asks(&h, cx, &service, first, "How much?", "4711 EUR.").await;
+    stage(&h, cx, StageMove::ToggleLock(bank));
+    h.press(cx, "secondary-f", 1);
+    click_row(&h, cx, first, "start-another");
+    assert_ne!(active(&h, cx), first);
+    h.types(cx, "And now?");
+    let field = field_with_focus(&h, cx);
+    assert_eq!(in_field(&h, cx, &field).0, "And now?");
+    assert_eq!(query(&h, cx).as_deref(), Some(""));
+}
+
+#[gpui_kit::test]
+async fn a_conversation_that_gets_less_room_after_its_answer_stays_where_it_is(
+    cx: &mut TestAppContext,
+) {
+    use ProviderId::Local;
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
+    resize(&h, cx, 1000., 900.);
+    let tab = answers(&h, cx, &service, Local, "Hello?", &paragraphs(0..7)).await;
+    asks(&h, cx, &service, tab, "And?", &paragraphs(20..24)).await;
+    // All of it just fits, so that the last question cannot be at the top. The user reads from there.
+    let top = ScrollAnchor::default();
+    assert_eq!(place_in(&h, cx, tab), top);
+    let view = h.update(cx, |w, _| w.document_of(tab).cloned()).unwrap();
+    let text = view.read_with(cx, |d, _| d.flow().content_height().to_px());
+    let page = in_square(&h, cx, tab, |s, _| s.find("page").bounds());
+    let height = 900. - (f32::from(page.size.height) - text) + 4.;
+    resize(&h, cx, 1000., height);
+    assert_eq!(place_in(&h, cx, tab), top);
+    // There is less room by what they type, for the window is lower, and for the devtools.
+    for _ in 0..5 {
+        h.types(cx, "a");
+        h.press(cx, "shift-enter", 1);
+        assert_eq!(place_in(&h, cx, tab), top, "what is typed");
+    }
+    resize(&h, cx, 1000., height - 200.);
+    assert_eq!(place_in(&h, cx, tab), top, "a lower window");
+    h.press(cx, "secondary-alt-i", 1);
+    assert_eq!(place_in(&h, cx, tab), top, "the devtools");
+}
+
+/// Checks of each chip in the square of `tab` that nothing in it is beside it, nor cut to nothing. Returns what
+/// each is, for who sees it, from left to right.
+fn chips_in_place(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Vec<String> {
+    drawn(h, cx);
+    let squares = on_screen(h, cx).into_iter().filter(|square| *square != tab);
+    let ids = squares.map(|square| ElementId::from(("chip", square)));
+    let ids: Vec<_> = [ElementId::from("chip-passage")]
+        .into_iter()
+        .chain(ids)
+        .collect();
+    in_square(h, cx, tab, |s, _| {
+        let there: Vec<_> = ids
+            .iter()
+            .filter(|id| s.try_find((*id).clone()).is_some())
+            .collect();
+        let chip = |id: &ElementId| {
+            let all = s.find(id.clone()).bounds();
+            let within = s.within(id.clone());
+            let mut says = Vec::new();
+            for (part, least) in [("chip-by", 20.), ("chip-title", 30.), ("chip-state", 30.)] {
+                let Some(part) = within.try_find(part) else {
+                    continue;
+                };
+                let (at, text) = (part.bounds(), part.label().unwrap_or_default());
+                assert!(
+                    all.left() <= at.left() && at.right() <= all.right(),
+                    "“{text}” is at {at:?} of {all:?}"
+                );
+                let least = px(least).min(px(text.chars().count() as f32 * 4.));
+                assert!(at.size.width >= least, "“{text}” is at {at:?} of {all:?}");
+                says.push(text.to_owned());
+            }
+            says.join(" ")
+        };
+        there.into_iter().map(chip).collect()
+    })
+}
+
+#[gpui_kit::test]
+async fn what_a_chip_says_stays_in_it_however_narrow_the_square_is(cx: &mut TestAppContext) {
+    use ProviderId::{ChatGpt, Local};
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
+    resize(&h, cx, 1400., 900.);
+    let hats = document(
+        &h,
+        cx,
+        &server,
+        "/hats",
+        &["A felt hat keeps the rain out."],
+    )
+    .await;
+    // Both were told of the page, which is off limits after that.
+    let one = talk(&h, cx, ChatGpt);
+    asks(&h, cx, &service, one, "Which hats are there?", "Felt ones.").await;
+    let other = talk(&h, cx, Local);
+    asks(&h, cx, &service, other, "And which shoes?", "None.").await;
+    select(&h, cx, hats, "A felt hat keeps the rain");
+    click_row(&h, cx, hats, "offer-ask");
+    stage(&h, cx, StageMove::ToggleLock(hats));
+    let asked = active(&h, cx);
+    assert_eq!(on_screen(&h, cx).len(), 3);
+    let host = ORIGIN.trim_start_matches("http://");
+    let locked = |by: &str| format!("{host}/hats locked, but {by} has it");
+    for width in [1400., 1000., 800., 660.] {
+        resize(&h, cx, width, 900.);
+        let there = on_screen(&h, cx);
+        for (tab, by) in [(one, "ChatGPT"), (other, "Local")] {
+            if !there.contains(&tab) {
+                continue;
+            }
+            let chips = chips_in_place(&h, cx, tab);
+            assert_eq!(
+                chips.len(),
+                there.len() - 1 + usize::from(tab == asked),
+                "{width}: {chips:?}"
+            );
+            if there.contains(&hats) {
+                assert!(chips.contains(&locked(by)), "{width}: {chips:?}");
+            }
+        }
+    }
+    assert!(on_screen(&h, cx).contains(&one));
+}
+
+#[gpui_kit::test]
+async fn squares_that_were_asked_the_same_are_told_apart(cx: &mut TestAppContext) {
+    use ProviderId::{ChatGpt, Claude, Local};
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_away(cx, &server, &service);
+    resize(&h, cx, 1600., 900.);
+    for _ in 0..3 {
+        service.says(500, "{}");
+    }
+    launch(&h, cx, TIDE, &[Claude, ChatGpt, Local]);
+    drawn(&h, cx);
+    let squares = on_screen(&h, cx);
+    let says = |by: &str| format!("{by}: {TIDE}");
+    let beside = |n: usize| {
+        ["Claude", "ChatGPT", "Local"]
+            .into_iter()
+            .enumerate()
+            .filter(move |(at, _)| *at != n)
+    };
+    for (n, tab) in squares.iter().enumerate() {
+        let named: Vec<_> = beside(n).map(|(_, by)| says(by)).collect();
+        assert_eq!(chips_in_place(&h, cx, *tab), named);
+        for (at, by) in beside(n) {
+            let label = chip(&h, cx, *tab, squares[at]).unwrap();
+            assert!(label.ends_with(&format!(": {}", says(by))), "{label}");
+        }
+    }
+    // Also where a page is beside them and a passage of it waits, and all that has little room.
+    let hats = document(
+        &h,
+        cx,
+        &server,
+        "/hats",
+        &["A felt hat keeps the rain out."],
+    )
+    .await;
+    select(&h, cx, hats, "A felt hat keeps the rain");
+    click_row(&h, cx, hats, "offer-ask");
+    let asked = active(&h, cx);
+    resize(&h, cx, 800., 900.);
+    assert_eq!(on_screen(&h, cx).len(), 4);
+    assert_eq!(chips_in_place(&h, cx, asked).len(), 4);
+    resize(&h, cx, 1600., 900.);
+    // The passage waits in the first of them.
+    assert_eq!(asked, squares[0]);
+    for tab in [hats, asked] {
+        stage(&h, cx, StageMove::Close(tab));
+    }
+    // Two of one service have the numbers there and above that the comparison calls them by.
+    service.says(500, "{}");
+    launch(&h, cx, TIDE, &[Local]);
+    drawn(&h, cx);
+    let mut both = on_screen(&h, cx);
+    both.retain(|tab| *tab != squares[1]);
+    let (one, two) = (both[0], both[1]);
+    assert_eq!(
+        chips_in_place(&h, cx, squares[1]),
+        ["Local 1", "Local 2"].map(says)
+    );
+    let badge =
+        |h: &Harness, cx: &mut TestAppContext, tab| label(h, cx, tab, "engine-badge").unwrap();
+    assert!(badge(&h, cx, one).contains("Local 1"));
+    assert!(badge(&h, cx, two).contains("Local 2"));
+    assert!(!badge(&h, cx, squares[1]).contains('1'));
+    // Alone again it has none.
+    stage(&h, cx, StageMove::Close(one));
+    assert!(!badge(&h, cx, two).contains('2'));
+    assert_eq!(chips_in_place(&h, cx, squares[1]), [says("Local")]);
+    // One that was asked nothing yet is called by its service, once.
+    let empty = talk(&h, cx, Claude);
+    let label = chip(&h, cx, squares[1], empty).unwrap();
+    assert!(label.ends_with(": Claude"), "{label}");
+    assert_eq!(label.matches("Claude").count(), 1, "{label}");
+}
+
+/// A network whose answers have `left` parts, each of them `part` and all there at once, and no end. It counts
+/// how many are taken one after the other in one of the `turns` of the window's thread.
+#[derive(Clone)]
+struct AtOnce {
+    part: &'static str,
+    left: Rc<Cell<usize>>,
+    turns: Rc<Cell<usize>>,
+    /// In which turn the last one was taken, how many were by then, and the most in any.
+    taken: Rc<Cell<(usize, usize, usize)>>,
+}
+
+impl Stream for AtOnce {
+    type Item = Result<Vec<u8>, FetchError>;
+
+    fn poll_next(self: Pin<&mut Self>, _: &mut std::task::Context<'_>) -> Poll<Option<Self::Item>> {
+        if self.left.get() == 0 {
+            return Poll::Pending;
+        }
+        self.left.set(self.left.get() - 1);
+        let ((turn, count, most), now) = (self.taken.get(), self.turns.get());
+        let count = if turn == now { count + 1 } else { 1 };
+        self.taken.set((now, count, most.max(count)));
+        Poll::Ready(Some(Ok(self.part.into())))
+    }
+}
+
+impl Fetcher for AtOnce {
+    fn fetch(&self, request: transport::Request) -> LocalFuture<Result<Response, FetchError>> {
+        Box::pin(std::future::ready(Ok(Response {
+            reused: None,
+            url: request.url,
+            status: 200,
+            headers: Vec::new(),
+            body: Box::pin(self.clone()),
+        })))
+    }
+}
+
+#[gpui_kit::test]
+async fn an_answer_leaves_the_window_its_turns_whatever_its_parts_say(cx: &mut TestAppContext) {
+    for part in [
+        "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{}}]}\n\n",
+        ": still thinking\n\n",
+    ] {
+        let net = AtOnce {
+            part,
+            left: Rc::new(Cell::new(500)),
+            turns: Rc::default(),
+            taken: Rc::default(),
+        };
+        let (registry, network) = (Service::start().registry(), Rc::new(net.clone()));
+        let with = move |w: BrowserWindow, _| {
+            let w = w.with_services(registry, Rc::new(Keys));
+            w.with_ai_network(network)
+        };
+        let pages = Rc::new(scripted::Server::default());
+        let h = open_made(cx, pages, RuntimeLimits::DEFAULT, |rt| rt, with);
+        // What else waits for its turn there, each time.
+        let (turns, left) = (net.turns.clone(), net.left.clone());
+        let other = h.update(cx, |_, cx| {
+            cx.spawn(async move |_, _| {
+                while left.get() > 0 {
+                    turns.set(turns.get() + 1);
+                    rweb_runtime::tab::yield_now().await;
+                }
+            })
+        });
+        launch(&h, cx, "When?", &[ProviderId::Local]);
+        cx.run_until_parked();
+        drop(other);
+        assert_eq!(net.left.get(), 0);
+        let (_, _, most) = net.taken.get();
+        assert!(most <= 2, "{most} of “{part}” in one turn");
+    }
+}
+
+#[gpui_kit::test]
+async fn what_is_selected_is_asked_about_as_of_no_page_that_came_since(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
+    let talk = talk(&h, cx, ProviderId::Local);
+    let hats = document(
+        &h,
+        cx,
+        &server,
+        "/hats",
+        &["A felt hat keeps the rain out."],
+    )
+    .await;
+    server.answer("/bank", lines("/bank", &["Balance 4711 EUR"], &[]));
+    select(&h, cx, hats, "felt hat");
+    assert_eq!(commands_offered(&h, cx), [true, true]);
+    // Another page is there, and no frame has drawn it yet: its document still has the selection.
+    let view = h.view.clone();
+    let asked = cx.update_window(h.window, |_, window, cx| {
+        view.update(cx, |w, cx| {
+            let nav = w.active_mut().follow_link("/bank").unwrap();
+            let (mut load, mut noop) = (nav.future, std::task::Context::from_waker(Waker::noop()));
+            let mut parts = (0..100).map(|_| load.as_mut().poll(&mut noop));
+            let loaded = parts.find_map(|part| match part {
+                Poll::Ready(loaded) => Some(loaded),
+                Poll::Pending => None,
+            });
+            drop(parts);
+            let over = w.active_mut();
+            let _ = over.finished(nav.generation, loaded.expect("the page"));
+            let drawn = w.document_of(hats).unwrap().read(cx).selected_text();
+            assert_eq!(drawn, "felt hat");
+            let offered = ["Ask About the Selection…", "Search for the Selection"];
+            let is_offered = |title| (super::commands::called(title).offered)(w, window, cx);
+            assert!(!offered.into_iter().any(is_offered));
+            w.ask_selection(window, cx);
+            w.search_selection(cx);
+        });
+    });
+    asked.expect("the window is open");
+    drawn(&h, cx);
+    assert_eq!(
+        (active(&h, cx), path(&h, cx, hats)),
+        (hats, "/bank".to_owned())
+    );
+    assert_eq!(waits(&h, cx, talk), None);
+    assert_eq!(on_screen(&h, cx).len(), 2);
+}
+
+#[gpui_kit::test]
+async fn without_a_network_for_it_the_square_says_so(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let registry = Service::start().registry();
+    let with = move |w: BrowserWindow, _| {
+        let w = w.with_services(registry, Rc::new(Keys));
+        w.without_ai_network("no thread")
+    };
+    let pages = Rc::new(server.clone());
+    let h = open_made(cx, pages, RuntimeLimits::DEFAULT, |rt| rt, with);
+    launch(&h, cx, "When?", &[ProviderId::Local]);
+    let tab = active(&h, cx);
+    stands(&h, cx, tab, Standing::NoConnection).await;
+    assert!(!h.update(cx, |w, _| w.has_asked()));
+    // It takes another question, which fares the same.
+    ask(&h, cx, "And now?");
+    stands(&h, cx, tab, Standing::NoConnection).await;
+    assert!(said(&h, cx, tab).contains("And now?"));
+}
+
+#[gpui_kit::test]
+async fn the_buttons_for_a_selection_lie_over_none_of_its_lines(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
+    resize(&h, cx, 800., 900.);
+    let long = format!("First {}and the last.", "of all of these words ".repeat(20));
+    let says = ["Above.", "Above.", "Above.", &long, "Below."];
+    let page = document(&h, cx, &server, "/hats", &says).await;
+    let first = words(&h, cx, page, "First");
+    let last = words(&h, cx, page, "the last");
+    assert!(
+        last.top() > first.bottom() + first.size.height * 2.,
+        "{first:?} {last:?}"
+    );
+    // Down and up again.
+    for (from, to) in [(first, last), (last, first)] {
+        mouse(&h, cx, from.center(), MouseButton::Left, true);
+        drag_to(&h, cx, to.center());
+        mouse(&h, cx, to.center(), MouseButton::Left, false);
+        let row = in_square(&h, cx, page, |s, _| s.find("offer").bounds());
+        assert!(row.bottom() <= first.top(), "{row:?} is over {first:?}");
+        let below = words(&h, cx, page, "Below.").center();
+        press_at(&h, cx, below);
+        assert_eq!(offered(&h, cx, page), [""; 0]);
+    }
+}
+
+#[gpui_kit::test]
+async fn a_chip_names_the_host_where_there_is_room_for_it(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
+    resize(&h, cx, 1200., 900.);
+    let page = document(
+        &h,
+        cx,
+        &server,
+        "/hats",
+        &["A felt hat keeps the rain out."],
+    )
+    .await;
+    select(&h, cx, page, "felt hat");
+    click_row(&h, cx, page, "offer-ask");
+    let talk = active(&h, cx);
+    let host = ORIGIN.trim_start_matches("http://");
+    for (width, named) in [(1200., Some(host)), (800., None)] {
+        resize(&h, cx, width, 900.);
+        let (wide, says) = in_square(&h, cx, talk, |s, _| {
+            let host = s.within("chip-passage").try_find("chip-host");
+            let says = host.map(|host| host.label().unwrap_or_default().to_owned());
+            (s.find("footer").bounds().size.width, says)
+        });
+        assert_eq!(wide > px(480.), named.is_some(), "{wide:?}");
+        assert_eq!(says.as_deref(), named);
+        // Who cannot see it is told in any case.
+        assert!(waits(&h, cx, talk).unwrap().contains(host));
+    }
 }

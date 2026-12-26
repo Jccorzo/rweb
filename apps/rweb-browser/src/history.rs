@@ -10,11 +10,14 @@
 //! were; going back to an HTML page opens a surface scrolled where it was. Which engine shows
 //! an entry is decided again on every visit (the server may have changed what it serves).
 
+use std::collections::BTreeSet;
+
 use rweb_flow::fenwick::ScrollAnchor;
 use rweb_runtime::{PageId, TabId};
 use rweb_webview::surface::Scroll;
 
 use crate::address::Address;
+use crate::ai::Piece;
 
 /// The most entries a tab's history keeps (the oldest go first).
 pub const MAX_ENTRIES: usize = 100;
@@ -64,13 +67,17 @@ pub struct Entry {
     pub address: Address,
     /// What showed it.
     pub shown: Shown,
+    /// The passages of other squares that were looked for there: their words are in the address, and in
+    /// what the page says.
+    pub(crate) words: BTreeSet<Piece>,
 }
 
 impl Entry {
-    fn new(address: Address) -> Self {
+    fn new(address: Address, words: BTreeSet<Piece>) -> Self {
         Self {
             address,
             shown: Shown::Nothing,
+            words,
         }
     }
 
@@ -136,11 +143,13 @@ impl History {
         self.cursor
     }
 
-    /// Adds `address` after the current entry, dropping the entries forward of it.
+    /// Adds `address` after the current entry, dropping the entries forward of it. What was looked for
+    /// there goes along while that is on the same site.
     pub fn push(&mut self, address: Address) {
+        let words = self.words_at(None, &address);
         let keep = self.cursor.map_or(0, |c| c + 1);
         self.entries.truncate(keep);
-        self.entries.push(Entry::new(address));
+        self.entries.push(Entry::new(address, words));
         if self.entries.len() > MAX_ENTRIES {
             let excess = self.entries.len() - MAX_ENTRIES;
             self.entries.drain(..excess);
@@ -152,8 +161,38 @@ impl History {
     /// one if there is none.
     pub fn replace(&mut self, address: Address) {
         match self.cursor {
-            Some(c) => self.entries[c] = Entry::new(address),
+            Some(c) => {
+                let words = std::mem::take(&mut self.entries[c].words);
+                self.entries[c] = Entry::new(address, words);
+            }
             None => self.push(address),
+        }
+    }
+
+    /// The passages of other squares that were looked for in the current entry, or in the one whose page
+    /// shows while that is on its way, which is at `shown`.
+    pub(crate) fn words(
+        &self,
+        shown: Option<&Address>,
+    ) -> impl Iterator<Item = (&Address, &Piece)> {
+        let entries = self.entries.iter().enumerate();
+        let of = entries
+            .filter(move |(at, entry)| Some(*at) == self.cursor || Some(&entry.address) == shown);
+        of.flat_map(|(_, entry)| entry.words.iter().map(|piece| (&entry.address, piece)))
+    }
+
+    /// Those of them that `to` can have, which is gone to from there. More results of a search, and
+    /// whatever leads out of them, are on its site and have the words in their address too. Another site
+    /// was only found with them.
+    pub(crate) fn words_at(&self, shown: Option<&Address>, to: &Address) -> BTreeSet<Piece> {
+        let on_the_site = self.words(shown).filter(|(at, _)| at.origin == to.origin);
+        on_the_site.map(|(_, piece)| piece.clone()).collect()
+    }
+
+    /// The current entry was opened to look for `words`.
+    pub(crate) fn looks_for(&mut self, words: BTreeSet<Piece>) {
+        if let Some(c) = self.cursor {
+            self.entries[c].words = words;
         }
     }
 

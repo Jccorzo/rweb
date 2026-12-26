@@ -108,14 +108,16 @@ impl AiConversation {
         self.service.stays_here()
     }
 
-    /// The user has `piece` go with the questions here. That is for this conversation alone.
-    pub(crate) fn pick(&mut self, piece: Piece) {
-        self.picked.insert(piece);
+    /// The user has `pieces` go with the questions here. That is for this conversation alone.
+    pub(crate) fn pick(&mut self, pieces: BTreeSet<Piece>) {
+        self.picked.extend(pieces);
     }
 
-    /// The user has nothing of square `square` go with them any more, whatever page of it they picked.
-    pub(crate) fn unpick(&mut self, square: u64) {
-        self.picked.retain(|piece| piece.square != square);
+    /// The user has nothing of square `square` go with them any more, whatever page of it they picked, nor
+    /// what they picked `with_it`.
+    pub(crate) fn unpick(&mut self, square: u64, with_it: &BTreeSet<Piece>) {
+        self.picked
+            .retain(|piece| piece.square != square && !with_it.contains(piece));
     }
 
     /// Whether a text that is of `pieces` may go with a question, as far as that is for the user to pick:

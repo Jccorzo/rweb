@@ -790,7 +790,7 @@ impl BrowserWindow {
 
     /// Whether the page of the active tab can be loaded again, or its service asked again by that.
     fn can_reload(&self) -> bool {
-        self.active().can_reload()
+        self.tabs.can_reload(self.active_id())
     }
 
     /// Whether that page asks the user for something.
@@ -836,6 +836,7 @@ impl BrowserWindow {
     ) -> bool {
         self.key_now = KeyNow::default();
         self.tip_sent_away(cx);
+        self.note_told_links();
         if menu_has_focus(&event.context_stack) {
             return false;
         }
@@ -973,7 +974,16 @@ impl BrowserWindow {
             Some(Layer::Overlay(_)) => self.set_overlay(None, cx),
             Some(Layer::Find) => self.close_find(cx),
             Some(Layer::Comparison) => self.compare_answers(cx),
-            Some(Layer::Address) => self.end_typing(self.active_id()),
+            Some(Layer::Address) => {
+                let id = self.active_id();
+                let ui = self.ui.get(&id);
+                let has_keys = ui.is_some_and(|ui| has_focus(&ui.url, window, cx));
+                self.end_typing(id);
+                // A button that they went to stays where they are.
+                if has_keys {
+                    self.leave_address(id, window, cx);
+                }
+            }
         }
         cx.notify();
         true
@@ -1327,6 +1337,29 @@ impl BrowserWindow {
         } else {
             self.free_focus()
         })
+    }
+
+    /// The address field of square `id` closes with nothing opened. In a conversation the user goes on with
+    /// the question they were typing. Elsewhere nothing has the focus then.
+    pub(super) fn leave_address(
+        &mut self,
+        id: TabKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.ui.get(&id).is_some_and(|ui| ui.question.is_some()) {
+            self.refocus = true;
+        } else {
+            self.take_focus(&self.focus.clone(), window, cx);
+        }
+    }
+
+    /// The user asked for something that they go on typing at, in another place than where they look for
+    /// something: find stays open, and does not keep the focus from it.
+    pub(super) fn leave_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if has_focus(&self.find_input, window, cx) {
+            self.take_focus(&self.focus.clone(), window, cx);
+        }
     }
 
     /// Moves the focus to `to`: the one way the window itself does. A press moves it by itself.

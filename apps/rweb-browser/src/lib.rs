@@ -1,8 +1,9 @@
 //! The rweb desktop browser.
 //!
 //! A window with tabs, a URL bar, back, forward, reload and stop, permission prompts, find through
-//! the pages on screen and devtools, around the client runtime (`rweb_runtime`). Every tab loads its
-//! page in a runtime tab ([`rweb_runtime::TabHandle`]) and the browser draws what the page is:
+//! the pages on screen, web searches and conversations with AI services, and devtools, around the
+//! client runtime (`rweb_runtime`). Every tab with a page loads it in a runtime tab
+//! ([`rweb_runtime::TabHandle`]) and the browser draws what the page is:
 //! an interactive page's view tree, which its guest module builds, through its own translation
 //! ([`page`]), documents in `rweb_flow`'s
 //! document view, scenes in `rweb_3d`'s scene view. See `docs/BROWSER.md`.
@@ -41,6 +42,7 @@ pub mod layers;
 pub mod net;
 pub mod offer;
 pub mod page;
+pub mod press;
 pub mod providers;
 pub mod quitting;
 pub mod scroll;

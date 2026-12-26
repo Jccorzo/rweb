@@ -28,7 +28,7 @@ use crate::desks::{DockEdge, StageMove};
 use crate::header::{HANDLE_PX, HeaderPart, HeaderRoom};
 use crate::scroll::{AreaId, Axis};
 use crate::tab::{BrowserTab, PageOutput, PageView, said_in_a_row};
-use crate::urlbar::{UrlBar, sentence};
+use crate::urlbar::{Badge, UrlBar, sentence};
 use crate::web::{TabKey, WebSurfaces};
 
 /// How much paper there is around an interactive page, in pixels.
@@ -413,32 +413,25 @@ impl BrowserWindow {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let colors = self.colors();
-        let again = tab.conversation().is_some();
-        let (says, can_reload) = match tab.conversation() {
-            Some(conversation) => (Act::TryAgain.label(), conversation.can_reload()),
-            None => ("Reload", true),
-        };
-        let reload = sign_button("reload", "↻", says, colors).on_click(cx.listener(
-            move |this, click: &ClickEvent, window, cx| {
+        // Of a conversation it is there only where something can be asked again, and then in sight.
+        if tab.conversation().is_some() {
+            let again = sign_button("reload", "↻", Act::TryAgain.label(), colors)
+                .tab_index(self.stop_in_header(id))
+                .on_click(cx.listener(move |this, event, window, cx| {
+                    this.again_pressed(id, event, window, cx)
+                }));
+            return (self.tabs.can_reload(id)).then(|| again.into_any_element());
+        }
+        let reload = sign_button("reload", "↻", "Reload", colors).on_click(cx.listener(
+            move |this, click: &ClickEvent, _, cx| {
                 // The first click of a double click may have stopped a load here.
-                if goes_on(click) {
-                    return;
-                }
-                match again {
-                    true => this.again_pressed(id, click, window, cx),
-                    false => this.navigate_with(id, cx, BrowserTab::reload),
+                if !goes_on(click) {
+                    this.navigate_with(id, cx, BrowserTab::reload);
                 }
             },
         ));
-        // Of a conversation it is there only where something can be asked again, and then in sight.
-        let reload = match again {
-            true => reload.tab_index(self.stop_in_header(id)).into_any_element(),
-            false => {
-                let reload = on_hover(reload, true, colors);
-                reload.tab_index(self.stop_in_header(id)).into_any_element()
-            }
-        };
-        can_reload.then_some(reload)
+        let reload = on_hover(reload, true, colors);
+        Some(reload.tab_index(self.stop_in_header(id)).into_any_element())
     }
 
     /// Which engine shows the page, or, fainter, which one is asked for it, or which service answers: what
@@ -450,7 +443,11 @@ impl BrowserWindow {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let colors = self.colors();
-        let (badge, is_reached) = (tab.badge()?, tab.is_reached());
+        let badge = match tab.badge()? {
+            Badge::Service(by) => Badge::Service(self.consensus().name_of(id, by.service)),
+            engine => engine,
+        };
+        let is_reached = tab.is_reached();
         let about = format!("About This Page: {}", badge.meaning(is_reached));
         Some(
             chrome_button("engine-badge", badge.label(), about, colors)

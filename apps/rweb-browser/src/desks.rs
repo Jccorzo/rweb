@@ -1463,6 +1463,7 @@ mod tests {
             },
             from: "https://search.example/?q=x".into(),
             site: SiteContext::CrossSiteNavigation,
+            words: BTreeSet::new(),
         }
     }
 

@@ -33,6 +33,7 @@ use gpui_kit::{
 use super::BrowserWindow;
 use super::theme::{Colors, chrome_button, told};
 use crate::bsp::TileRect;
+use crate::press::Stood;
 use crate::providers::AiService;
 use crate::scroll::LINE;
 use crate::synthesis::{
@@ -81,6 +82,8 @@ pub(super) struct Comparison {
     ask: FocusHandle,
     who: ScrollHandle,
     was_on_ask: bool,
+    /// What the service gets that can compare the answers, as the panel says it, and since when.
+    gets: Stood<ToCompare>,
     /// The state it was drawn in last.
     drawn: Option<Discriminant<ConsensusState>>,
 }
@@ -98,6 +101,7 @@ impl Comparison {
             ask: stop(),
             who: ScrollHandle::new(),
             was_on_ask: false,
+            gets: Stood::default(),
             drawn: None,
         }
     }
@@ -149,6 +153,7 @@ impl BrowserWindow {
         } else {
             self.compare_by_words();
         }
+        self.presses.done();
         cx.notify();
     }
 
@@ -182,12 +187,18 @@ impl BrowserWindow {
     }
 
     /// Asks the service the user has for that to compare the answers. `told` is what they read that it
-    /// gets, and it gets that or is not asked ([`crate::tabs::Tabs::ask_to_compare`]).
+    /// gets, and it gets that or is not asked ([`crate::tabs::Tabs::ask_to_compare`]). They did not when that
+    /// came only a moment ago: nobody is asked then either.
     fn ask_to_compare(&mut self, told: &ToCompare, cx: &mut Context<Self>) {
         cx.notify();
+        let now = cx.background_executor().now();
+        if !self.comparison.gets.is_meant(told, now) {
+            return;
+        }
         let Some(service) = self.comparing_service() else {
             return;
         };
+        self.presses.done();
         let secrets = self.services.secrets();
         let consensus = &mut self.comparison.consensus;
         let ask = self
@@ -207,6 +218,19 @@ impl BrowserWindow {
         registry.get(registry.ai())?.ai()
     }
 
+    /// The service the panel offers to have the answers compared by, with what it gets for that: while the
+    /// panel is open and none is doing it.
+    fn who_can_compare(&self) -> Option<(ToCompare, AiService)> {
+        if !matches!(
+            self.comparison.consensus.state(),
+            ConsensusState::Open { .. }
+        ) {
+            return None;
+        }
+        let service = self.comparing_service()?;
+        Some((self.tabs.to_compare(&service)?, service))
+    }
+
     /// What there is to read begins at its top, whenever it came. The focus stays in the comparison when
     /// what had it there goes with what was shown, and goes back to the active square when the panel
     /// closed. A button that the keyboard comes to is scrolled into sight. Once per frame, before that square
@@ -218,6 +242,9 @@ impl BrowserWindow {
             self.comparison.who.scroll_to_item(1);
         }
         self.comparison.was_on_ask = is_on_ask;
+        let gets = self.who_can_compare().map(|(gets, _)| gets);
+        let time = cx.background_executor().now();
+        self.comparison.gets.is_now(gets, time);
         let state = self.comparison.consensus.state();
         let now = discriminant(state);
         let came = matches!(state, ConsensusState::Open { .. });
@@ -470,6 +497,7 @@ impl BrowserWindow {
                 .border_color(colors.line_strong)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.compare_by_words();
+                    this.presses.done();
                     cx.notify();
                 }));
             return row
@@ -477,9 +505,7 @@ impl BrowserWindow {
                 .child(stop)
                 .into_any_element();
         }
-        let service = self.comparing_service();
-        let told = service.and_then(|service| Some((self.tabs.to_compare(&service)?, service)));
-        let Some((told, service)) = told else {
+        let Some((told, service)) = self.who_can_compare() else {
             return row.into_any_element();
         };
         let says = format!("Ask {} to compare", service.id().name());
@@ -488,10 +514,10 @@ impl BrowserWindow {
             .track_focus(&self.comparison.ask)
             .border_color(colors.line_strong)
             .on_click(cx.listener(move |this, _, _, cx| this.ask_to_compare(&told, cx)));
-        // What the button's service gets stands behind it, and above it where they are not on one line.
-        let row = row.flex_row_reverse();
+        // It is at the right, behind what its service gets, or below that where they are not on one line. At
+        // the left was the button that opened all this.
         row.child(goes(&service, gets))
-            .child(ask)
+            .child(div().flex_none().ml_auto().child(ask))
             .into_any_element()
     }
 

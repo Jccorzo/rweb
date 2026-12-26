@@ -22,7 +22,7 @@
 //! forget to clear when a load is overtaken, stopped or crashes.
 
 use crate::history::Engine;
-use crate::providers::ProviderId;
+use crate::synthesis::Answerer;
 use crate::tab::LoadState;
 
 /// The URL bar's badge: what shows in the tab. Derived from the tab's slot (see
@@ -32,16 +32,16 @@ use crate::tab::LoadState;
 pub enum Badge {
     /// A page, by the engine that shows it.
     Engine(EngineBadge),
-    /// A conversation, by the AI service it is with.
-    Service(ProviderId),
+    /// A conversation, by the AI service it is with, and which of those that were asked the same it is.
+    Service(Answerer),
 }
 
 impl Badge {
     /// What the badge says.
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            Self::Engine(engine) => engine.label(),
-            Self::Service(service) => service.name(),
+            Self::Engine(engine) => engine.label().to_owned(),
+            Self::Service(by) => by.to_string(),
         }
     }
 
@@ -49,9 +49,7 @@ impl Badge {
     pub fn description(self) -> String {
         match self {
             Self::Engine(engine) => engine.description().to_owned(),
-            Self::Service(service) => {
-                format!("Conversation with {}, an AI service", service.name())
-            }
+            Self::Service(by) => format!("Conversation with {by}, an AI service"),
         }
     }
 
@@ -326,6 +324,7 @@ mod tests {
         }
     }
     use crate::address::Address;
+    use crate::providers::ProviderId;
     use rweb_runtime::tab::TabError;
     use rweb_runtime::transport::{FetchError, FetchErrorKind, LoadError};
 
@@ -429,9 +428,15 @@ mod tests {
 
     #[test]
     fn the_badge_names_the_service_of_a_conversation() {
-        let badge = Badge::Service(ProviderId::ChatGpt);
+        let badge = Badge::Service(ProviderId::ChatGpt.into());
         assert_eq!(badge.label(), "ChatGPT");
         assert!(badge.description().contains("ChatGPT"));
+        let second = Badge::Service(Answerer {
+            service: ProviderId::Local,
+            number: Some(2),
+        });
+        assert_eq!(second.label(), "Local 2");
+        assert!(second.description().contains("Local 2"));
         let page = Badge::Engine(EngineBadge::Html);
         assert_eq!(page.label(), EngineBadge::Html.label());
         assert_eq!(page.description(), EngineBadge::Html.description());

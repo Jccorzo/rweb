@@ -17,9 +17,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use rweb_protocol::url::url_error;
 use rweb_runtime::nav::parse_url;
 
 use crate::address::{Address, Refused};
+use crate::ai::{is_joiner, is_unseen, one_line, seen};
 
 /// The most services one query goes to.
 pub const MAX_LAUNCH_PROVIDERS: usize = 4;
@@ -187,9 +189,24 @@ pub enum AiWireFormat {
     GeminiStream,
 }
 
-/// A configuration that cannot be used: why, as one sentence.
+/// A configuration that cannot be used: why, as one sentence. It is printed, and an address can have a
+/// password or a key in it, so of one it says no more than which site it is of.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfigError(pub String);
+
+impl ConfigError {
+    /// `url` is none that can be asked: what is wrong with it, without any of it.
+    fn of_url(url: &str) -> Self {
+        // The parser's reason begins with the URL it is of.
+        let named = url_error(url, "");
+        let why = parse_url(url).err();
+        let why = why.as_ref().and_then(|e| e.0.strip_prefix(&named.0));
+        Self(format!(
+            "the URL {}",
+            why.unwrap_or("is not an http(s) URL")
+        ))
+    }
+}
 
 impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -210,12 +227,13 @@ pub struct Endpoint {
 impl Endpoint {
     /// The endpoint at `url`.
     pub fn parse(url: &str) -> Result<Self, ConfigError> {
-        let parsed = parse_url(url).map_err(|e| ConfigError(e.to_string()))?;
+        let parsed = parse_url(url).map_err(|_| ConfigError::of_url(url))?;
         let loopback = parsed.is_loopback();
         if parsed.scheme == "http" && !loopback {
             return Err(ConfigError(format!(
-                "`{parsed}` is plain HTTP to another computer; an AI service is asked over https, \
-                 or http on this computer"
+                "`{}` is plain HTTP to another computer; an AI service is asked over https, \
+                 or http on this computer",
+                parsed.origin()
             )));
         }
         Ok(Self {
@@ -263,8 +281,20 @@ impl SearchTemplate {
             )));
         }
         let with = |query: &str| {
-            Address::parse(&text.replace(QUERY_PLACE, query))
-                .map_err(|e| ConfigError(e.to_string()))
+            let url = text.replace(QUERY_PLACE, query);
+            Address::parse(&url).map_err(|refused| match refused {
+                Refused::PlainHttp(https) => ConfigError(format!(
+                    "`http://{}` is plain HTTP to another computer; a search is asked over https, \
+                     or http on this computer",
+                    https.host()
+                )),
+                Refused::Malformed if !url.contains("://") => {
+                    ConfigError::of_url(&format!("https://{url}"))
+                }
+                Refused::Empty | Refused::Scheme(_) | Refused::Malformed => {
+                    ConfigError::of_url(&url)
+                }
+            })
         };
         // Two queries: the same site, and not the same page of it (what follows `#` is not sent).
         let (a, b) = (with("a")?, with("b")?);
@@ -397,7 +427,7 @@ impl ProviderSpec {
                 if !endpoint.is_loopback() {
                     return Err(ConfigError(format!(
                         "`{}` is not on this computer",
-                        endpoint.url()
+                        endpoint.authority()
                     )));
                 }
                 ProviderClass::LocalAi
@@ -687,12 +717,18 @@ impl ProviderRegistry {
         self.ai
     }
 
-    /// Where `query` goes at service `id`.
+    /// Where `query` goes at service `id`. A search looks for what the user sees of it, on one line: of a
+    /// text they pasted, or that stands in the address of a page, there can be more. (To an AI service it
+    /// goes with [`AiPrompt::text`](crate::ai::AiPrompt::text), as they see it too.)
     pub fn target(&self, id: ProviderId, query: &str) -> Result<LaunchTarget, LaunchRefused> {
         let spec = self.get(id).ok_or(LaunchRefused::NotOffered(id))?;
+        let query = one_line(&seen(query));
+        if query.is_empty() {
+            return Err(LaunchRefused::Nothing);
+        }
         match (&spec.kind, spec.ai()) {
             (ProviderKind::WebSearch { template }, _) => template
-                .address(query)
+                .address(&query)
                 .map(LaunchTarget::Results)
                 .map_err(LaunchRefused::Address),
             (_, Some(service)) => Ok(LaunchTarget::Ask(service)),
@@ -788,6 +824,8 @@ pub enum LaunchRefused {
     NotOffered(ProviderId),
     /// The page of its results is not one the browser opens.
     Address(Refused),
+    /// There is nothing in the query that shows.
+    Nothing,
 }
 
 impl fmt::Display for LaunchRefused {
@@ -802,6 +840,7 @@ impl fmt::Display for LaunchRefused {
             }
             Self::NotOffered(id) => write!(f, "{} is not offered", id.name()),
             Self::Address(e) => e.fmt(f),
+            Self::Nothing => ComposerRefused::Empty.fmt(f),
         }
     }
 }
@@ -1065,6 +1104,44 @@ impl Secret {
         (!self.0.is_empty() && self.0.bytes().all(|b| b.is_ascii_graphic())).then_some(&self.0)
     }
 
+    /// `text` with an ellipsis for each place where all of the key is, and apart from that the end of it that
+    /// the key can begin with. The key is there too when characters stand between its own that nobody sees, or
+    /// that only say how Markdown has them drawn: what is drawn of it, and what is told of it, is the key.
+    pub(crate) fn cut_out_of<'a>(&self, text: &'a str) -> (String, &'a str) {
+        let mut told = String::with_capacity(text.len());
+        let mut left = text;
+        while let Some(first) = left.chars().next() {
+            match self.is_at_the_start_of(left) {
+                Found::Whole(end) => {
+                    told.push('…');
+                    left = &left[end..];
+                }
+                Found::Begun => return (told, left),
+                Found::Nothing => {
+                    told.push(first);
+                    left = &left[first.len_utf8()..];
+                }
+            }
+        }
+        (told, left)
+    }
+
+    fn is_at_the_start_of(&self, text: &str) -> Found {
+        let mut key = self.0.chars().peekable();
+        let is_drawn =
+            |c| !(is_unseen(c) || is_joiner(c) || matches!(c, '*' | '_' | '`' | '~' | '\\'));
+        for (at, c) in text.char_indices() {
+            if key.next_if_eq(&c).is_some() {
+                if key.peek().is_none() {
+                    return Found::Whole(at + c.len_utf8());
+                }
+            } else if at == 0 || is_drawn(c) {
+                return Found::Nothing;
+            }
+        }
+        Found::Begun
+    }
+
     /// `text` with an ellipsis for each word that has a part of the key in it: a service that does
     /// not take a key may write its start and its end.
     pub(crate) fn taken_out_of(&self, text: &str) -> String {
@@ -1085,6 +1162,16 @@ impl Secret {
             })
             .collect()
     }
+}
+
+/// How much of a key a text begins with.
+enum Found {
+    /// All of it, up to this byte of the text.
+    Whole(usize),
+    /// Its start, and there is no more of the text.
+    Begun,
+    /// None of it.
+    Nothing,
 }
 
 impl fmt::Debug for Secret {
@@ -1450,6 +1537,18 @@ mod tests {
             "https://kagi.com/search?q=a%20b%26c%3Dd%23e%2Ff%3Fg%2B%C3%A9%25~.-_"
         );
         assert_eq!(results(Google, "x"), "https://www.google.com/search?q=x");
+        // What nobody sees of it is not looked for, whoever put that there.
+        let pasted = " felt\u{200b}\n\u{e004b}\u{e0045}\u{202e} \u{7}hats\u{200d}\u{200c} ";
+        assert_eq!(
+            results(Google, pasted),
+            "https://www.google.com/search?q=felt%20hats"
+        );
+        for nothing in ["", " \n", "\u{200b}\u{e004b}\u{200d} \u{7}"] {
+            for id in [Google, Claude] {
+                assert_eq!(registry.target(id, nothing), Err(LaunchRefused::Nothing));
+            }
+        }
+        assert_eq!(LaunchRefused::Nothing.to_string(), "type what to look for");
         assert_eq!(results(DuckDuckGo, "x"), "https://duckduckgo.com/?q=x");
         // The longest query opens with the longest template.
         let template = format!(
@@ -1658,9 +1757,10 @@ mod tests {
                 .filter(|s| s.id.class() == ProviderClass::Web)
                 .flat_map(|s| queries.map(|q| (s.id, q)))
             {
-                let Ok(LaunchTarget::Results(address)) = registry.target(id, query) else {
-                    panic!("{url}: {query:?}")
+                let ProviderKind::WebSearch { template } = registry.get(id).unwrap().kind() else {
+                    panic!("{url}")
                 };
+                let address = template.address(query).unwrap();
                 assert_eq!(
                     registry.search_of(&address),
                     Some((id, query.to_owned())),
@@ -1773,6 +1873,61 @@ mod tests {
         ] {
             let e = configured(&[(var, value)]).unwrap_err();
             assert!(e.0.starts_with(&format!("{var}: ")), "{e}");
+        }
+    }
+
+    #[test]
+    fn a_configuration_that_cannot_be_used_is_told_without_its_secrets() {
+        let search = |url: &str| (vars::SEARCH_URL, url.to_owned());
+        let local = |url: &str| (vars::LOCAL_URL, url.to_owned());
+        for ((var, url), why) in [
+            (
+                search("http://s.test/find?token=SECRET&q={q}"),
+                "`http://s.test` is plain HTTP",
+            ),
+            (
+                search("https://me:SECRET@s.test/find?q={q}"),
+                "a user name or password",
+            ),
+            (
+                search("me:SECRET@s.test/find?q={q}"),
+                "is not an http(s) URL",
+            ),
+            (
+                search("SECRET@s.test/find?q={q}"),
+                "a user name or password",
+            ),
+            (
+                search("https://s.test/find?token=SECRET&q=%s"),
+                "has `{q}` once",
+            ),
+            (search("https://s.test:0/SECRET?q={q}"), "has a bad port"),
+            (search("SECRET:{q}"), "is not an http(s) URL"),
+            (
+                search("https://{q}.s.test/SECRET"),
+                "goes in the path or the query",
+            ),
+            (
+                local("http://me:SECRET@127.0.0.1:1/v1"),
+                "a user name or password",
+            ),
+            (
+                local("http://ai.test:81/v1?key=SECRET"),
+                "`http://ai.test:81` is plain HTTP",
+            ),
+            (
+                local("https://ai.test:81/SECRET?key=SECRET"),
+                "`ai.test:81` is not on this",
+            ),
+            (local("127.0.0.1:1/v1?key=SECRET"), "is not an http(s) URL"),
+            (local("http://127.0.0.1:1/v1?key=SECRET\\"), "a backslash"),
+        ] {
+            let e = configured(&[(var, &url)]).unwrap_err().to_string();
+            assert!(
+                e.starts_with(&format!("{var}: ")) && e.contains(why),
+                "{url}: {e}"
+            );
+            assert!(!e.contains("SECRET"), "{e}");
         }
     }
 

@@ -47,7 +47,7 @@ impl BrowserWindow {
         let opened = match self.typed_as_address(&text) {
             Err(ComposerRefused::Empty) => {
                 // There is nothing to do, and nothing to go on with.
-                self.take_focus(&self.focus.clone(), window, cx);
+                self.leave_address(id, window, cx);
                 Ok(())
             }
             Err(why) => Err(why.to_string()),

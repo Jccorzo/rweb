@@ -5,6 +5,10 @@
 //! half of a line says nothing, and one of two lines on who gets what says less than what goes. Only of how the
 //! conversation stands the first line is enough, beside the button for that. The others are there as far as all
 //! that is there besides leaves room for them.
+//!
+//! Who gets what is said before the user asks, however low the square is. Where the row for that has no room it
+//! is said in a few words beside the field, which is always there
+//! ([`Goes::says_in_short`](crate::tabs::Goes::says_in_short)).
 
 /// A row of the footer of a conversation, the one that matters most first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

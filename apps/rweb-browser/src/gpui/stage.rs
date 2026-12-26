@@ -1,7 +1,8 @@
 //! The stage: the squares of the desk in front, where each is, and what follows from a move of it.
 //!
-//! Every tab, square and desk moves through [`BrowserWindow::apply_stage`]. It needs no window: what
-//! does is made by the next frame. Where the squares go is worked out from the window's size and
+//! Every tab, square and desk moves through [`BrowserWindow::apply_stage`], but for what opens for a query,
+//! an address or a link ([`BrowserWindow::opened`]). What is left to the window of either is
+//! [`BrowserWindow::carry_out`]'s. None of it needs a window: what does is made by the next frame. Where the squares go is worked out from the window's size and
 //! never measured, so the first frame after a move is right, and what is dragged is told what it is over
 //! before there is one. The bar has its room at its edge first ([`BrowserWindow::bar_and_room`]), and
 //! nothing else takes it from the window.

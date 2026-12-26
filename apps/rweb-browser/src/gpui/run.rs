@@ -14,7 +14,6 @@ use rweb_view::behaviour;
 
 use super::BrowserWindow;
 use crate::ahead::MayGo;
-use crate::ai::AiConversation;
 use crate::embedder::ServiceRequest;
 use crate::tab::{BrowserTab, Finished, Nav, Tasks};
 use crate::tabs::{Followed, Launched};
@@ -30,11 +29,11 @@ const IDLE_LINKS: usize = 4;
 impl BrowserWindow {
     // --- Ahead of a navigation ---------------------------------------------------------------
 
-    /// The user may go to `to` next: whatever sees that calls this, and [`Tabs::may_go`]
+    /// The user may go to `to` next: whatever sees that calls this, and [`Tabs::may_go_with`]
     /// decides what is done about it. The returned task is what it started (dropping it
     /// abandons that), and devtools redraw when it ends. `None` when nothing was started.
     pub(super) fn may_go(&mut self, to: MayGo<'_>, cx: &mut Context<Self>) -> Option<Task<()>> {
-        let ahead = self.tabs.may_go(to).ok()?;
+        let ahead = self.tabs.may_go_with(to, &self.services.registry).ok()?;
         Some(cx.spawn(async move |this, cx| {
             ahead.done().await;
             let _ = this.update(cx, |_, cx| cx.notify());
@@ -44,6 +43,11 @@ impl BrowserWindow {
     /// The pointer came to rest on link `href` of tab `id`'s page (or left the links): after
     /// [`HOVER_REST`] still there, the user may follow it.
     pub(super) fn link_hovered(&mut self, id: u64, href: Option<String>, cx: &mut Context<Self>) {
+        let tab = self.tabs.tab(id);
+        if tab.is_some_and(|tab| tab.conversation().is_some()) {
+            // Nothing is done ahead for one of an answer. The next frame says where it leads.
+            return cx.notify();
+        }
         let Some(work) = self.work_of(id) else {
             return;
         };
@@ -62,15 +66,6 @@ impl BrowserWindow {
             });
             (target, wait)
         });
-        if self
-            .tabs
-            .tab(id)
-            .and_then(BrowserTab::conversation)
-            .is_some()
-        {
-            // The footer says where it leads.
-            cx.notify();
-        }
     }
 
     /// The pointer came over link `href` of tab `id`'s interactive page, or left it. Each of
@@ -152,17 +147,16 @@ impl BrowserWindow {
     }
 
     /// Reloads (or retries) the active tab. In a conversation the last question is asked again, where a
-    /// reload does that ([`AiConversation::can_reload`]).
+    /// reload does that ([`Tabs::can_reload`](crate::tabs::Tabs::can_reload)).
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         self.reload_in(self.active_id(), cx);
     }
 
     /// The same in tab `id`.
     pub(super) fn reload_in(&mut self, id: TabKey, cx: &mut Context<Self>) {
-        let conversation = self.tabs.tab(id).and_then(BrowserTab::conversation);
-        match conversation.map(AiConversation::can_reload) {
-            Some(true) => self.ask_again(id, cx),
-            Some(false) => {}
+        match self.tabs.tab(id).and_then(BrowserTab::conversation) {
+            Some(_) if self.tabs.can_reload(id) => self.ask_again(id, cx),
+            Some(_) => {}
             None => self.navigate_with(id, cx, BrowserTab::reload),
         }
     }
@@ -180,6 +174,8 @@ impl BrowserWindow {
             work.nav = None;
             work.answer = None;
         }
+        // What loads it or asks again comes to the place of what stopped it.
+        self.presses.done();
         cx.notify();
     }
 

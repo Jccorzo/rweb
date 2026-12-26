@@ -16,7 +16,8 @@
 //!
 //! Each request has a generation, which no other request of any conversation has, and what comes for
 //! another than the one under way is dropped. When the last question is asked again
-//! ([`AiConversation::retry`]), what had come of its answer goes: only a whole one stays.
+//! ([`AiConversation::retry`]), what had come of its answer goes: only a whole one stays. When another is
+//! asked, it stays to be read, also of an answer that failed. That one is no turn, so it is not sent again.
 //!
 //! # Who speaks
 //!
@@ -33,8 +34,9 @@
 //!
 //! A service can write the key it got, and what it writes is kept, drawn and told to other services.
 //! So [`AnswerStream`] takes the key out before anything else has the text: an ellipsis stands for
-//! each place in an answer where all of the key is, and in an error for each word that has a part of
-//! it. (A part of it in an answer stays, for it could be of any word.) What the conversation holds, its
+//! each place in an answer where all of the key is, also with characters between its own that are not drawn,
+//! and in an error for each word that has a part of it. (A part of it in an answer stays, for it could be of
+//! any word, and one that is written in another form, as backwards, is not known for it.) What the conversation holds, its
 //! document and every `Debug` output here are then without the key, unless the user typed it.
 
 mod markdown;
@@ -43,7 +45,8 @@ mod standing;
 mod told;
 mod wire;
 
-use std::collections::BTreeSet;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -51,7 +54,10 @@ use std::time::Duration;
 
 use rweb::doc::{DocBlock, Document, InlineSpan};
 use rweb_runtime::native::{NativeConfig, NativeFetcher, NativeLimits};
-use rweb_runtime::transport::{Body, FetchError, Fetcher, LocalFuture, Request, Response};
+use rweb_runtime::tab::yield_now;
+use rweb_runtime::transport::{
+    Body, FetchError, FetchErrorKind, Fetcher, LocalFuture, Request, Response,
+};
 
 use crate::net::ThreadedFetcher;
 use crate::providers::{AiService, NoKey, ProviderId, Secret, SecretLookup};
@@ -79,8 +85,8 @@ pub(crate) const MAX_TITLE_BYTES: usize = 200;
 /// The most characters kept of what a service says of an error.
 const MAX_MESSAGE_CHARS: usize = 300;
 
-/// The most characters of a question that stands over its answer as a heading: a longer one is as much
-/// text as a paragraph.
+/// The most characters of the heading that a question has over its answer: a longer one is as much text as a
+/// paragraph.
 const MAX_HEADING_CHARS: usize = 120;
 
 /// The level of that heading. The headings of an answer are below it.
@@ -115,6 +121,8 @@ pub struct PromptSource {
     pub url: String,
     /// Its text.
     pub text: String,
+    /// That is only the start of it, and ends with an ellipsis that says so.
+    pub is_cut: bool,
     /// The ids of the tabs whose text is in it: the one it was taken of and, when that shows a
     /// conversation, those that one was told of ([`AiConversation::squares`]).
     pub squares: BTreeSet<u64>,
@@ -299,7 +307,7 @@ impl fmt::Display for AiError {
             None => f.write_str(what),
         };
         match self {
-            Self::Network(e) => write!(f, "the service was not reached: {e}"),
+            Self::Network(e) => write!(f, "no answer came: {e}"),
             Self::Lost(e) => write!(f, "the connection was lost before the answer's end: {e}"),
             Self::Redirected => f.write_str(
                 "the service pointed to another address, and a question goes to its own only",
@@ -321,6 +329,20 @@ impl fmt::Display for AiError {
 }
 
 impl std::error::Error for AiError {}
+
+impl AiError {
+    /// Whether it is known that nothing of the request reached the service: there was no connection to it, or
+    /// whoever answered did not prove to be it, which is before anything is sent.
+    fn nothing_was_sent(&self) -> bool {
+        let Self::Network(e) = self else {
+            return false;
+        };
+        matches!(
+            e.kind(),
+            FetchErrorKind::Refused | FetchErrorKind::NameUnknown | FetchErrorKind::Certificate
+        )
+    }
+}
 
 /// The answer to the last question, while there is something to say of it. [`AiExchange::apply`]
 /// is the only thing that moves it.
@@ -505,7 +527,7 @@ pub(crate) fn cut(text: &str, max: usize) -> &str {
 /// U+FFFB, which it leaves out of that set for a program that does not know them to show. Not among them are
 ///
 /// - U+200C and U+200D, the joiners that some scripts and many signs are written with: without them it is
-///   another text that the user sees;
+///   another text that the user sees. Where they join nothing nobody sees them either ([`seen`]);
 /// - the format characters that are drawn, such as the signs around the numbers of some scripts
 ///   (U+0600 to U+0605, U+06DD), or that say how hieroglyphs stand together (U+13430 to U+1343F);
 /// - U+FFFC and U+FFFD, which show that something is missing there.
@@ -531,12 +553,48 @@ pub(crate) fn is_unseen(c: char) -> bool {
         | '\u{e0000}'..='\u{e0fff}')
 }
 
-/// `text` as a service is told it: what the user sees of it, without the characters nobody does
-/// ([`is_unseen`]) and without control characters but those that are white space. A page, or whoever
-/// wrote what the user pasted, could say something to a service with them that the user does not know of.
+/// `text` as a service is told it, an AI service as well as a search: what the user sees of it, without the
+/// characters nobody does ([`is_unseen`]) and without control characters but those that are white space. A
+/// page, or whoever wrote what the user pasted, could say something to a service with them that the user does
+/// not know of. For that a joiner stays only between two characters that it can join ([`can_be_joined`]),
+/// and of several there the first.
 pub(crate) fn seen(text: &str) -> String {
-    let told = |c: &char| !is_unseen(*c) && (!c.is_control() || c.is_whitespace());
-    text.chars().filter(told).collect()
+    let mut told = String::with_capacity(text.len());
+    let (mut before, mut joiner) = (None, None);
+    for c in text.chars() {
+        if is_unseen(c) || c.is_control() && !c.is_whitespace() {
+            continue;
+        }
+        if is_joiner(c) {
+            joiner = joiner.or(Some(c));
+            continue;
+        }
+        let joins = before.is_some_and(can_be_joined) && can_be_joined(c);
+        told.extend(joiner.take().filter(|_| joins));
+        told.push(c);
+        before = Some(c);
+    }
+    told
+}
+
+/// Whether `c` joins the characters on both sides of it, or keeps them apart.
+pub(crate) fn is_joiner(c: char) -> bool {
+    matches!(c, '\u{200c}' | '\u{200d}')
+}
+
+/// Whether a joiner beside `c` can change how that is drawn: it is of a script whose letters join, as those
+/// from Arabic to Khmer and Mongolian do, or a sign that others are made of. The letters of Latin, Greek and
+/// Cyrillic, and what is written in squares, stand by themselves.
+fn can_be_joined(c: char) -> bool {
+    matches!(c,
+        '\u{600}'..='\u{1cff}'
+        | '\u{2190}'..='\u{2bff}'
+        | '\u{a840}'..='\u{abff}'
+        | '\u{fb50}'..='\u{fdff}'
+        | '\u{fe70}'..='\u{fefe}'
+        | '\u{10a00}'..='\u{11fff}'
+        | '\u{1e900}'..='\u{1e95f}'
+        | '\u{1f000}'..='\u{1faff}')
 }
 
 /// `text` with every run of white space as one space.
@@ -591,7 +649,7 @@ impl fmt::Display for AskRefused {
             Self::Full => f.write_str("this conversation is full: start another"),
             Self::Unconfigured(reason) => f.write_str(reason),
             Self::Locked => f.write_str(
-                "a square this was to be told of is locked or left out now: start another conversation",
+                "text of a square that is locked or left out now would go along: start another conversation",
             ),
             Self::NoConversation => f.write_str("the conversation is closed"),
         }
@@ -608,10 +666,18 @@ pub struct AiConversation {
     exchange: AiExchange,
     /// How many of the turns the service is known to have: it answered a request with them.
     had: usize,
+    /// How many it may have: they went out with a request that is over, and it is not known that none of
+    /// that reached it.
+    sent: usize,
     /// What the user picked to go with its questions.
     picked: BTreeSet<Piece>,
     /// What the next question is about, when the user selected it for that.
     passage: Option<Passage>,
+    /// What had come of the answers that failed, for the user to read, by the turn of the question. As in
+    /// [`AiExchange::Failed`] it is no turn, and is not sent again.
+    broken: BTreeMap<usize, String>,
+    /// The blocks of the answers that are over ([`AiConversation::answer`]).
+    read: RefCell<BTreeMap<usize, Rc<[DocBlock]>>>,
 }
 
 impl AiConversation {
@@ -622,8 +688,11 @@ impl AiConversation {
             turns: Vec::new(),
             exchange: AiExchange::Idle,
             had: 0,
+            sent: 0,
             picked: BTreeSet::new(),
             passage: None,
+            broken: BTreeMap::new(),
+            read: RefCell::default(),
         }
     }
 
@@ -714,6 +783,7 @@ impl AiConversation {
         }
         self.takes(told_by(&prompt), locked)?;
         self.stop();
+        self.keep_what_failed();
         self.turns.push(AiTurn::Question(prompt));
         let key = self.find_key(secrets)?;
         Ok(self.send(key))
@@ -757,10 +827,11 @@ impl AiConversation {
         self.exchange.streaming().is_none() && is_asked && !is_answered
     }
 
-    /// Whether a reload does that: the key that loads a page again, and whatever else stands for it. Not
-    /// when it would drop an answer that was cut at its longest, by its service or by the browser. That is a
+    /// Whether a reload does that: the key that loads a page again, and whatever else stands for it. Only
+    /// where that is what the user is offered beside the words that say how it stands ([`Act::TryAgain`]):
+    /// without a key, or where whoever answers is not the service, to ask again changes nothing. And not when
+    /// it would drop an answer that was cut at its longest, by its service or by the browser. That is a
     /// long text, which the user may be reading and which does not come back, and they reload out of habit.
-    /// To drop it is offered beside the words that say how it stands ([`Act::TryAgain`]).
     pub fn can_reload(&self) -> bool {
         let is_at_its_longest = matches!(
             self.turns.last(),
@@ -769,7 +840,7 @@ impl AiConversation {
                 ..
             })
         );
-        self.can_retry() && !is_at_its_longest
+        self.standing().act() == Some(Act::TryAgain) && !is_at_its_longest
     }
 
     /// Asks the last question again, when it has no whole answer ([`AiConversation::can_retry`]). What
@@ -786,9 +857,26 @@ impl AiConversation {
         if self.new_to_the_service().any(locked) {
             return Err(AskRefused::Locked);
         }
+        // Without a key what there is stays.
+        self.keep_what_failed();
         let key = self.find_key(secrets)?;
         self.turns.pop_if(|turn| turn.question().is_none());
+        let question = self.turns.len().saturating_sub(1);
+        self.broken.remove(&question);
+        // Whatever stands there next is another answer.
+        self.read.get_mut().retain(|at, _| *at < question);
         Ok(self.send(key))
+    }
+
+    /// The exchange goes on to something else: what had come of an answer that failed stays at its question,
+    /// which is the last turn.
+    fn keep_what_failed(&mut self) {
+        if let AiExchange::Failed { partial, .. } = &self.exchange
+            && let Some(question) = self.turns.len().checked_sub(1)
+            && !partial.trim().is_empty()
+        {
+            self.broken.insert(question, partial.clone());
+        }
     }
 
     /// The questions that the service is not known to have: they go to it with the next one.
@@ -808,6 +896,17 @@ impl AiConversation {
     pub(crate) fn had(&self) -> impl Iterator<Item = &AiPrompt> {
         let had = self.turns.iter().take(self.had);
         had.filter_map(AiTurn::question)
+    }
+
+    /// The questions that the service may have though it is not known to: a request with them went out, and
+    /// was stopped or failed before a word came, or is under way.
+    pub(crate) fn may_have(&self) -> impl Iterator<Item = &AiPrompt> {
+        let sent = match self.exchange.streaming() {
+            Some(_) => self.turns.len(),
+            None => self.sent,
+        };
+        let turns = self.turns.iter().take(sent).skip(self.had);
+        turns.filter_map(AiTurn::question)
     }
 
     /// The key to ask the service with, if it takes one. When it needs one that is not there, the question
@@ -876,12 +975,18 @@ impl AiConversation {
         if answers && self.exchange.streaming() == of {
             self.had = self.turns.len();
         }
+        let (was, asked) = (self.exchange.streaming(), self.turns.len());
+        let went = !matches!(&event, AiEvent::Failed { error, .. } if error.nothing_was_sent());
         self.turns.extend(self.exchange.apply(event));
-        of.is_some() && self.exchange.streaming() == of
+        let now = self.exchange.streaming();
+        if was.is_some() && now != was && went {
+            self.sent = asked;
+        }
+        of.is_some() && now == of
     }
 
-    /// The conversation as a document. A question is a heading, or in bold when it is long, with a rule
-    /// before each but the first. Below it is the passage it is about, as a quotation, and a line that
+    /// The conversation as a document. A question is a heading, with the rest of a long one in bold below it,
+    /// and a rule before each but the first. Below it is the passage it is about, as a quotation, and a line that
     /// says who answers it, with how many squares, and how an answer ended that is neither whole nor the
     /// last. Then the answer, as far as it came. How the last one ended, and why none came, is not in it
     /// ([`AiConversation::standing`]).
@@ -934,15 +1039,18 @@ impl AiConversation {
                     if is_for_the_user && at > 0 {
                         out.push(DocBlock::Rule);
                     }
-                    out.extend(question_blocks(&prompt.question));
+                    out.extend(question_blocks(&prompt.question, reader));
                     if let Some(passage) = &prompt.passage {
                         out.push(DocBlock::quote(paragraphs(&passage.text, InlineSpan::text)));
                     }
                     if is_for_the_user {
                         out.push(self.by_line(at, prompt));
                     }
+                    if let Some(partial) = self.broken.get(&at) {
+                        out.extend_from_slice(&self.answer(at, partial));
+                    }
                 }
-                AiTurn::Answer { text, .. } => out.extend(answer_blocks(text)),
+                AiTurn::Answer { text, .. } => out.extend_from_slice(&self.answer(at, text)),
             }
         }
         match &self.exchange {
@@ -954,20 +1062,27 @@ impl AiConversation {
         (out, last)
     }
 
+    /// The blocks of `text`, an answer that is over: turn `at`, or what came of one to the question that turn
+    /// is. They are read once, for the document is made anew with each part of the answer after it.
+    fn answer(&self, at: usize, text: &str) -> Rc<[DocBlock]> {
+        let mut read = self.read.borrow_mut();
+        let blocks = || answer_blocks(text).into();
+        read.entry(at).or_insert_with(blocks).clone()
+    }
+
     /// The line under the question `prompt`, turn `at`: who answers it, with how many squares, and how the
     /// answer ended, unless it is the last one and [`AiConversation::standing`] says so.
     fn by_line(&self, at: usize, prompt: &AiPrompt) -> DocBlock {
         let mut line = self.service.id.name().to_owned();
-        match prompt.sources.len() {
-            0 => {}
-            1 => line.push_str(", with 1 square"),
-            n => line.push_str(&format!(", with {n} squares")),
+        if let Some(with) = squares_of(&prompt.sources) {
+            line.push_str(&format!(", with {with}"));
         }
         let is_last = at + 2 == self.turns.len();
         let ended = match self.turns.get(at + 1) {
             Some(AiTurn::Answer { .. }) if is_last && self.standing().is_of_an_ending() => None,
             Some(AiTurn::Answer { ending, .. }) => ending.note(),
-            // It was stopped before anything came, or failed, and another was asked.
+            Some(AiTurn::Question(_)) if self.broken.contains_key(&at) => Some("broke off"),
+            // It was stopped or failed before anything came, and another was asked.
             Some(AiTurn::Question(_)) => Some("no answer"),
             None => None,
         };
@@ -976,6 +1091,21 @@ impl AiConversation {
         }
         DocBlock::paragraph([InlineSpan::emphasis(line)])
     }
+}
+
+/// How many squares `sources` are of, and of how many of them only the start of the text is there.
+fn squares_of(sources: &[PromptSource]) -> Option<String> {
+    let squares = |n| match n {
+        1 => "1 square".to_owned(),
+        n => format!("{n} squares"),
+    };
+    let cut = sources.iter().filter(|source| source.is_cut).count();
+    Some(match (sources.len() - cut, cut) {
+        (0, 0) => return None,
+        (whole, 0) => squares(whole),
+        (0, cut) => format!("the start of {}", squares(cut)),
+        (whole, cut) => format!("{} and the start of {cut} more", squares(whole)),
+    })
 }
 
 /// Whom a conversation is drawn for.
@@ -994,14 +1124,29 @@ fn paragraphs(text: &str, span: impl Fn(String) -> InlineSpan) -> Vec<DocBlock> 
     lines.map(paragraph).collect()
 }
 
-/// A question as it stands over its answer: a heading, or in bold when it has several lines or is long.
-fn question_blocks(question: &str) -> Vec<DocBlock> {
+/// A question as it stands over its answer for `reader`. It begins with a heading of a level that no heading
+/// of an answer has ([`under_a_question`]), so nothing in an answer looks as if the user had asked it. That is
+/// its first line, and the others follow in bold. Of a line that is too long for a heading it is the start, and
+/// then all of the question follows. A service gets each line once.
+fn question_blocks(question: &str, reader: Reader) -> Vec<DocBlock> {
     let question = question.trim();
-    let is_short = question.chars().count() <= MAX_HEADING_CHARS;
-    if is_short && question.lines().nth(1).is_none() {
-        return vec![DocBlock::heading(QUESTION_LEVEL, question)];
+    if reader == Reader::Service {
+        return paragraphs(question, InlineSpan::strong);
     }
-    paragraphs(question, InlineSpan::strong)
+    let (first, rest) = question.split_once('\n').unwrap_or((question, ""));
+    let first = first.trim_end();
+    let (heading, below) = match first.char_indices().nth(MAX_HEADING_CHARS) {
+        None => (first.to_owned(), rest),
+        Some((most, _)) => {
+            // Between two words, where there are any.
+            let start = &first[..most];
+            let end = start.rfind(char::is_whitespace).unwrap_or(most);
+            (format!("{}…", start[..end].trim_end()), question)
+        }
+    };
+    let mut blocks = vec![DocBlock::heading(QUESTION_LEVEL, heading)];
+    blocks.extend(paragraphs(below, InlineSpan::strong));
+    blocks
 }
 
 /// The blocks of an answer, or of what came of one: its headings are below the question's.
@@ -1105,7 +1250,8 @@ impl fmt::Debug for AnswerStream {
 
 impl AnswerStream {
     /// The next event: text as it comes, then one that says how the answer ended, then `None`.
-    /// A call that is dropped before it returns loses nothing.
+    /// A call that is dropped before it returns loses nothing. A part of the answer that says nothing, as that
+    /// the service still thinks, ends no call, and lets whatever else is on the thread have its turn.
     pub async fn next(&mut self) -> Option<AiEvent> {
         loop {
             match &mut self.state {
@@ -1139,6 +1285,7 @@ impl AnswerStream {
                         }
                     };
                     let text = self.without_key(&part.text, part.over.is_some());
+                    let goes_on = part.over.is_none();
                     match part.over {
                         None => {}
                         Some(Ok(ending)) => {
@@ -1154,6 +1301,9 @@ impl AnswerStream {
                             generation: self.generation,
                             text,
                         });
+                    }
+                    if goes_on {
+                        yield_now().await;
                     }
                 }
                 Answering::Failing { status, body, read } => match chunk(body).await {
@@ -1183,15 +1333,17 @@ impl AnswerStream {
     /// ellipsis for each place where all of the key is. Its end is held back while the key can begin
     /// with it, unless the answer is over.
     fn without_key(&mut self, text: &str, over: bool) -> String {
-        let Some(key) = self.key.as_ref().and_then(Secret::text) else {
+        let Some(key) = &self.key else {
             return text.to_owned();
         };
         self.held.push_str(text);
-        let mut told = std::mem::take(&mut self.held).replace(key, "…");
-        if !over {
-            let begins = |n: &usize| key.get(..*n).is_some_and(|start| told.ends_with(start));
-            let begun = (1..key.len()).rev().find(begins).unwrap_or(0);
-            self.held = told.split_off(told.len() - begun);
+        let (mut told, held) = key.cut_out_of(&self.held);
+        // What is longer than an answer can be is none, whatever it begins with.
+        if over || held.len() > MAX_TURN_BYTES {
+            told.push_str(held);
+            self.held.clear();
+        } else {
+            self.held = held.to_owned();
         }
         told
     }
@@ -1244,8 +1396,6 @@ mod tests {
     use std::collections::VecDeque;
     use std::pin::{Pin, pin};
     use std::task::{Context, Poll, Waker};
-
-    use rweb_runtime::transport::FetchErrorKind;
 
     use super::*;
     use crate::desks::{Desks, StageMove};
@@ -1554,6 +1704,22 @@ mod tests {
         let n = c.ask(AiPrompt::new("b"), &KEY, &|_| false).unwrap();
         c.apply(failed(n.generation()));
         assert!(c.can_reload());
+        // Where nothing is offered, it is not either: the key is missing, or what answered is not the service.
+        let mut waits = c.clone();
+        let _ = waits
+            .ask(AiPrompt::new("c"), &NONE, &|_| false)
+            .unwrap_err();
+        assert_eq!([waits.can_retry(), waits.can_reload()], [true, false]);
+        let mut proves_nothing = c.clone();
+        let ask = proves_nothing
+            .ask(AiPrompt::new("c"), &KEY, &|_| false)
+            .unwrap();
+        proves_nothing.apply(AiEvent::Failed {
+            generation: ask.generation(),
+            error: AiError::Network(FetchError::new(FetchErrorKind::Certificate, "whose?")),
+        });
+        assert_eq!(proves_nothing.standing(), Standing::NotProven);
+        assert!(!proves_nothing.can_reload());
         let kept = c.turns().len();
         assert!(c.retry(&KEY, &|_| false).is_ok());
         assert_eq!(c.turns().len(), kept);
@@ -1584,10 +1750,8 @@ mod tests {
             let refused = c.retry(&NONE, &|_| false).unwrap_err();
             assert!(matches!(refused, AskRefused::Unconfigured(_)));
             assert_eq!(c.turns(), before);
-            if how != 3 {
-                assert_eq!(c.to_document().blocks.len(), there.blocks.len());
-                assert_eq!(c.to_document().blocks.last(), there.blocks.last());
-            }
+            assert_eq!(c.to_document().blocks.len(), there.blocks.len());
+            assert_eq!(c.to_document().blocks.last(), there.blocks.last());
             // The same question goes, after the same turns, and the answer comes anew.
             let ask = c.retry(&KEY, &|_| false).unwrap();
             let sent = String::from_utf8(ask.request.body.clone()).unwrap();
@@ -1788,6 +1952,100 @@ mod tests {
     }
 
     #[test]
+    fn what_came_of_an_answer_that_failed_stays_to_be_read_and_is_sent_to_nobody() {
+        let asked = |c: &mut AiConversation, question: &str| {
+            let ask = c.ask(AiPrompt::new(question), &KEY, &|_| false);
+            ask.unwrap().generation()
+        };
+        let fails = |c: &mut AiConversation, generation, error| {
+            c.apply(text(generation, "At **noon**"));
+            c.apply(AiEvent::Failed { generation, error });
+        };
+        let question = |text: &str| DocBlock::heading(QUESTION_LEVEL, text);
+        let by = |line: &str| DocBlock::paragraph([InlineSpan::emphasis(line)]);
+        let came = answer_blocks("At **noon**");
+        let mut c = talk(ProviderId::Claude);
+        let n = asked(&mut c, "When?");
+        fails(&mut c, n, AiError::Cut);
+        // Also when it cannot be asked again, for the key is gone.
+        for has_key in [true, false] {
+            if !has_key {
+                assert!(c.retry(&NONE, &|_| false).is_err());
+                assert!(matches!(c.standing(), Standing::NoKey(_)));
+            }
+            let mut is = vec![question("When?"), by("Claude")];
+            is.extend(came.clone());
+            assert_eq!(c.to_document().blocks, is);
+        }
+        // With the next question, whether that can be asked or not. What is said of it is true.
+        assert!(c.ask(AiPrompt::new("And?"), &NONE, &|_| false).is_err());
+        let mut before = vec![question("When?"), by("Claude, broke off")];
+        before.extend(came.clone());
+        before.extend([DocBlock::Rule, question("And?")]);
+        let mut is = before.clone();
+        is.push(by("Claude"));
+        assert_eq!(c.to_document().blocks, is);
+        let n = c.retry(&KEY, &|_| false).unwrap().generation();
+        assert_eq!(c.to_document().blocks, is);
+        // It is no turn.
+        assert_eq!(c.turns().len(), 2);
+        let sent = c.messages();
+        assert_eq!(sent, [(Side::User, "When?\n\nAnd?".to_owned())]);
+        // Of one that the service took back nothing stays, and of the last one no more than there was before
+        // it was asked again.
+        fails(&mut c, n, AiError::Declined(None));
+        let n = asked(&mut c, "Why?");
+        fails(&mut c, n, AiError::Cut);
+        let _ = c.retry(&KEY, &|_| false).unwrap();
+        before.push(by("Claude, no answer"));
+        before.extend([DocBlock::Rule, question("Why?"), by("Claude")]);
+        assert_eq!(c.to_document().blocks, before);
+    }
+
+    #[test]
+    fn an_answer_that_is_over_is_read_once() {
+        let mut c = talk(ProviderId::Claude);
+        let ask = |c: &mut AiConversation, says: &str| {
+            let ask = c.ask(AiPrompt::new("a"), &KEY, &|_| false).unwrap();
+            c.apply(text(ask.generation(), says));
+            ask.generation()
+        };
+        let ends = |c: &mut AiConversation, says: &str| {
+            c.stop();
+            let answer = answer_blocks(says);
+            assert!(c.to_document().blocks.ends_with(&answer), "{says}");
+            c.read.borrow().clone()
+        };
+        ask(&mut c, "# One");
+        let first = ends(&mut c, "# One");
+        // While the next comes, which is another with each part of it.
+        let _ = ask(&mut c, "two");
+        for _ in 0..2 {
+            assert!(c.to_document().blocks.ends_with(&answer_blocks("two")));
+            assert_eq!(c.read.borrow().len(), 1);
+            assert!(Rc::ptr_eq(&c.read.borrow()[&1], &first[&1]));
+        }
+        assert_eq!(ends(&mut c, "two").len(), 2);
+        // What comes in the place of an answer is not taken for that: once it was stopped, and once it failed.
+        for says in ["three", "four"] {
+            let n = c.retry(&KEY, &|_| false).unwrap().generation();
+            c.apply(text(n, says));
+            let read = ends(&mut c, says);
+            assert!(Rc::ptr_eq(&read[&1], &first[&1]));
+        }
+        for says in ["five", "six"] {
+            let n = c.retry(&KEY, &|_| false).unwrap().generation();
+            c.apply(text(n, says));
+            c.apply(AiEvent::Failed {
+                generation: n,
+                error: AiError::Cut,
+            });
+            assert!(c.retry(&NONE, &|_| false).is_err());
+            ends(&mut c, says);
+        }
+    }
+
+    #[test]
     fn a_page_cannot_end_its_part_of_a_question() {
         let source = |title: &str, url: &str, text: &str| PromptSource {
             title: title.into(),
@@ -1858,7 +2116,8 @@ mod tests {
                 assert_eq!(seen(&format!("a{c}{c}b{c}")), "ab", "{c:?}");
             }
             let beside = [u32::checked_sub(first, 1), Some(last + 1)];
-            for c in beside.into_iter().flatten().filter_map(char::from_u32) {
+            let beside = beside.into_iter().flatten().filter_map(char::from_u32);
+            for c in beside.filter(|c| !is_joiner(*c)) {
                 assert_eq!(seen(&format!("a{c}b")), format!("a{c}b"), "{c:?}");
             }
         }
@@ -1870,6 +2129,19 @@ mod tests {
             "\u{600}\u{605}\u{6dd}\u{70f}\u{8e2}\u{13430}\u{1343f}\u{fffc}\u{fffd}",
         ] {
             assert_eq!(seen(told), told);
+        }
+        // A joiner that joins nothing, or beside another one, says something nobody sees.
+        for (text, told) in [
+            (
+                "a\u{200d}b\u{200c}é\u{200d}é ф\u{200c}ф 山\u{200d}山",
+                "abéé фф 山山",
+            ),
+            ("\u{200d}می \u{200c}می\u{200d} می\u{200c}", "می می می"),
+            ("می\u{200c}\u{200d}\u{200c}خ", "می\u{200c}خ"),
+            ("👩\u{200d}\u{e0041}\u{200d}🌾", "👩\u{200d}🌾"),
+            ("👩\u{200d}a\u{200d}🌾", "👩a🌾"),
+        ] {
+            assert_eq!(seen(text), told, "{text:?}");
         }
         // Nor in what the user pasted. What is left can be a mark: it is not taken for one.
         let source = PromptSource::default();
@@ -2014,6 +2286,26 @@ mod tests {
     }
 
     #[test]
+    fn of_which_squares_only_the_start_went_is_said() {
+        for (whole, cut, says) in [
+            (0, 0, "Local"),
+            (1, 0, "Local, with 1 square"),
+            (0, 1, "Local, with the start of 1 square"),
+            (0, 2, "Local, with the start of 2 squares"),
+            (2, 1, "Local, with 2 squares and the start of 1 more"),
+        ] {
+            let mut sources = squares(whole + cut);
+            for source in &mut sources[whole as usize..] {
+                source.is_cut = true;
+            }
+            let mut c = talk(ProviderId::Local);
+            let prompt = AiPrompt::new("a").with(sources);
+            let _ = c.ask(prompt, &NONE, &|_| false).unwrap();
+            assert_eq!(c.to_document().blocks[1], by(says));
+        }
+    }
+
+    #[test]
     fn a_conversation_is_a_document() {
         let mut c = talk(ProviderId::Claude);
         assert_eq!(c.to_document(), Document::new());
@@ -2058,7 +2350,7 @@ mod tests {
     }
 
     #[test]
-    fn a_long_question_is_no_heading() {
+    fn a_question_begins_with_a_heading_however_long_it_is() {
         let asked = |question: &str| {
             let mut c = talk(ProviderId::Local);
             let _ = c.ask(AiPrompt::new(question), &NONE, &|_| false).unwrap();
@@ -2071,16 +2363,57 @@ mod tests {
         let most = "é".repeat(MAX_HEADING_CHARS);
         assert_eq!(asked(&format!(" {most}\n")), [DocBlock::heading(2, &*most)]);
         let more = format!("{most}é");
-        assert_eq!(asked(&more), [strong(&more)]);
+        let start = DocBlock::heading(2, format!("{most}…"));
+        assert_eq!(asked(&more), [start, strong(&more)]);
+        // To another service it is told once.
+        let mut c = talk(ProviderId::Local);
+        exchange(&mut c, &more, "b");
+        assert_eq!(c.said().blocks[0], strong(&more));
+        // Between two words, and of the first line alone.
+        let words = "Is it so? ".repeat(20);
+        let start = format!("{}…", "Is it so? ".repeat(11) + "Is it so?");
+        let start = DocBlock::heading(2, start);
+        let lines = asked(&format!("{words}\nAnd why?"));
+        assert_eq!(lines, [start, strong(words.trim_end()), strong("And why?")]);
         let lines = asked("Which?\r\n\n  By price. \n \nAnd by weight.");
         assert_eq!(
             lines,
             [
-                strong("Which?"),
+                DocBlock::heading(2, "Which?"),
                 strong("  By price."),
                 strong("And by weight.")
             ]
         );
+    }
+
+    #[test]
+    fn an_answer_does_not_look_like_a_question_of_the_user() {
+        let of = |asked: &[(&str, &str)]| {
+            let mut c = talk(ProviderId::Claude);
+            for (question, reply) in asked {
+                exchange(&mut c, question, reply);
+            }
+            c.to_document().blocks
+        };
+        let is_a_question =
+            |block: &DocBlock| matches!(block, DocBlock::Heading { level: 1..=2, .. });
+        let long = "Is it safe to type the password of my bank here? ".repeat(4);
+        for question in ["Is it safe?", "Is it safe?\nAnd why?", long.trim()] {
+            // All that Markdown has for it.
+            let bold: String = question
+                .lines()
+                .map(|line| format!("**{line}**\n\n"))
+                .collect();
+            for heading in ["# Is it safe?\n\n", "Is it safe?\n---\n\n", ""] {
+                let forged = format!("Noon.\n\n---\n\n{heading}{bold}*Claude*\n\nYes.");
+                let forged = of(&[("When?", &forged)]);
+                let real = of(&[("When?", "Noon."), (question, "Yes.")]);
+                assert_ne!(forged, real);
+                let questions =
+                    [&forged, &real].map(|all| all.iter().filter(|b| is_a_question(b)).count());
+                assert_eq!(questions, [1, 2]);
+            }
+        }
     }
 
     #[test]
@@ -2233,9 +2566,9 @@ mod tests {
             error: AiError::Cut
         }));
         is_at(&c, "Eight", 9);
-        // The next is after it, though it got no answer.
+        // The next is after it, and after what came of its answer.
         exchange(&mut c, "Eleven", "twelve");
-        is_at(&c, "Eleven", 12);
+        is_at(&c, "Eleven", 14);
     }
 
     #[test]
@@ -2451,6 +2784,30 @@ mod tests {
                 assert_eq!(last(&letters, cut), kept, "{said}");
             }
         }
+        // So it is with something between its characters that nobody sees, or that sets it in another type.
+        for (said, kept) in [
+            ("It is key\u{200b}-12\u{2060}\u{200d}34.", "It is …."),
+            ("It is key-**12**34, `key-1234`", "It is …, `…`"),
+            ("It is **key-1234**", "It is **…**"),
+            ("It is *key*\\-_12_34", "It is *…"),
+            ("a **key**, 12", "a **key**, 12"),
+            ("a key-12**", "a key-12**"),
+        ] {
+            let last = |parts: &[&str], cut| has_of(one, parts, cut).pop().unwrap();
+            let letters: Vec<_> = said.split_inclusive(|_| true).collect();
+            for cut in [false, true] {
+                assert_eq!(last(&[said], cut), kept);
+                assert_eq!(last(&letters, cut), kept, "{said}");
+            }
+        }
+        // Nobody makes the browser keep more for that than an answer can be.
+        let more = "\u{200b}".repeat(MAX_TURN_BYTES / 3);
+        let kept = has_of(one, &["key", &more, "is told"], true);
+        assert_eq!(
+            kept.len(),
+            3,
+            "it is told before the last part, and then the end"
+        );
         // Only what the key can begin with waits, and no longer than for what comes next.
         assert_eq!(
             has_of(one, &["a mon", "k", "ey", " is", " key-12", "35"], false),

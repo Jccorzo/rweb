@@ -16,7 +16,7 @@
 //! | The tab is closed | What runs for it goes at once |
 //! | Another question, or the last one again | The next request takes its place, or none does when there is no key for it |
 //! | The user stops the answer | [`BrowserWindow::stop`] |
-//! | An address is opened in the tab | The navigation takes the place of the conversation |
+//! | A program opens an address in the tab ([`BrowserWindow::open_address`]): what the user types opens beside it | The navigation takes the place of the conversation |
 //! | The window goes | Its tasks go with it |
 //! | The answer is over, or past what is kept of one | The conversation takes no more |
 //!
@@ -49,16 +49,17 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Bounds, ClickEvent, Context, DispatchPhase, Div, Element, ElementId, Entity,
-    EntityInputHandler as _, FocusHandle, Focusable as _, GlobalElementId, HighlightStyle,
-    InspectorElementId, LayoutId, MouseButton, MouseUpEvent, Pixels, Position, Role, ScrollHandle,
-    SharedString, Style, StyledText, Subscription, Task, TestSupportExt as _, WeakEntity, Window,
-    canvas, div, point, px, relative, rgba, size,
+    EntityInputHandler as _, FocusHandle, Focusable as _, GlobalElementId, HighlightStyle, Hitbox,
+    HitboxBehavior, InspectorElementId, LayoutId, MouseButton, MouseDownEvent, MouseUpEvent,
+    Pixels, Position, Role, ScrollHandle, SharedString, Style, StyledText, Subscription, Task,
+    TestSupportExt as _, WeakEntity, Window, canvas, div, point, px, relative, rgba, size,
 };
 use rweb::doc::Document;
 use rweb_flow::fenwick::{ScrollAlign, ScrollAnchor};
@@ -79,10 +80,11 @@ use crate::bsp::TileRect;
 use crate::desks::StageMove;
 use crate::footer::FooterRow;
 use crate::offer;
+use crate::press::Stood;
 use crate::providers::ProviderId;
-use crate::synthesis::{ContextRefused, Selected};
+use crate::synthesis::{Answerer, ContextRefused, Selected};
 use crate::tab::{BrowserTab, shown_title};
-use crate::tabs::{Chip, ChipState, NotLaunched};
+use crate::tabs::{Chip, ChipState, Has, NotLaunched};
 use crate::web::TabKey;
 
 /// How high the footer of a conversation is at the least, in pixels: its field is in it, with the line that is
@@ -113,8 +115,15 @@ const CHIP_WIDE_PX: f32 = 180.0;
 /// How wide it is at most when it says something of its square beside the title, or has a passage in it.
 const CHIP_SAYS_PX: f32 = 280.0;
 
-/// How narrow it gets where several have little room, before they scroll.
+/// How narrow it gets where several have little room, before they scroll: one with no more than a title, and
+/// one that names a service before that. One that says something of its square gets no narrower.
 const CHIP_NARROW_PX: f32 = 72.0;
+const CHIP_NAMES_PX: f32 = 132.0;
+
+/// How much of a title is left when what the browser says beside it has too little room, in pixels, and how
+/// many letters are no longer than that.
+const CHIP_TITLE_PX: f32 = 36.0;
+const CHIP_TITLE_CHARS: usize = 5;
 
 /// How wide a conversation is at the least for its chips to name the host of a page too, in pixels.
 const HOSTS_FROM_PX: f32 = 480.0;
@@ -135,6 +144,8 @@ pub(super) struct Talk {
     question: Option<usize>,
     /// The view is on its way to that block: there was not enough below it yet to have it at the top.
     on_its_way: bool,
+    /// How far the conversation had come when the view went on that way last.
+    went_at: Option<u64>,
     /// Where its reader was when it was laid out last.
     left_at: ScrollAnchor,
     /// How large its square was then.
@@ -148,6 +159,8 @@ pub(super) struct Question {
     lines: Cell<usize>,
     /// It, and all that goes with it below the conversation.
     pub(super) around: FocusHandle,
+    /// The last frame had room for the line on who gets what.
+    has_goes: Rc<Cell<bool>>,
     /// How far the chips are scrolled, where there is little room for them.
     scroll: ScrollHandle,
     /// What has the focus while a chip does: that of a square, or, with no tab, that of the passage.
@@ -157,6 +170,16 @@ pub(super) struct Question {
     /// What has it while one of the buttons does that stop the answer: the one in the strip, and the one in
     /// the header.
     pub(super) stops: [FocusHandle; 2],
+    /// What is offered about how the conversation stands, and since when.
+    offers: Stood<Act>,
+    /// The link of an answer that is under the pointer, as the last frame was painted. A pointer is over
+    /// nothing from the time that a key was pressed until it moves.
+    under: Option<String>,
+    /// Where the footer said that a link leads, when it was made last.
+    told: RefCell<Option<String>>,
+    /// The same as the user has seen it: of a frame that was shown. One that is made for a key while that is
+    /// handled is not yet.
+    seen: Option<String>,
     _events: Subscription,
 }
 
@@ -191,18 +214,13 @@ impl TabUi {
         at: u64,
         cx: &mut App,
     ) {
-        let drawn = self.talk;
-        if drawn.is_none() {
-            // Whatever the view showed was of a page.
-            self.no_page();
-            self.clear_document(cx);
-        }
         let goes_on = self.is_on_its_way(cx);
         if let Some(talk) = self.talk.as_mut().filter(|talk| talk.at == at) {
             talk.on_its_way = goes_on;
             return;
         }
-        let drawn = drawn.unwrap_or_default();
+        // A conversation begins in a tab that showed nothing before.
+        let drawn = self.talk.unwrap_or_default();
         self.document.update(cx, |d, cx| {
             if *d.drag_state() != DragState::Idle {
                 // The user selects in it, or clicks a link: another document would end that. The release
@@ -229,6 +247,7 @@ impl TabUi {
                 at,
                 question,
                 on_its_way: to.is_some(),
+                went_at: drawn.went_at,
                 left_at: flow.anchor(),
                 square: drawn.square,
             });
@@ -283,11 +302,7 @@ impl BrowserWindow {
     pub(super) fn ask(&mut self, id: TabKey, prompt: AiPrompt, cx: &mut Context<Self>) -> bool {
         let secrets = self.services.secrets();
         let asked = self.tabs.ask(id, prompt, &*secrets);
-        let taken = self.asked(id, asked, cx);
-        if let Some(ui) = self.ui.get_mut(&id).filter(|_| taken) {
-            ui.unread.clear();
-        }
-        taken
+        self.asked(id, asked, cx)
     }
 
     /// The same for `text`, with the text of the squares beside it ([`crate::tabs::Tabs::follow_up`]).
@@ -329,6 +344,7 @@ impl BrowserWindow {
         if let Some(work) = opened.first().and_then(|another| self.work_of(*another)) {
             work.typed = typed;
         }
+        self.leave_find(window, cx);
     }
 
     /// Says `why` on the notice line of square `id`: something the user wanted there did not happen.
@@ -351,7 +367,8 @@ impl BrowserWindow {
         self.go_on_in_field(id, event, window, cx);
     }
 
-    /// The button that asks the last question in tab `id` again was pressed.
+    /// The button that asks the last question in tab `id` again was pressed. It is where the one is that
+    /// stops an answer: a press right after that ended was meant for the other.
     pub(super) fn again_pressed(
         &mut self,
         id: TabKey,
@@ -359,6 +376,13 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let now = cx.background_executor().now();
+        let question = self.ui.get(&id).and_then(|ui| ui.question.as_ref());
+        let is_meant = |question: &Question| question.offers.is_meant(&Act::TryAgain, now);
+        // The keyboard is where it was seen to be, wherever that is.
+        if !event.is_keyboard() && !question.is_some_and(is_meant) {
+            return;
+        }
         self.ask_again(id, cx);
         let conversation = self.tabs.tab(id).and_then(BrowserTab::conversation);
         // Else the button is still there.
@@ -414,6 +438,7 @@ impl BrowserWindow {
             }
             Err(why) => Some(why),
         };
+        self.presses.done();
         // Its key was looked for just now, and the line about what goes is to say what was found.
         self.services.look_up_again();
         let taken = refused.is_none();
@@ -476,6 +501,7 @@ impl BrowserWindow {
     /// nothing to stop.
     pub(super) fn ensure_questions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut goes_on = None;
+        let now = cx.background_executor().now();
         for (id, ui) in &mut self.ui {
             let id = *id;
             let conversation = self.tabs.tab(id).and_then(BrowserTab::conversation);
@@ -519,12 +545,22 @@ impl BrowserWindow {
                     field,
                     lines: Cell::new(FIELD_LINES),
                     around: cx.focus_handle(),
+                    has_goes: Rc::new(Cell::new(true)),
                     scroll: ScrollHandle::new(),
                     chips: RefCell::default(),
                     chip_seen: Cell::default(),
                     stops,
+                    offers: Stood::default(),
+                    under: None,
+                    told: RefCell::default(),
+                    seen: None,
                     _events: events,
                 });
+            }
+            if let Some(question) = &mut ui.question {
+                let refused = self.work.get(&id).and_then(|work| work.refused.as_ref());
+                let stands = self.tabs.standing(id, refused);
+                question.offers.is_now(stands.and_then(Standing::act), now);
             }
         }
         if let Some(field) = goes_on {
@@ -576,6 +612,54 @@ impl BrowserWindow {
         }
     }
 
+    /// The link of an answer in tab `id` that a press or Enter would follow now, if there is one: by what
+    /// the user did last the one under the pointer, or the one the keyboard is at. While they type it is
+    /// none, wherever the pointer lies.
+    fn link_to_follow(&self, id: TabKey, window: &Window, cx: &App) -> Option<String> {
+        if let Some((_, href)) = self.pressed_link.as_ref().filter(|(tab, _)| *tab == id) {
+            return Some(href.clone());
+        }
+        let ui = self.ui.get(&id)?;
+        let document = ui.document.read(cx);
+        let has_keys = document.focus_handle(cx).is_focused(window);
+        let ringed = document.keyboard_link_target().filter(|_| has_keys);
+        let ringed = ringed.map(str::to_owned);
+        ui.question.as_ref()?.under.clone().or(ringed)
+    }
+
+    /// The user presses a button of the pointer, or a key: whatever comes of that, it is of what they saw.
+    pub(super) fn note_told_links(&mut self) {
+        let seen = self.ui.iter().filter_map(|(id, ui)| {
+            let seen = ui.question.as_ref()?.seen.clone();
+            Some((*id, seen?))
+        });
+        self.told_links = seen.collect();
+        self.pressed_link = None;
+    }
+
+    /// The user pressed link `href` of what tab `id` shows. One of an answer is followed only when it was
+    /// said where it leads ([`link_line`]) before they did: what the service calls it can say anything, and
+    /// the text can change or go on under a pointer that lies still. Else they are told now, and the next
+    /// press follows it.
+    pub(super) fn link_pressed(
+        &mut self,
+        id: TabKey,
+        href: &str,
+        split: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let link = (id, href.to_owned());
+        let is_of_an_answer = self.ui.get(&id).is_some_and(|ui| ui.talk.is_some());
+        let was_told = self.told_links.contains(&link) || self.pressed_link.as_ref() == Some(&link);
+        // One that leads nowhere opens nothing, and it is said why.
+        if is_of_an_answer && !was_told && ai::address_of_link(href).is_ok() {
+            self.pressed_link = Some(link);
+            return cx.notify();
+        }
+        self.pressed_link = None;
+        self.follow(id, href, split, cx);
+    }
+
     /// What is below the conversation of tab `id`, `width` pixels wide, if it shows one: how that stands, a
     /// chip for the passage that waits and one for each square beside it, the field of the next question, and
     /// who gets what. Where the square is low the conversation gives way to it, and then its rows go, as
@@ -606,7 +690,7 @@ impl BrowserWindow {
         // until the user types.
         let kept = goes.as_ref().err();
         let refused = work.and_then(|work| work.refused.as_ref());
-        let stands = conversation.standing().for_who_asks(kept, refused);
+        let stands = self.tabs.standing(id, refused)?;
         let passage = self.tabs.passage_that_waits(id);
         let typed = !question.field.read(cx).value().trim().is_empty();
         let asks = typed || passage.is_some_and(|(_, state)| state == ChipState::Goes);
@@ -614,12 +698,8 @@ impl BrowserWindow {
         let said = refused.filter(|why| !matches!(why, AskRefused::Full | AskRefused::Locked));
         let refused = kept.or(said).filter(|why| !stands.says_why(why));
         let refused = refused.map(AskRefused::says);
-        // The link under the pointer, else the one that Enter follows.
-        let link = work.and_then(|work| Some(work.hover.as_ref()?.0.as_str()));
-        let document = ui.document.read(cx);
-        let has_keys = document.focus_handle(cx).is_focused(window);
-        let ringed = document.keyboard_link_target().filter(|_| has_keys);
-        let link = link.or(ringed).map(str::to_owned);
+        let link = self.link_to_follow(id, window, cx);
+        question.told.replace(link.clone());
         let line = |id: &'static str, text: String| {
             let text = SharedString::from(text);
             // Where it goes stands out from the rest.
@@ -647,6 +727,8 @@ impl BrowserWindow {
             .py(px(4.))
             .text_size(px(FIELD_TEXT_PX))
             .line_height(px(FIELD_LINE_PX));
+        let in_short = goes.as_ref().ok().filter(|_| !question.has_goes.get());
+        let in_short = in_short.and_then(|goes| goes.says_in_short(service));
         let compare = self.compare_button(id, width, cx);
         let row = |row: Div| row.px(px(FOOTER_PAD_PX)).pb(px(GAP_PX));
         let first = |row: Div| row.px(px(FOOTER_PAD_PX)).pt(px(GAP_PX));
@@ -667,6 +749,12 @@ impl BrowserWindow {
                     .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
                     .child(field),
             )
+            .children(in_short.map(|says| {
+                let says = line("question-goes-in-short", says).text_color(colors.text);
+                let says = says.min_w_0().line_height(px(FIELD_PX / 2.));
+                let beside = div().flex_none().max_w(relative(0.5)).h(px(FIELD_PX));
+                beside.flex().items_center().child(says)
+            }))
             .children(compare.map(|button| {
                 let beside = div().flex_none().h(px(FIELD_PX)).flex().items_center();
                 beside.child(button)
@@ -684,7 +772,11 @@ impl BrowserWindow {
         let passage = passage
             .map(|((passage, state), focus)| render_passage(id, passage, state, focus, &look, cx));
         let squares = chips.into_iter().zip(focus);
-        let squares = squares.map(|(chip, focus)| render_chip(id, chip, focus, &look, cx));
+        let squares = squares.map(|(chip, focus)| {
+            let named = |by| self.consensus().name_of(chip.tab, by);
+            let by = chip.by.map(named);
+            render_chip(id, chip, by, focus, &look, cx)
+        });
         let with_it: Vec<_> = passage.into_iter().chain(squares).collect();
         let with_it = (!with_it.is_empty()).then(|| {
             first(div()).child(
@@ -718,7 +810,8 @@ impl BrowserWindow {
             let why = line("question-refused", why).text_color(colors.error);
             row(div()).child(why)
         });
-        let mut rows = FooterRows::new(px(width));
+        let has_goes = question.has_goes.clone();
+        let mut rows = FooterRows::new(px(width), cx.weak_entity(), has_goes);
         if let Some((of, strip)) = strip {
             rows = rows.row(of, Some(strip));
         }
@@ -758,6 +851,7 @@ impl BrowserWindow {
         cx: &mut Context<Self>,
     ) {
         self.tabs.have_wait(id, None);
+        self.presses.done();
         self.go_on_in_field(id, event, window, cx);
         cx.notify();
     }
@@ -842,9 +936,9 @@ impl BrowserWindow {
 
     /// Has the passage selected in the active square wait for a question about it, in the conversation beside
     /// it that takes it or in a new one, where the user goes on. Nothing is asked before they press Enter.
-    pub fn ask_selection(&mut self, cx: &mut Context<Self>) {
+    pub fn ask_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.front() {
-            self.ask_about(id, None, cx);
+            self.ask_about(id, None, window, cx);
         }
     }
 
@@ -857,7 +951,13 @@ impl BrowserWindow {
 
     /// Has the passage selected in tab `id` wait for a question ([`crate::tabs::Tabs::have_wait`]). `named`
     /// is the service the user was told, if one was: no other gets it.
-    fn ask_about(&mut self, id: TabKey, named: Option<ProviderId>, cx: &mut Context<Self>) {
+    fn ask_about(
+        &mut self,
+        id: TabKey,
+        named: Option<ProviderId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         cx.notify();
         let place = self.asks_at(id);
         let place = place.filter(|(_, service)| named.is_none_or(|named| named == *service));
@@ -890,12 +990,14 @@ impl BrowserWindow {
             }
         };
         self.offer_taken(id);
+        self.presses.done();
         self.tabs.have_wait(there, Some(passage));
         // They go on in its field, whatever they did there last.
         if let Some(ui) = self.ui.get_mut(&there) {
             ui.had_focus = None;
         }
-        self.refocus = true;
+        // That square is the active one now, which gets the focus.
+        self.leave_find(window, cx);
     }
 
     /// Looks for the passage selected in tab `id`.
@@ -953,9 +1055,16 @@ impl BrowserWindow {
             return div().into_any_element();
         };
         let document = ui.document.clone();
+        let tab = self.tabs.tab(id);
+        let is_over = !tab.is_some_and(BrowserTab::answering);
+        let conversation = tab.and_then(BrowserTab::conversation);
+        let comes = conversation.is_some_and(|c| c.standing() == Standing::Answering);
         let (mut to, mut is_new) = (None, true);
         if let Some(talk) = &mut ui.talk {
-            to = talk.question.filter(|_| talk.on_its_way);
+            // Once the answer is over the view goes as far as that leads, and there it stays, whatever room it
+            // has after that.
+            let has_more = talk.went_at.replace(talk.at) != Some(talk.at);
+            to = (talk.question).filter(|_| talk.on_its_way && (has_more || !is_over));
             is_new = std::mem::replace(&mut talk.square, square) != square;
         }
         let reading = Reading {
@@ -966,8 +1075,6 @@ impl BrowserWindow {
             document: document.clone(),
             view: self.with_offer(id, document.clone(), cx),
         };
-        let conversation = self.tabs.tab(id).and_then(BrowserTab::conversation);
-        let comes = conversation.is_some_and(|c| c.standing() == Standing::Answering);
         let (w, h) = offer::MARK_PX;
         let mark = div().id("answer-goes-on").test_support();
         // On paper, as the page is.
@@ -1048,9 +1155,9 @@ impl BrowserWindow {
                 let line = || div().w(px(1.)).h(px(14.)).bg(colors.line_strong);
                 pill.children(ask.map(|service| {
                     let says = format!("Ask {}…", service.name());
-                    button("offer-ask", says).on_click(
-                        cx.listener(move |this, _, _, cx| this.ask_about(id, Some(service), cx)),
-                    )
+                    button("offer-ask", says).on_click(cx.listener(move |this, _, window, cx| {
+                        this.ask_about(id, Some(service), window, cx);
+                    }))
                 }))
                 .children(both.then(line))
                 .children(search.map(|search| {
@@ -1146,10 +1253,12 @@ struct ChipLook {
 }
 
 impl ChipLook {
-    /// A chip of the browser's, `widest` pixels wide at most: filled when what it is about goes.
+    /// A chip of the browser's, `widest` pixels wide at most: filled when what it is about goes. Where there
+    /// is little room it gets as narrow as `narrowest`, if that is said, and nothing in it is beside it.
     fn chip(
         &self,
         id: ElementId,
+        narrowest: Option<f32>,
         widest: f32,
         label: String,
         goes: bool,
@@ -1165,7 +1274,11 @@ impl ChipLook {
             .aria_label(SharedString::from(label))
             .h(px(CHIP_PX))
             .max_w(px(widest.min(self.most)))
-            .min_w(px(CHIP_NARROW_PX))
+            .map(|chip| match narrowest {
+                Some(narrowest) => chip.min_w(px(narrowest)),
+                None => chip.flex_none(),
+            })
+            .overflow_hidden()
             .flex()
             .flex_row()
             .items_center()
@@ -1187,16 +1300,25 @@ impl ChipLook {
             .text_color(colors.faint)
     }
 
-    /// Something the browser says in a chip.
+    /// The title in a chip, or the passage: the first to be cut.
+    fn title(&self, title: String) -> impl IntoElement + use<> {
+        let is_short = title.chars().count() <= CHIP_TITLE_CHARS;
+        let title = part("chip-title", title).flex_shrink(1_000.);
+        title.when(!is_short, |title| title.min_w(px(CHIP_TITLE_PX)))
+    }
+
+    /// Something the browser says in a chip. It is cut where there is no room for it beside what is left of the
+    /// title, and begins with what matters most.
     fn state(&self, says: String) -> impl IntoElement + use<> {
-        part("chip-state", says).flex_none().italic()
+        part("chip-state", says).flex_shrink(1.).italic()
     }
 
     /// The host of what a chip is about, where they are named. It is fainter than the title, whatever is
     /// behind both.
     fn host(&self, host: Option<String>) -> Option<impl IntoElement + use<>> {
         let host = host.filter(|_| self.has_hosts)?;
-        Some(part("chip-host", host).opacity(HOST_OPACITY))
+        let host = part("chip-host", host).flex_shrink(1_000.);
+        Some(host.opacity(HOST_OPACITY))
     }
 }
 
@@ -1218,6 +1340,7 @@ fn part(id: &'static str, text: String) -> impl Styled + IntoElement + use<> {
 fn render_chip(
     reader: TabKey,
     chip: Chip,
+    by: Option<Answerer>,
     focus: FocusHandle,
     look: &ChipLook,
     cx: &mut Context<BrowserWindow>,
@@ -1228,38 +1351,53 @@ fn render_chip(
         ChipState::Unpicked | ChipState::Muted => (true, false),
         _ => (false, false),
     };
-    let (says, state) = match chip.state {
-        ChipState::Goes => ("Goes along".to_owned(), None),
-        ChipState::Unpicked | ChipState::Muted if chip.had => (
-            format!("Does not go along, but {name} has it"),
-            Some(format!("{name} has it")),
-        ),
-        ChipState::Unpicked | ChipState::Muted => ("Does not go along".to_owned(), None),
-        ChipState::HoldsUnpicked | ChipState::HoldsMuted => (
+    let has = match chip.had {
+        Has::Not => None,
+        Has::Maybe => Some(format!("{name} may have it")),
+        Has::Yes => Some(format!("{name} has it")),
+    };
+    let (says, state) = match (chip.state, has) {
+        (ChipState::Goes, _) => ("Goes along".to_owned(), None),
+        (ChipState::Unpicked | ChipState::Muted, Some(has)) => {
+            (format!("Does not go along, but {has}"), Some(has))
+        }
+        (ChipState::Unpicked | ChipState::Muted, None) => ("Does not go along".to_owned(), None),
+        (ChipState::HoldsUnpicked | ChipState::HoldsMuted, _) => (
             "Does not go along, for it was told of a page that does not".to_owned(),
             Some("told of a page that is off".to_owned()),
         ),
-        ChipState::Locked if chip.had => (
-            format!("Locked, but {name} has it"),
-            Some(format!("locked, but {name} has it")),
+        (ChipState::Locked, Some(has)) => (
+            format!("Locked, but {has}"),
+            Some(format!("locked, but {has}")),
         ),
-        ChipState::Locked => ("Locked".to_owned(), Some("locked".to_owned())),
-        ChipState::NoText => ("No text to go along".to_owned(), Some("no text".to_owned())),
+        (ChipState::Locked, None) => ("Locked".to_owned(), Some("locked".to_owned())),
+        (ChipState::NoText, _) => ("No text to go along".to_owned(), Some("no text".to_owned())),
     };
     let pressed = chip.clone();
     let square = chip.tab;
     let of = chip.host.as_ref().map(|host| format!(", {host}"));
-    let label = format!("{says}: {}{}", chip.title, of.unwrap_or_default());
-    let widest = match state {
-        Some(_) => CHIP_SAYS_PX,
-        None => CHIP_WIDE_PX,
+    // Whose answers they are comes before the question that several can have been asked.
+    let by = by.map(|by| format!("{by}:"));
+    let service = by.as_ref().map(|by| format!("{by} ")).unwrap_or_default();
+    let label = format!("{says}: {service}{}{}", chip.title, of.unwrap_or_default());
+    let (narrowest, widest) = match (&state, &by) {
+        (Some(_), _) => (None, CHIP_SAYS_PX),
+        (None, Some(_)) => (Some(CHIP_NAMES_PX), CHIP_WIDE_PX),
+        (None, None) => (Some(CHIP_NARROW_PX), CHIP_WIDE_PX),
     };
     let element = look
-        .chip(("chip", square).into(), widest, label.clone(), goes)
+        .chip(
+            ("chip", square).into(),
+            narrowest,
+            widest,
+            label.clone(),
+            goes,
+        )
         .children(goes.then_some("✓"))
         .children(is_off.then_some("+"))
         .children((chip.state == ChipState::Locked).then(shield))
-        .child(part("chip-title", chip.title))
+        .children(by.map(|by| part("chip-by", by).flex_none()))
+        .child(look.title(chip.title))
         .children(look.host(chip.host))
         .children(state.map(|state| look.state(state)));
     if !goes && !is_off {
@@ -1301,13 +1439,14 @@ fn render_passage(
     let is = state.map_or_else(String::new, |state| format!(", {state}"));
     let from = shown_title(passage.from());
     let label = format!("{what}{is}. Press to take it out. From {from}: “{text}”");
+    let narrowest = state.is_none().then_some(CHIP_NARROW_PX);
     let element = look
-        .chip("chip-passage".into(), CHIP_SAYS_PX, label, goes)
+        .chip("chip-passage".into(), narrowest, CHIP_SAYS_PX, label, goes)
         .children((!goes).then(shield))
-        .child(part("chip-title", format!("“{text}”")))
+        .child(look.title(format!("“{text}”")))
         .children(look.host(passage.host().map(shown_title)))
         .children(state.map(|state| look.state(state.to_owned())))
-        .child("×")
+        .child(div().flex_none().child("×"))
         .role(Role::Button);
     let colors = look.colors;
     let element = match goes {
@@ -1351,7 +1490,8 @@ impl IntoElement for Reading {
 
 impl Element for Reading {
     type RequestLayoutState = ();
-    type PrepaintState = ();
+    /// All of it, below what is over the text.
+    type PrepaintState = Hitbox;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -1383,7 +1523,8 @@ impl Element for Reading {
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
-    ) {
+    ) -> Hitbox {
+        let all = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let (w, h) = (bounds.size.width, bounds.size.height);
         let high = self.document.update(cx, |d, _| {
             let flow = d.flow_mut();
@@ -1410,19 +1551,53 @@ impl Element for Reading {
                 talk.left_at = left_at;
             }
         });
+        all
     }
 
     fn paint(
         &mut self,
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _: &mut (),
-        _: &mut (),
+        all: &mut Hitbox,
         window: &mut Window,
         cx: &mut App,
     ) {
         self.view.paint(window, cx);
+        // Asked in each frame: the text can change or go on while the pointer lies still.
+        let at = window.mouse_position();
+        let is_over = all.is_hovered(window) && bounds.contains(&at);
+        let at = at - bounds.origin;
+        let under = is_over.then(|| {
+            self.document.update(cx, |d, _| {
+                let hit = d.flow_mut();
+                hit.hit_test(Lu::px(at.x.into()), Lu::px(at.y.into()))?.link
+            })
+        });
+        let (under, id) = (under.flatten(), self.tab);
+        let _ = self.window.update(cx, |w, cx| {
+            let question = w.ui.get_mut(&id).and_then(|ui| ui.question.as_mut());
+            let Some(question) = question else { return };
+            // The footer of this frame says what was there in the one before.
+            let is_another = question.under != under;
+            if is_another {
+                question.under = under;
+                w.pressed_link.take_if(|(tab, _)| *tab == id);
+            }
+            if is_another || question.seen != *question.told.borrow() {
+                // Not before whatever this frame is made for is done.
+                cx.defer_in(window, move |w, _, cx| {
+                    let question = w.ui.get_mut(&id).and_then(|ui| ui.question.as_mut());
+                    if let Some(question) = question {
+                        question.seen = question.told.borrow().clone();
+                    }
+                    if is_another {
+                        cx.notify();
+                    }
+                });
+            }
+        });
     }
 }
 
@@ -1580,6 +1755,33 @@ impl Element for OverText {
             self.content.paint(window, cx);
         }
     }
+}
+
+/// Keeps the presses that follow a click, at the place where that was, from what came there for it: they are
+/// for what the first one was on ([`Presses`](crate::press::Presses)).
+pub(super) fn first_presses(cx: &mut Context<BrowserWindow>) -> impl IntoElement + use<> {
+    let view = cx.weak_entity();
+    canvas(
+        |_, _, _| (),
+        move |_, (), window, _| {
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture {
+                    return;
+                }
+                let is_heard = view.update(cx, |w, _| {
+                    w.note_told_links();
+                    w.presses.press(event.click_count)
+                });
+                if !is_heard.unwrap_or(true) {
+                    // Nor does it move the focus.
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_0()
 }
 
 /// Notes where the left button of the pointer was let go, wherever in the window and whoever hears of it
