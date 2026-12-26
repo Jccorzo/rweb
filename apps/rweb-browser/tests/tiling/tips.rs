@@ -816,6 +816,13 @@ async fn a_conversation_has_tips_of_its_own(cx: &mut TestAppContext) {
     let (words, key) = says(&h, cx, Tip::Reload(tab));
     let command = with_key(&key.expect("a key"), cx);
     assert_eq!((&*words, command.title), ("Ask again", "Reload"));
+    // The shield keeps it from others. Its own service gets it also when it is locked, as is seen below.
+    let lock = |cx: &mut TestAppContext| says(&h, cx, Tip::Lock(tab)).0;
+    let open = "Lock Square: keep this from other conversations";
+    assert_eq!(lock(cx), open);
+    stage(&h, cx, StageMove::ToggleLock(tab));
+    let locked = "Unlock Square: this may go to other conversations";
+    assert_eq!(lock(cx), locked);
     // That asks again, as the button does.
     let _part = service.answers(200);
     let asked = service.asked().len();

@@ -233,10 +233,17 @@ impl BrowserWindow {
                 1 => format!("{called} · 1 tab").into(),
                 tabs => format!("{called} · {tabs} tabs").into(),
             },
-            Tip::Lock(tab) => match desks.is_locked(tab) {
-                true => format!("{called}: this page may go to AI services").into(),
-                false => format!("{called}: keep this page from AI services").into(),
-            },
+            Tip::Lock(tab) => {
+                let of = self.tabs.tab(tab).and_then(|tab| tab.conversation());
+                // The service that a conversation is with gets it with each question, locked or not.
+                let does = match (of.is_some(), desks.is_locked(tab)) {
+                    (false, false) => "keep this page from AI services",
+                    (false, true) => "this page may go to AI services",
+                    (true, false) => "keep this from other conversations",
+                    (true, true) => "this may go to other conversations",
+                };
+                format!("{called}: {does}").into()
+            }
             Tip::Pill(tab) => {
                 address = self.tabs.tab(tab).and_then(|tab| tab.address());
                 // A page without a title of its own is called by its address, which is said once.

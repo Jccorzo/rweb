@@ -655,10 +655,11 @@ elsewhere. Which one shows is `rweb_browser::tips::ButtonTips`'s to say, and not
 These are not the [tooltips](#page-controls) of a page, which are the page's words and lie over it.
 
 - **What it says** is what the button is called for who cannot see it, and nobody is told of it a second
-  time. The shield adds what the lock does, and a desk how many tabs it has. A tab says the full title of its
-  page and then the address, whose origin is always there to be read: a long path gives way first and then
-  the title, and a host too long for all of the room is cut at its beginning. A page without a title of its
-  own is called by its address, which is said once.
+  time. The shield adds what the lock does: it keeps a page from AI services, and a conversation from other
+  conversations, for its own service gets it with each question. A desk adds how many tabs it has. A tab says
+  the full title of its page and then the address, whose origin is always there to be read: a long path gives
+  way first and then the title, and a host too long for all of the room is cut at its beginning. A page
+  without a title of its own is called by its address, which is said once.
 - **The key** of a command stands after that where it does the same as a click there: on a button of the
   active square, and of the stage where its move is the very one of the button. So the button that puts a
   square in the bar has it only beside others, for beside a square alone that key brings the last one back.
