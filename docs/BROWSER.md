@@ -1370,6 +1370,11 @@ while an answer comes stops that answer, keeps what had come, and what still arr
 dropped. No two requests have the same generation, so what arrives for a conversation that another
 took the place of is not taken for the other's. Dropping the stream ends the request.
 
+**A question that waits in the field**, which an earlier run of the browser asked or the user typed for a
+conversation before it had a field, is there with the caret at its end and in sight, also when it is longer
+than the field. An earlier one has no character that does not show or that turns text round, and is on one
+line: the user reads what Enter sends.
+
 **Who speaks** is said in the document, and nothing else of the browser's is. A question of one line with at
 most 120 characters is a heading of level 2, and a longer one a paragraph in bold for each of its lines.
 There is a rule before each but the first; `last_question_block` is that rule, where the view goes when a

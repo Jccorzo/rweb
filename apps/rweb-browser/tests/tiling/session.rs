@@ -22,7 +22,7 @@ use rweb_webview::surface::Scroll;
 
 use crate::service::{Keys, NoKeys, Service};
 
-use super::asking::{ask, conversation, label, launch, said, shows};
+use super::asking::{ask, conversation, label, launch, said, sees_the_caret, shows};
 use super::bar::{click_on, resize};
 use super::closed::place_of;
 use super::commands::{act, called};
@@ -1197,6 +1197,36 @@ async fn a_conversation_has_its_question_and_asks_nobody_before_enter(test: &mut
     quit(now, h);
     assert!(on.folder.text().unwrap().contains(r#""question":"Why?""#));
     assert_eq!(service.asked().len(), 1);
+}
+
+/// Whatever a file says was asked: the user reads what is sent.
+#[gpui_kit::test]
+async fn the_field_shows_what_would_be_asked_with_the_caret_in_sight(test: &mut TestAppContext) {
+    let service = Service::start();
+    let talk = |question: &str| format!(r#"{{"service":"local","question":"{question}"}}"#);
+    // One that turns its words round, and one that is longer than its field.
+    let turned = r"Is it safe to \u202eton\u202c open\nthis file?";
+    let long = "Where is it that the parcel went? ".repeat(20);
+    let left = one_desk(&[talk(turned), talk(&long)], 2);
+    let on = Computer::asking(Folder::new("shown").with(&left), &service);
+    let (mut now, h) = on.run(test);
+    let cx = &mut now;
+    let [turned, long] = all_tabs(&h, cx)[..] else {
+        panic!()
+    };
+    let field = field_with_focus(&h, cx);
+    let shown = "Is it safe to ton open this file?";
+    assert_eq!(in_field(&h, cx, &field).0, shown);
+    let answer = service.answers(200);
+    h.press(cx, "enter", 1);
+    answer.send(&crate::service::chat("Yes."));
+    shows(&h, cx, turned, "Yes.").await;
+    let asked = service.asked().pop().expect("it was asked").body;
+    assert_eq!(asked["messages"][0]["content"], shown);
+
+    stage(&h, cx, StageMove::Focus(long));
+    assert!(sees_the_caret(&h, cx));
+    quit(now, h);
 }
 
 #[gpui_kit::test]

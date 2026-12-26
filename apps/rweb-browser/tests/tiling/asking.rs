@@ -191,6 +191,27 @@ fn asks_again(h: &Harness, cx: &mut TestAppContext, tab: TabKey) {
     drawn(h, cx);
 }
 
+/// Whether the field of the next question, which has the focus and more text than there is room for, shows the
+/// caret at the end of that.
+pub(super) fn sees_the_caret(h: &Harness, cx: &mut TestAppContext) -> bool {
+    let (field, tab) = (field_with_focus(h, cx), active(h, cx));
+    let wide = in_square(h, cx, tab, |s, _| s.find("question").bounds())
+        .size
+        .width;
+    let (text, _, caret) = in_field(h, cx, &field);
+    assert_eq!(caret, text.len()..text.len());
+    let at = h.frame(cx, |w, cx| {
+        field.update(cx, |field, cx| {
+            let at = field.bounds_for_range(caret, Bounds::default(), w, cx);
+            // Without what is scrolled away.
+            at.expect("it is laid out").left()
+        })
+    });
+    assert!(at > wide, "all of it has room: {text}");
+    let scrolled = field.read_with(cx, |field, _| field.scroll_offset().x);
+    (px(0.)..wide).contains(&(at + scrolled))
+}
+
 /// Clicks element `id` of the browser's in the square of `tab`.
 pub(super) fn click_row(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) {
     in_square(h, cx, tab, |s, cx| s.click(id, cx));
@@ -1943,6 +1964,28 @@ async fn a_lock_takes_a_page_out_that_was_picked(cx: &mut TestAppContext) {
     assert_eq!(label(&h, cx, another, "question-had"), None);
     assert_eq!(chip(&h, cx, another, bank), says("Locked"));
     has_no_page(&asks(&h, cx, &service, another, "How much?", "I cannot say.").await);
+}
+
+#[gpui_kit::test]
+async fn what_is_typed_goes_over_to_another_conversation_with_the_caret_in_sight(
+    cx: &mut TestAppContext,
+) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_away(cx, &server, &service);
+    resize(&h, cx, 1400., 900.);
+    let bank = document(&h, cx, &server, "/bank", &["Balance 4711 EUR"]).await;
+    let tab = talk(&h, cx, ProviderId::Local);
+    asks(&h, cx, &service, tab, "How much?", "4711 EUR.").await;
+    stage(&h, cx, StageMove::ToggleLock(bank));
+    click_row(&h, cx, tab, "question");
+    let field = field_with_focus(&h, cx);
+    let typed = "What does it say about the parcel? ".repeat(20);
+    h.frame(cx, |w, cx| {
+        TestInput::new(handler(&field), w).commit_text(&typed, cx);
+    });
+    click_row(&h, cx, tab, "start-another");
+    assert_ne!(active(&h, cx), tab);
+    assert!(sees_the_caret(&h, cx));
 }
 
 #[gpui_kit::test]

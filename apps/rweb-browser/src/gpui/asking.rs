@@ -476,13 +476,20 @@ impl BrowserWindow {
                 let field = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
                 let typed = self.work.get_mut(&id).and_then(|work| work.typed.take());
                 // What an earlier run of the browser asked is there to be asked again, if the user wants
-                // that. The field has one line, and would run what is on several into each other.
-                let earlier = || Some(ai::one_line(conversation.earlier_question()?).into());
+                // that. They read what is sent, without what does not show or turns text round. The field has
+                // one line, and would run what is on several into each other.
+                let earlier = || {
+                    let question = ai::seen(conversation.earlier_question()?);
+                    Some(ai::one_line(&question).into())
+                };
                 if let Some(typed) = typed.or_else(earlier) {
                     field.update(cx, |field, cx| {
                         field.set_value(typed, window, cx);
                         let end = field.text().len();
                         field.set_selected_range(end..end, cx);
+                        // Else a field that was given its text shows the beginning of that, with the caret out
+                        // of sight. It scrolls no further than there is text.
+                        field.set_scroll_offset(point(px(f32::MIN), px(0.)), cx);
                     });
                 }
                 let stop = || cx.focus_handle().tab_index(1).tab_stop(true);
