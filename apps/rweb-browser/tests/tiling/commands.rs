@@ -1472,6 +1472,11 @@ fn walk(h: &Harness, cx: &mut TestAppContext, from: &str) {
             let row = w.try_find(row(command.title));
             row.is_some_and(|row| row.visible() && list.contains(&row.bounds().center()))
         });
+        let brings_back = !in_sight
+            && command.title == "Put Square in Bar"
+            && was.current().squares().len() < 2
+            && was.bring_back_last().is_some();
+        let does = is_offered || brings_back;
         if in_sight {
             click_row(h, cx, command.title);
         } else {
@@ -1481,20 +1486,11 @@ fn walk(h: &Harness, cx: &mut TestAppContext, from: &str) {
             // It is left on a desk that was empty.
             leave_composer(h, cx);
         } else {
-            assert_eq!(in_overlay(h, cx), !is_offered, "{}", command.title);
+            assert_eq!(in_overlay(h, cx), !does, "{} from {from}", command.title);
             h.press(cx, "escape", 1);
         }
         let done = desks(h, cx) != was;
-        let brings_back = !in_sight
-            && command.title == "Put Square in Bar"
-            && was.current().squares().len() < 2
-            && was.bring_back_last().is_some();
-        assert_eq!(
-            done,
-            is_offered || brings_back,
-            "{} from {from}",
-            command.title
-        );
+        assert_eq!(done, does, "{} from {from}", command.title);
         assert!(!(is_offered && brings_back));
     }
 }

@@ -927,8 +927,9 @@ be done (`StageRefused`), and then nothing changed. The window keeps no second c
   new tab does (`StageMove::OpenGroup`), the desk remembers the stage: how it was split, with its sizes,
   which square was active and which ones a narrow window showed (`Desk::before`). `StageMove::Spread` puts
   exactly that back, and the square that
-  was alone goes to the bar if it was not one of them. Closing the only square puts it back too, so a new
-  tab that is closed again leaves the stage as it was. It is remembered while there is one square,
+  was alone goes to the bar if it was not one of them. Closing the only square puts it back too, unless
+  another one had the stage alone right before that: then this one has it again. So a new tab that is closed
+  again leaves the stage as it was, whatever that was. It is remembered while there is one square,
   whichever that is, or none, and forgotten once the user has several there again some other way. A tab
   that is closed is taken out of it, and one square is no stage to go back to. Without it `Spread` brings
   the first docked tabs, as many as there is room for, and spreads the squares evenly.
@@ -936,7 +937,7 @@ be done (`StageRefused`), and then nothing changed. The window keeps no second c
   puts it where it stood there: on the same side of the same squares, with the share of the room it had. When
   a square is on the stage that was not there then, which may have its place, it comes as any tab does
   without a drop. `Desk::put_away_last` says which tab it is; of several that went at once it is the one
-  that was active.
+  that was active. It is also the one that comes when the only square is closed and no stage is remembered.
 - **Results of a search.** `StageMove::OpenSearchResult` opens a result beside its search, which
   keeps 44 % of the room and stays active. The next one opens in the same square, whose history goes
   back to the one before. `force_split` opens it in a square of its own. The link is read from the
