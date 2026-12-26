@@ -759,7 +759,6 @@ async fn a_menu_goes_with_whatever_its_page_gives_way_to(cx: &mut TestAppContext
         }
     }
 
-    // Another failure, when it was tried again.
     let fail = async |cx: &mut TestAppContext, what: &str| {
         server.answer("/down", fails());
         go(&h, cx, "/down");
@@ -768,6 +767,21 @@ async fn a_menu_goes_with_whatever_its_page_gives_way_to(cx: &mut TestAppContext
         })
         .await;
     };
+
+    // A text page stays when the next load fails, but the tab is not at its address any more.
+    server.answer("/article", scripted::Answer::frames(&article("/article")));
+    go(&h, cx, "/article");
+    h.ready(cx).await;
+    on_page(&h, cx, tab);
+    assert!(is_open(&h, cx));
+    fail(cx, "a failure over the last good page").await;
+    assert!(is_drawn(&h, cx, "page-banner"));
+    assert!(!is_open(&h, cx));
+
+    // Another failure, when it was tried again.
+    serve_links();
+    go(&h, cx, "/links");
+    h.ready(cx).await;
     fail(cx, "a failure").await;
     on_page(&h, cx, tab);
     assert!(is_open(&h, cx));
