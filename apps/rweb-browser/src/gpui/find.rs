@@ -33,6 +33,7 @@ use crate::find::{
 use crate::header::{ADDRESS_PX, HeaderPart, HeaderRoom, LEAST_HANDLE_PX};
 use crate::page::PageFrame;
 use crate::tab::{BrowserTab, Slot};
+use crate::tips::Tip;
 use crate::web::TabKey;
 
 /// How much room the find row has for what was found in one page, in pixels, where the field gives way for
@@ -429,8 +430,9 @@ impl BrowserWindow {
         });
         // The buttons follow the field in the order of Tab. Where there is no hit to go to they are no
         // stops of it.
-        let step = |id, sign, label, forward| {
-            let button = chrome_button(id, sign, label, colors)
+        let step = |tip, id, sign, label, forward| {
+            let button = self
+                .tipped(tip, chrome_button(id, sign, label, colors))
                 .tab_index(0)
                 .role(Role::Button);
             let go = cx.listener(move |this, _, _, cx| this.find_step(forward, cx));
@@ -439,6 +441,7 @@ impl BrowserWindow {
                 false => button.tab_stop(false).opacity(0.35).into_any_element(),
             }
         };
+        let close = chrome_button("find-close", "×", "Close find (Esc)", colors);
         Some(
             div()
                 .id("find-bar")
@@ -486,14 +489,21 @@ impl BrowserWindow {
                         .child(Input::new(&self.find_input).py_0()),
                 )
                 .child(step(
+                    Tip::FindPrevious,
                     "find-previous",
                     "↑",
                     "Previous hit (Shift+Enter)",
                     false,
                 ))
-                .child(step("find-next", "↓", "Next hit (Enter)", true))
+                .child(step(
+                    Tip::FindNext,
+                    "find-next",
+                    "↓",
+                    "Next hit (Enter)",
+                    true,
+                ))
                 .child(
-                    chrome_button("find-close", "×", "Close find (Esc)", colors)
+                    self.tipped(Tip::FindClose, close)
                         .tab_index(0)
                         .role(Role::Button)
                         .on_click(cx.listener(|this, _, _, cx| this.close_find(cx))),

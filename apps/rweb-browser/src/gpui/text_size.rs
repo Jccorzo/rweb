@@ -22,6 +22,7 @@ use super::tile::kept_focus;
 use super::{BrowserWindow, TabUi};
 use crate::tab::BrowserTab;
 use crate::text_size::{TextSize, TextStep};
+use crate::tips::Tip;
 use crate::web::TabKey;
 
 impl BrowserWindow {
@@ -79,6 +80,7 @@ impl BrowserWindow {
                 this.goes_with(&focus, window);
                 this.set_text_size(id, TextSize::NORMAL, cx);
             }));
+        let button = self.tipped(Tip::TextSize(id), button);
         let button = InSight(button.into_any_element());
         Some(button.into_any_element())
     }

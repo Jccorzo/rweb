@@ -1831,7 +1831,7 @@ impl BrowserWindow {
     }
 
     /// The user pressed a key or a button of the pointer: a tooltip is in the way, in whatever
-    /// square it is.
+    /// square it is, and so is the tip of a button.
     pub(super) fn tip_sent_away(&mut self, cx: &mut Context<Self>) {
         for id in self.tabs.desks().on_screen() {
             let away = |ui: &TabUi| ui.tips.borrow_mut().send_away();
@@ -1842,6 +1842,7 @@ impl BrowserWindow {
                 cx.notify();
             }
         }
+        self.button_tip_sent_away(cx);
     }
 
     /// Follows link `href`, which is node `node` of the page of tab `id`. In a menu it closes it.

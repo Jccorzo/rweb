@@ -26,6 +26,7 @@ use super::theme::{
     chrome_button, does, goes_on, has_the_keyboard_go_to, icon, of_chrome, on_paper, plain_sign,
     sign_button, word_button,
 };
+use super::tips::LockSays;
 use super::{BrowserWindow, TabModels, images, page, scroll};
 use crate::address::{Address, Security};
 use crate::ai::Act;
@@ -37,6 +38,7 @@ use crate::header::{
 use crate::scroll::{AreaId, Axis};
 use crate::tab::{BrowserTab, LoadState, PageOutput, PageView, said_in_a_row};
 use crate::text_size::TextSize;
+use crate::tips::Tip;
 use crate::urlbar::{Badge, Label, UrlBar};
 use crate::web::{TabKey, WebSurfaces};
 
@@ -433,10 +435,10 @@ impl BrowserWindow {
         let conversation = tab.conversation();
         if conversation.is_none() {
             let back = quiet(back.tab_index(stop), history.can_go_back(), colors);
-            buttons.push(back.into_any_element());
+            buttons.push(self.tipped(Tip::Back(id), back).into_any_element());
             if room.has(HeaderPart::Forward) {
                 let forward = quiet(forward.tab_index(stop), history.can_go_forward(), colors);
-                buttons.push(forward.into_any_element());
+                buttons.push(self.tipped(Tip::Forward(id), forward).into_any_element());
             }
         }
         if loading {
@@ -452,7 +454,8 @@ impl BrowserWindow {
                     plain_sign("reload", "↻", Act::TryAgain.label(), colors).on_click(cx.listener(
                         move |this, event, window, cx| this.again_pressed(id, event, window, cx),
                     ));
-                buttons.push(quiet(again.tab_index(stop), true, colors).into_any_element());
+                let again = quiet(again.tab_index(stop), true, colors);
+                buttons.push(self.tipped(Tip::Reload(id), again).into_any_element());
             }
             return buttons;
         }
@@ -465,12 +468,13 @@ impl BrowserWindow {
             },
         ));
         let reload = quiet(reload.tab_index(stop), can_reload, colors);
-        buttons.push(reload.into_any_element());
+        buttons.push(self.tipped(Tip::Reload(id), reload).into_any_element());
         buttons
     }
 
     fn stop_button(&self, id: TabKey, cx: &Context<Self>) -> AnyElement {
-        sign_button("stop", "✕", "Stop", self.colors())
+        let stop = sign_button("stop", "✕", "Stop", self.colors());
+        self.tipped(Tip::Stop(id), stop)
             .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
                 this.stop_pressed(id, click, window, cx);
             }))
@@ -498,8 +502,9 @@ impl BrowserWindow {
         let badge = self.badge_of(id)?;
         let is_reached = tab.is_reached();
         let about = format!("About This Page: {}", badge.meaning(is_reached));
+        let button = chrome_button("engine-badge", badge.shown(is_reached), about, colors);
         Some(
-            chrome_button("engine-badge", badge.shown(is_reached), about, colors)
+            self.tipped(Tip::Badge(id), button)
                 .tab_index(self.stop_in_header(id))
                 .px(px(5.))
                 .py_0()
@@ -658,7 +663,7 @@ impl BrowserWindow {
             false => "Lock Square",
         };
         let lock = sign_button("lock", icon(Icon::Shield { on: locked }), says, colors)
-            .aria_description("Nothing of a locked square goes to a service")
+            .aria_description(LockSays::of(self.tabs.tab(id)).told)
             // That it is locked is to be seen in every square.
             .when(locked, |d| d.text_color(colors.text))
             .on_any_mouse_down(cx.listener(move |this, event, _, _| this.lock_pressed(id, event)))
@@ -668,12 +673,14 @@ impl BrowserWindow {
                     let _ = this.apply_stage(StageMove::ToggleLock(id), cx);
                 }
             }));
+        let lock = self.tipped(Tip::Lock(id), lock);
         let mut buttons = vec![lock.tab_index(stop).into_any_element()];
         if several && room.has(HeaderPart::Solo) {
             let solo = sign_button("solo", icon(Icon::Alone), "Show Only This Square", colors);
             let solo = solo.on_click(cx.listener(move |this, _, _, cx| {
                 let _ = this.apply_stage(StageMove::Solo(id), cx);
             }));
+            let solo = self.tipped(Tip::Solo(id), solo);
             buttons.push(solo.tab_index(stop).into_any_element());
         }
         if several && room.has(HeaderPart::Dock) {
@@ -690,6 +697,7 @@ impl BrowserWindow {
                     let _ = this.apply_stage(StageMove::DockToBar(id), cx);
                 }
             }));
+            let dock = self.tipped(Tip::Dock(id), dock);
             buttons.push(dock.tab_index(stop).into_any_element());
         }
         if several && room.has(HeaderPart::Close) {
@@ -703,6 +711,7 @@ impl BrowserWindow {
                     this.close_tab_of(id, window, cx);
                 }
             }));
+            let close = self.tipped(Tip::CloseSquare(id), close);
             buttons.push(close.tab_index(stop).into_any_element());
         }
         buttons
@@ -1032,6 +1041,7 @@ impl BrowserWindow {
         let colors = self.colors();
         let notice = SharedString::from(said_in_a_row(self.tabs.tab(id)?.notice()?));
         let focus = kept_focus((id, "dismiss".into()), window, cx);
+        let dismiss = sign_button("notice-dismiss", "×", "Dismiss", colors).track_focus(&focus);
         Some(gives_way(
             row_below(colors.raised, colors.line)
                 .id("notice")
@@ -1053,7 +1063,7 @@ impl BrowserWindow {
                         .child(notice),
                 )
                 .child(does(
-                    sign_button("notice-dismiss", "×", "Dismiss", colors).track_focus(&focus),
+                    self.tipped(Tip::Dismiss(id), dismiss),
                     cx.listener(move |this, _: &ClickEvent, window, cx| {
                         if let Some(tab) = this.tabs.tab_mut(id) {
                             tab.dismiss_notice();

@@ -53,6 +53,7 @@ pub mod tab;
 pub mod tabs;
 pub mod text_size;
 pub mod tip;
+pub mod tips;
 pub mod title;
 pub mod trouble;
 pub mod urlbar;

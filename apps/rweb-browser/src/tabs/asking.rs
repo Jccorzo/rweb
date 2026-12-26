@@ -8,7 +8,7 @@
 //! # What no service is told
 //!
 //! - A square is off limits while the user has it locked, and a conversation also while one it was told
-//!   of is ([`Tabs::is_off_limits`]). Nothing of it goes to a service or to a search, and nothing of it
+//!   of is ([`Tabs::is_off_limits`]). Nothing new of it goes to a service or to a search, and nothing of it
 //!   is read to find that out: whatever would tell of a square asks this first. The results of a search for
 //!   a passage have its words in their address and in their text, so they are off limits while the square of
 //!   the passage is locked, as is what of the same site leads on from them.
@@ -108,7 +108,7 @@ impl fmt::Display for NotLaunched {
             Self::Service(why) => why.fmt(f),
             Self::Stage(why) => why.fmt(f),
             Self::Locked => f.write_str(
-                "this square is locked, or was told of one that is: nothing of it goes to a service",
+                "this square is locked, or was told of one that is: nothing new of it goes elsewhere",
             ),
             Self::Passage(why) => why.fmt(f),
             Self::NotThere => f.write_str("the tab shows something else now"),
@@ -243,13 +243,20 @@ fn is_short(end: &str) -> bool {
 impl Tabs {
     // --- What no service is told ---------------------------------------------------------------
 
-    /// Whether nothing of what tab `tab` shows goes to a service: the user locked it, or it shows a
+    /// Whether nothing new of what tab `tab` shows goes elsewhere: the user locked it, or it shows a
     /// conversation that was told of a square they locked, or the results of a search for a passage of one,
     /// on whatever desk that is, and also when it was closed since. Every way from a square to a service or a
     /// search asks this, before anything of the square is read.
     pub fn is_off_limits(&self, tab: TabKey) -> bool {
         let mut held = self.held_by(tab).into_iter();
         held.any(|square| self.desks.is_locked(square))
+    }
+
+    /// Whether tab `tab` is off limits whatever its own lock is: another square is locked whose text can be in
+    /// what it shows. To lock or to unlock `tab` itself changes nothing of that.
+    pub fn is_held_back(&self, tab: TabKey) -> bool {
+        let mut held = self.held_by(tab).into_iter();
+        held.any(|square| square != tab && self.desks.is_locked(square))
     }
 
     /// The tabs whose text can be in what `tab` shows: its own, those a conversation was told of, and those
@@ -748,7 +755,7 @@ impl Tabs {
     /// other conversation on screen that takes a question, else in a new one (`None`) with the service the
     /// user has for that. Whether that one leaves the square out does not matter to a passage of it. One that
     /// is answering is passed over, for another question would stop the answer the user waits for. `None`
-    /// when nothing of the square goes to a service. A button that offers it and what the button does ask
+    /// when nothing new of the square goes elsewhere. A button that offers it and what the button does ask
     /// the same.
     pub fn ask_place(
         &self,

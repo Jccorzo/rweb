@@ -27,6 +27,8 @@ mod remembers;
 mod rooms;
 mod talk;
 mod text_size;
+mod tips;
+mod told;
 mod web_views;
 
 use std::ops::Range;

@@ -125,7 +125,7 @@ fn refusal(path: &str, status: u16, message: &str) -> scripted::Answer {
 }
 
 /// `status` in the place of a page, with what the server says of it.
-fn no_such_page(status: u16, message: &str) -> scripted::Answer {
+pub(super) fn no_such_page(status: u16, message: &str) -> scripted::Answer {
     let mut enc = FrameEncoder::new(StreamFlags::NONE);
     let message = message.to_owned();
     enc.push(&Frame::ServerError(ServerError { status, message }))
