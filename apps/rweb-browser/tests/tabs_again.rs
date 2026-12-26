@@ -797,3 +797,44 @@ fn what_was_left_has_its_title_when_the_user_comes_back_to_it() {
     assert_eq!(at.url(), site.url("/1"));
     assert!(matches!(place, Some(Place::Document(at)) if at.block == 9));
 }
+
+/// A page whose program does not come shows its first frame. To load it again is to go on with it there.
+#[test]
+fn a_page_whose_program_did_not_come_is_loaded_again_where_it_is_read() {
+    let page = frame_called("Orders");
+    let module = rweb_protocol::http::guest_path(&frames::MODULE);
+    let server = frames::Server::default();
+    let has_page = || {
+        let parts = [&page.head, &page.frame, &page.input, &page.tail];
+        let all: Vec<u8> = parts.into_iter().flatten().copied().collect();
+        server.answer("/app", frames::Answer::frames(&all));
+        server.answer(&module, frames::Answer::full(404, "text/plain", b""));
+    };
+    let runtime = Runtime::new(
+        Rc::new(server.clone()),
+        Rc::new(DefaultEmbedder),
+        RuntimeLimits::DEFAULT,
+    );
+    let engine = rweb_guest::WasmtimeEngine::with_time_held().unwrap();
+    let mut tab = BrowserTab::new(Rc::new(runtime.with_guest_engine(Rc::new(engine))));
+    let loads = |tab: &mut BrowserTab, mut nav: rweb_browser::tab::Nav| {
+        let done = frames::poll_on(&mut nav.future).expect("it ends");
+        assert!(tab.finished(nav.generation, done).taken());
+        assert!(matches!(tab.load_state(), LoadState::Failed { .. }));
+        match tab.render() {
+            PageView::Page { page, .. } => page,
+            other => panic!("not its first frame: {other:?}"),
+        }
+    };
+    has_page();
+    let nav = tab.open(on_frames("/app"));
+    let app = loads(&mut tab, nav);
+    assert_eq!(tab.take_scroll_restore(app), None);
+    for _ in 0..2 {
+        tab.note_scroll(app, anchor(3));
+        has_page();
+        let nav = tab.reload().unwrap();
+        let app = loads(&mut tab, nav);
+        assert_eq!(tab.take_scroll_restore(app), Some(anchor(3)));
+    }
+}

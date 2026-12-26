@@ -2,7 +2,6 @@
 //! them. Where they are kept ([`crate::session_file`]) they open again at the next start, but what ran in them
 //! and was typed there is gone all the same, and so are the answers of conversations.
 
-use crate::tab::BrowserTab;
 use crate::tabs::Tabs;
 
 /// How many tabs hold something, on all desks together ([`crate::tab::BrowserTab::holds_something`]). One in which
@@ -60,11 +59,12 @@ pub fn afterwards(tabs: &Tabs, keeps: Keeps) -> Option<String> {
         Keeps::Kept(1) => "Only 1 of them opens again".to_owned(),
         Keeps::Kept(n) => format!("Only {n} of them open again"),
     };
-    let pages = tabs.ids().filter_map(|id| tabs.tab(id));
-    let talks = pages.filter(|tab| tab.holds_something());
-    let talks = talks.filter_map(BrowserTab::conversation);
-    let (gone, kept): (Vec<_>, Vec<_>) = talks.partition(|talk| tabs.is_told_of_locked(talk));
-    let answers = match kept.into_iter().filter(|talk| talk.has_answers()).count() {
+    let pages = tabs.ids().filter_map(|id| Some((id, tabs.tab(id)?)));
+    let pages = pages.filter(|(_, tab)| tab.holds_something());
+    let talks = pages.filter_map(|(id, tab)| Some((id, tab.conversation()?)));
+    let (gone, kept): (Vec<_>, Vec<_>) = talks.partition(|(id, _)| tabs.is_told_of_locked(*id));
+    let answers = kept.iter().filter(|(_, talk)| talk.has_answers());
+    let answers = match answers.count() {
         0 => String::new(),
         1 => " 1 conversation loses its answers.".to_owned(),
         n => format!(" {n} conversations lose their answers."),

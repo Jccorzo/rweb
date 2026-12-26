@@ -331,6 +331,8 @@ impl PageScrolls {
         let new = focused.filter(|f| keyboard && before != Some(f.node));
         let finding = state.finding.as_ref().filter(|_| gone_to);
         if let Some(at) = finding.and_then(|f| f.at.as_ref()) {
+            // The user looks at it, also where it is in view already: nothing moves away from there.
+            state.scrolls.stay();
             return !state.scrolls.shows(at.at, &at.within)
                 && state.scrolls.reveal(at.at, &at.within);
         }

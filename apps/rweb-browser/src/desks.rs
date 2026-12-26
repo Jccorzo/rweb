@@ -69,6 +69,7 @@ mod described;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::Arc;
 
 use crate::bsp::{
     BspNode, DropAction, MAX_STAGE_TILES, SplitAxis, SplitSide, StageFrameMode, StageLayout,
@@ -166,7 +167,7 @@ pub struct TabMeta {
     /// The squares it does not read, though they are not locked. One that was closed stays among
     /// them: what was read of it before can still be held, by a conversation that is on screen. So one
     /// that was had again since is there by the key it had: [`Desks::leaves_out`] knows both.
-    pub muted_context: BTreeSet<TabKey>,
+    pub muted_context: Arc<BTreeSet<TabKey>>,
     /// When it last came on the stage, by its desk's count.
     arrived: u64,
     /// When it was last put in the bar, by the same count.
@@ -1124,8 +1125,8 @@ impl Desks {
         let meta = self.desks.iter_mut().find_map(|desk| desk.meta_mut(to));
         let meta = meta.ok_or(StageRefused::NoSuchTab(to))?;
         // No tab leaves itself out.
-        let others = left_out.into_iter().filter(|square| *square != to);
-        meta.muted_context.extend(others);
+        let others = left_out.iter().copied().filter(|square| *square != to);
+        Arc::make_mut(&mut meta.muted_context).extend(others);
         Ok(())
     }
 
@@ -1222,7 +1223,7 @@ impl Desks {
                 let index = index.min(self.current().len());
                 let meta = TabMeta {
                     locked,
-                    muted_context: leaves_out,
+                    muted_context: Arc::new(leaves_out),
                     ..TabMeta::default()
                 };
                 let tab = self.new_tab_at(index, meta);
@@ -1395,7 +1396,7 @@ impl Desks {
                 }
                 let meta = desk.meta(reader);
                 let meta = meta.ok_or(StageRefused::NoSuchTab(reader))?;
-                let mut left_out = meta.muted_context.clone();
+                let mut left_out = BTreeSet::clone(&meta.muted_context);
                 if self.is_among(square, &left_out) {
                     let now = self.by_now(square);
                     left_out.retain(|other| self.by_now(*other) != now);
@@ -1403,7 +1404,7 @@ impl Desks {
                     left_out.insert(square);
                 }
                 if let Some(meta) = self.current_mut().meta_mut(reader) {
-                    meta.muted_context = left_out;
+                    meta.muted_context = Arc::new(left_out);
                 }
             }
             StageMove::SwitchDesk(to) => {
@@ -2884,7 +2885,7 @@ mod tests {
         assert_eq!(left_out(&desks, 1), [2, 3]);
         // It is this alone that changed: with the same said again, everything is as before.
         let meta = desks.desks[0].meta_mut(4).unwrap();
-        assert!(meta.muted_context.remove(&2));
+        assert!(Arc::make_mut(&mut meta.muted_context).remove(&2));
         assert_eq!(desks, before);
         // The other way round it does not leave itself out.
         assert_eq!(desks.leave_out_as(4, 1), Ok(()));

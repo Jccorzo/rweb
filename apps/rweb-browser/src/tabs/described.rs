@@ -14,6 +14,7 @@ use rweb_flow::fenwick::ScrollAnchor;
 use rweb_runtime::PageId;
 
 use super::Tabs;
+use super::looked_for::Whose;
 use crate::ai::{AiConversation, Piece};
 use crate::desks::{Described, Desk, MAX_DESCRIBED, MAX_DESKS, TextOf};
 use crate::history::History;
@@ -58,14 +59,18 @@ impl Tabs {
         &self,
         now: &dyn Fn(TabKey) -> Option<(PageId, ScrollAnchor)>,
     ) -> Described<Holds> {
+        let mut whose = self.whose.borrow_mut();
+        whose.look_at(&self.looked_for, &self.desks);
         let (mut keys, mut told_of) = (Vec::new(), Vec::new());
         // Both go through the tabs desk by desk, in the bar's order.
         let mut pages = self.pages.iter().flatten();
-        let mut described = self.desks.described().pick(|tab| {
-            let page = pages.next()?;
-            let of = page.conversation().map(AiConversation::squares);
-            let of = of.unwrap_or_default();
-            if self.is_one_locked(&of) {
+        let mut lists = self.desks.left_out();
+        let mut left_out = Vec::new();
+        let mut described = self.desks.outlined().pick(|tab| {
+            let (page, list) = (pages.next()?, lists.next()?);
+            let of = page.conversation();
+            let of = of.map(|talk| whose.told_of(tab, page.talks(), talk, &self.desks));
+            if of.as_ref().is_some_and(|(_, is_locked)| *is_locked) {
                 return None;
             }
             let holds = match page.conversation() {
@@ -83,22 +88,27 @@ impl Tabs {
                     }
                 }
             };
+            left_out.push(list);
             keys.push(tab);
-            told_of.push(of);
+            told_of.push(of.map(|(told_of, _)| told_of));
             Some(holds)
         });
-        self.say_whose_text(&mut described, &keys, &told_of);
+        self.say_whose_text(&mut described, &mut whose, &keys, &told_of);
+        let tabs = described.desks.iter_mut().flat_map(|desk| &mut desk.tabs);
+        for (tab, left_out) in tabs.zip(left_out) {
+            tab.leaves_out = whose.numbers_of(left_out, &self.desks);
+        }
         described
     }
 
-    /// Whether `conversation`, one of a tab here, was told of a tab the user locked, so that nothing of it is
+    /// Whether tab `tab` has a conversation that was told of a tab the user locked, so that nothing of it is
     /// kept.
-    pub fn is_told_of_locked(&self, conversation: &AiConversation) -> bool {
-        self.is_one_locked(&conversation.squares())
-    }
-
-    fn is_one_locked(&self, tabs: &BTreeSet<TabKey>) -> bool {
-        tabs.iter().any(|tab| self.desks.is_locked(*tab))
+    pub fn is_told_of_locked(&self, tab: TabKey) -> bool {
+        let mut whose = self.whose.borrow_mut();
+        whose.look_at(&self.looked_for, &self.desks);
+        let page = self.tab(tab);
+        let talk = page.and_then(|page| Some((page.talks(), page.conversation()?)));
+        talk.is_some_and(|(changes, talk)| whose.told_of(tab, changes, talk, &self.desks).1)
     }
 
     /// Says of each tab that is `described` what of it has text of which tabs ([`Tabs::is_off_limits`]): the
@@ -109,10 +119,10 @@ impl Tabs {
     fn say_whose_text(
         &self,
         described: &mut Described<Holds>,
+        whose: &mut Whose,
         keys: &[TabKey],
-        told_of: &[BTreeSet<TabKey>],
+        told_of: &[Option<Arc<BTreeSet<TabKey>>>],
     ) {
-        let mut whose = self.whose.borrow_mut();
         whose.look(&self.looked_for, &self.desks, keys);
         let tabs = described.desks.iter_mut().flat_map(|desk| &mut desk.tabs);
         for ((tab, key), told_of) in tabs.zip(keys).zip(told_of) {
@@ -125,8 +135,9 @@ impl Tabs {
                 }
                 Holds::Conversation {
                     question: Some(_), ..
-                } if !told_of.is_empty() => {
-                    let tabs = Arc::new(whose.numbers_of(told_of, &self.desks));
+                } => {
+                    let Some(told_of) = told_of else { continue };
+                    let tabs = whose.numbers_of(told_of, &self.desks);
                     let text_of = TextOf {
                         page: 0,
                         tabs,
@@ -369,7 +380,7 @@ mod tests {
         DescribedTab {
             holds,
             locked: false,
-            leaves_out: Vec::new(),
+            leaves_out: Arc::default(),
             text_of: Vec::new(),
         }
     }
@@ -408,7 +419,7 @@ mod tests {
         let mut locked = tab(page(went(&[("/docked", None)]), None));
         locked.locked = true;
         let mut asks = tab(talk(ProviderId::Claude, "When is high tide?"));
-        asks.leaves_out = vec![0, 3];
+        asks.leaves_out = vec![0, 3].into();
         let nobody = Holds::Conversation {
             service: ProviderId::Local,
             question: None,
@@ -1018,6 +1029,64 @@ mod tests {
         // And so that one was told of the tab too.
         let squares = tabs.tab(other).unwrap().conversation().unwrap().squares();
         assert_eq!(squares, BTreeSet::from([square, told]));
+    }
+
+    /// A window asks on each frame. A file can say of a thousand conversations that each was told of every tab.
+    #[test]
+    fn what_conversations_were_told_of_is_worked_out_once_and_again_when_that_can_be_another() {
+        let net = Net::default();
+        let a_page = || page(went(&[("/1", None)]), None);
+        let mut described = one_desk(vec![a_page(), a_page()]);
+        for _ in 0..3 {
+            let mut told = tab(talk(ProviderId::Claude, "Why?"));
+            told.text_of = vec![of(Arc::new(vec![0, 1]))];
+            described.desks[0].tabs.push(told);
+        }
+        described.desks[0].tabs[0].leaves_out = vec![1, 2].into();
+        let mut tabs = net.started(described);
+        let ids: Vec<_> = tabs.ids().collect();
+        // So is what a tab leaves out.
+        let [left_out, again] = [(); 2].map(|()| {
+            let described = tabs.described(&nowhere);
+            described.desks[0].tabs[0].leaves_out.clone()
+        });
+        assert!(*left_out == [1, 2] && Arc::ptr_eq(&left_out, &again));
+        let lists = |tabs: &Tabs| -> Vec<(TabKey, Arc<Vec<usize>>)> {
+            let described = tabs.described(&nowhere);
+            let talks = described.tabs().filter(|tab| !tab.text_of.is_empty());
+            let lists = talks.map(|tab| tab.text_of[0].tabs.clone());
+            let told = ids[2..].iter().filter(|tab| !tabs.is_told_of_locked(**tab));
+            told.copied().zip(lists).collect()
+        };
+        let is_same = |a: &(TabKey, Arc<_>), b: &(TabKey, Arc<_>)| Arc::ptr_eq(&a.1, &b.1);
+        let first = lists(&tabs);
+        assert!(first.len() == 3 && first.iter().all(|(_, of)| ***of == [0, 1]));
+        let again = lists(&tabs);
+        assert!(first.iter().zip(&again).all(|(a, b)| is_same(a, b)));
+        // One is asked something: the others are what they were.
+        ask(&mut tabs, ids[3], AiPrompt::new("And now?"));
+        let asked = lists(&tabs);
+        let same: Vec<_> = first
+            .iter()
+            .zip(&asked)
+            .map(|(a, b)| is_same(a, b))
+            .collect();
+        assert_eq!(same, [true, false, true]);
+        assert_eq!(*asked[1].1, [0, 1]);
+        // A lock takes all of them out, and back; and by the key the tab has once it was closed and had again.
+        for _ in 0..2 {
+            tabs.apply(StageMove::ToggleLock(ids[1])).unwrap();
+            assert!(lists(&tabs).is_empty());
+            tabs.apply(StageMove::ToggleLock(ids[1])).unwrap();
+            assert_eq!(lists(&tabs).len(), 3);
+        }
+        tabs.apply(StageMove::Close(ids[1])).unwrap();
+        assert!(lists(&tabs).iter().all(|(_, of)| ***of == [0]));
+        tabs.apply(tabs.to_reopen().unwrap()).unwrap();
+        assert!(lists(&tabs).iter().all(|(_, of)| ***of == [0, 1]));
+        let back = tabs.desks().current().active().unwrap();
+        tabs.apply(StageMove::ToggleLock(back)).unwrap();
+        assert!(lists(&tabs).is_empty());
     }
 
     /// What has text of which tabs in `tabs`, of those that are described: each by its place, and by the

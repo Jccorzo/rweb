@@ -216,7 +216,7 @@ impl Tabs {
             StageMove::Close(tab) => self.desks.current().meta(*tab),
             _ => None,
         };
-        let leaves_out = leaves_out.map(|meta| meta.muted_context.clone());
+        let leaves_out = leaves_out.map(|meta| (*meta.muted_context).clone());
         let mut effects = self.desks.apply(mv)?;
         let opened = effects.iter().find_map(|effect| match effect {
             StageEffect::Opened(tab) | StageEffect::OpenedInBar(tab) => Some(*tab),

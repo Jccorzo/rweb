@@ -179,12 +179,14 @@ impl BrowserWindow {
     }
 }
 
-/// The same without what the pages call themselves.
+/// The same without what the pages call themselves. All else is what it was, and is known to be by a look at
+/// where it is.
 fn untitled(described: &Described<Holds>) -> Described<Holds> {
-    described.clone().pick(|mut holds| {
-        if let Holds::Page { title, .. } = &mut holds {
+    let mut untitled = described.clone();
+    for tab in untitled.desks.iter_mut().flat_map(|desk| &mut desk.tabs) {
+        if let Holds::Page { title, .. } = &mut tab.holds {
             *title = None;
         }
-        Some(holds)
-    })
+    }
+    untitled
 }

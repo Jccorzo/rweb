@@ -249,7 +249,7 @@ fn tab_says(tab: &DescribedTab<Holds>) -> Value {
         say("locked", true.into());
     }
     if !tab.leaves_out.is_empty() {
-        say("leaves_out", json!(tab.leaves_out));
+        say("leaves_out", json!(*tab.leaves_out));
     }
     if matches!(tab.holds, Holds::Conversation { .. }) {
         say_text_of(&mut says, tab, 0);
@@ -553,7 +553,7 @@ fn tab(said: &Value) -> DescribedTab<Option<Holds>> {
         holds,
         // Whoever wrote something there did not mean that anybody may read it.
         locked: !matches!(said.get("locked"), None | Some(Value::Bool(false))),
-        leaves_out: numbers(said, "leaves_out"),
+        leaves_out: Arc::new(numbers(said, "leaves_out")),
         text_of: text_of.unwrap_or_default(),
     }
 }
@@ -705,7 +705,7 @@ mod tests {
         DescribedTab {
             holds,
             locked: false,
-            leaves_out: Vec::new(),
+            leaves_out: Arc::default(),
             text_of: Vec::new(),
         }
     }
@@ -760,7 +760,7 @@ mod tests {
             *title = Some("The B".to_owned());
         }
         first.locked = true;
-        (first.leaves_out, first.text_of) = (vec![1], vec![of(0, [2])]);
+        (first.leaves_out, first.text_of) = (vec![1].into(), vec![of(0, [2])]);
         let asked = Holds::Conversation {
             service: ProviderId::Claude,
             question: Some("When is high tide?".to_owned()),
@@ -913,7 +913,7 @@ mod tests {
             let all = described.len();
             for tab in described.desks.iter_mut().flat_map(|desk| &mut desk.tabs) {
                 tab.locked = self.is(3);
-                tab.leaves_out = (0..all).filter(|_| self.is(9)).collect();
+                tab.leaves_out = Arc::new((0..all).filter(|_| self.is(9)).collect());
                 let (pages, kinds) = match &tab.holds {
                     Holds::Nothing => (0, 0),
                     Holds::Page { history, .. } => (history.entries().len(), 2),
@@ -1076,7 +1076,7 @@ mod tests {
             };
             let locked = with(&|tab| tab.locked = value != json!(false));
             assert_eq!(first_with("/locked", value.clone()), locked, "{says}");
-            let none = with(&|tab| tab.leaves_out.clear());
+            let none = with(&|tab| tab.leaves_out = Arc::default());
             assert_eq!(first_with("/leaves_out", value.clone()), none, "{says}");
             let none = with(&|tab| tab.text_of.clear());
             let read = first_with("/pages/0/text_of", value.clone());
@@ -1168,7 +1168,7 @@ mod tests {
         let mut left = shown();
         let desk = &mut left.desks[0];
         desk.tabs.remove(1);
-        (desk.tabs[0].leaves_out, desk.tabs[0].text_of) = (vec![], vec![of(0, [1])]);
+        (desk.tabs[0].leaves_out, desk.tabs[0].text_of) = (Arc::default(), vec![of(0, [1])]);
         (desk.tree, desk.active) = (Some(BspNode::Leaf(0)), None);
         left
     }
@@ -1312,7 +1312,7 @@ mod tests {
             _ => panic!("{tab:?}"),
         });
         assert_eq!(paths.collect::<Vec<_>>(), ["/0", "/2", "/4"]);
-        assert!(read.tabs().all(|tab| tab.leaves_out == [0, 1, 2]));
+        assert!(read.tabs().all(|tab| *tab.leaves_out == [0, 1, 2]));
         let [first, second] = &read.desks[..] else {
             panic!("{read:?}");
         };
@@ -1343,7 +1343,7 @@ mod tests {
         let [first, second] = &read.desks[0].tabs[..2] else {
             panic!("two tabs");
         };
-        assert_eq!(first.leaves_out, there);
+        assert_eq!(*first.leaves_out, there);
         let led = led_from(1, [1, 3]);
         assert_eq!(first.text_of, [of(0, [2]), of(1, there), led]);
         assert!(to_text(&read).contains(r#""led_from":[1,3]"#));
@@ -1860,7 +1860,7 @@ mod tests {
         for others in [few, (0..5000).collect()] {
             for holds in &both {
                 tab.holds = holds.clone();
-                (tab.locked, tab.leaves_out) = (true, others.clone());
+                (tab.locked, tab.leaves_out) = (true, others.clone().into());
                 tab.text_of = vec![of(0, others.iter().copied())];
                 let (_, bytes) = alone(tab).unwrap();
                 assert!(tab_says(tab).to_string().len() + 1 < bytes);

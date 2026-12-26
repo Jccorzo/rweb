@@ -647,6 +647,16 @@ pub struct Revision {
     pub(crate) talk: u64,
 }
 
+/// Where a page that is on its way was scrolled to.
+#[derive(Clone, Debug, PartialEq)]
+struct Restore {
+    /// The address of that page: it is the place of no other one.
+    of: Address,
+    place: ScrollAnchor,
+    /// Whether an earlier run of the browser left it there, in a window of another width perhaps.
+    is_earlier: bool,
+}
+
 /// A browser tab. See the module documentation.
 pub struct BrowserTab {
     runtime: Rc<Runtime>,
@@ -665,7 +675,7 @@ pub struct BrowserTab {
     typing: Typing,
     /// Where to scroll the document that comes, and the address of the page this is a place of: another one
     /// begins at its top.
-    scroll_restore: Option<(Address, ScrollAnchor)>,
+    scroll_restore: Option<Restore>,
     notice: Option<String>,
     diagnostics: Vec<Diagnostic>,
     /// The guest of the page shown, if it announced one (see [`crate::guest`]).
@@ -863,6 +873,11 @@ impl BrowserTab {
             }
             _ => None,
         }
+    }
+
+    /// How often its conversation changed, or another one took its place.
+    pub(crate) fn talks(&self) -> u64 {
+        self.talk
     }
 
     /// Whether what the tab shows can have text that the browser reads: a document, an interactive page
@@ -1928,6 +1943,7 @@ impl BrowserTab {
         mut start: Start,
         meanwhile: Meanwhile,
     ) -> Nav {
+        let is_whole = matches!(self.load_state(), LoadState::Ready { .. });
         self.generation += 1;
         self.notice = None;
         self.restarted = false;
@@ -1939,14 +1955,22 @@ impl BrowserTab {
         }
         self.led_to = (how == How::Redirect).then(|| address.clone());
         let entry = self.history.current().cloned();
-        let place = |e: &Entry| Some((e.address.clone(), e.scroll()?));
+        let place = |e: &Entry| {
+            Some(Restore {
+                of: e.address.clone(),
+                place: e.scroll()?,
+                is_earlier: e.left.is_some(),
+            })
+        };
         self.scroll_restore = match how {
             How::Traverse(_) => entry.as_ref().and_then(place),
             // Nobody saw the page in this run of the browser yet: it is read where an earlier one left it,
-            // also if the user has it loaded once more because it did not come.
+            // also if the user has it loaded once more because it did not come. So is one of which only a part
+            // came, or whose program did not run: they wait for the rest of it. Any other begins at its top.
             How::Reload => {
                 let was_left = |e: &&Entry| e.left.is_some() && !e.is_led_elsewhere();
-                entry.as_ref().filter(was_left).and_then(place)
+                let goes_on = |e: &&Entry| !is_whole || was_left(e);
+                entry.as_ref().filter(goes_on).and_then(place)
             }
             // It can lead back.
             How::Redirect => self.scroll_restore.take(),
@@ -2555,16 +2579,22 @@ impl BrowserTab {
         if meanwhile {
             return None;
         }
-        let (of, place) = self.scroll_restore.take()?;
-        let is_it = self.landed_at().is_none_or(|at| at == of);
-        is_it.then_some(place)
+        let restore = self.scroll_restore.take()?;
+        let is_it = self.landed_at().is_none_or(|at| at == restore.of);
+        is_it.then_some(restore.place)
+    }
+
+    /// Whether the place [`BrowserTab::take_scroll_restore`] gives next was left by an earlier run of the
+    /// browser.
+    pub fn restores_earlier(&self) -> bool {
+        self.scroll_restore.as_ref().is_some_and(|r| r.is_earlier)
     }
 
     /// Whether an interactive page is on its way that is to be scrolled somewhere, if it is the one that is
     /// the place of. That is known once the load says where it ended, close behind the page's first frame:
     /// until then the frame does not show.
     fn is_to_land(&self) -> bool {
-        let is_to_scroll = |(_, place): &(_, ScrollAnchor)| *place != ScrollAnchor::default();
+        let is_to_scroll = |restore: &Restore| restore.place != ScrollAnchor::default();
         let on_its_way =
             |t: &TabHandle| matches!(t.borrow().state(), TabState::AwaitingInput { .. });
         self.scroll_restore.as_ref().is_some_and(is_to_scroll)
@@ -4247,13 +4277,16 @@ mod tests {
         // Also when it did not come and the user tries again.
         for load in [BrowserTab::reload, BrowserTab::reopen, BrowserTab::reload] {
             assert!(load(&mut tab).is_some());
-            assert_eq!(tab.scroll_restore, Some((at("https://a.test/"), place)));
+            let restore = tab.scroll_restore.clone().unwrap();
+            assert_eq!((restore.of, restore.place), (at("https://a.test/"), place));
+            assert!(restore.is_earlier);
         }
-        // Once it was there, to load it again begins at its top.
+        // Once some of it was there, and not yet all, that is where the user reads it now.
         tab.history.shown_by(TabId(9), PageId(1));
         assert_eq!(tab.history.current().unwrap().scroll(), Some(place));
         assert!(tab.reload().is_some());
-        assert_eq!(tab.scroll_restore, None);
+        let restore = tab.scroll_restore.clone().unwrap();
+        assert_eq!((restore.place, restore.is_earlier), (place, false));
     }
 
     #[test]

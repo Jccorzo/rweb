@@ -171,6 +171,7 @@ impl BrowserWindow {
                 work.page_left();
             }
             let tab = self.tabs.tab_mut(id);
+            ui.is_earlier = tab.as_ref().is_some_and(|t| t.restores_earlier());
             restore = tab.and_then(|t| t.take_scroll_restore(page));
         }
         let Some(tab) = self.tabs.tab(id) else {

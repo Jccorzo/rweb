@@ -407,7 +407,7 @@ mod tests {
                 tabs: vec![DescribedTab {
                     holds,
                     locked: false,
-                    leaves_out: Vec::new(),
+                    leaves_out: Arc::default(),
                     text_of: Vec::new(),
                 }],
                 tree: None,
@@ -900,8 +900,25 @@ mod tests {
         file.keep(at(2));
         assert_eq!(file.write(), None);
         assert_eq!(folder.names(), [FILE, new, LOCK, other]);
-        // It goes too where the file itself is left as it is.
         drop(file);
+        #[cfg(unix)]
+        {
+            // Where the file is a link they are beside the one it leads to.
+            let own = folder.0.join("own");
+            fs::create_dir(&own).unwrap();
+            fs::rename(folder.file(), own.join("tabs.json")).unwrap();
+            std::os::unix::fs::symlink("../own/tabs.json", folder.file()).unwrap();
+            let left = own.join("tabs.json.0123456789abcdef.new");
+            let not_its = own.join("other.json.0123456789abcdef.new");
+            for path in [&left, &not_its] {
+                fs::write(path, "").unwrap();
+            }
+            drop(open(&folder));
+            assert!(!left.exists() && not_its.exists());
+            fs::remove_file(folder.file()).unwrap();
+        }
+        // It goes too where the file itself is left as it is.
+        leave(new, Duration::ZERO);
         fs::write(folder.file(), r#"{"version":2}"#).unwrap();
         folder.keeps_none("version");
         assert_eq!(folder.names(), [FILE, LOCK, other]);

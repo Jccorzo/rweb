@@ -7,7 +7,7 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::hash::{BuildHasher as _, RandomState};
 use std::io::{self, Read as _, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -130,6 +130,13 @@ pub(crate) fn read_stamped(path: &Path, most: u64) -> Result<Option<(Vec<u8>, St
     Ok(Some((text, stamp)))
 }
 
+/// Where the file at `path` is. Where a link leads to one that is it: the user keeps it there.
+fn real(path: &Path) -> PathBuf {
+    let is_file = fs::metadata(path).is_ok_and(|about| about.is_file());
+    let real = is_file.then(|| fs::canonicalize(path).ok()).flatten();
+    real.unwrap_or_else(|| path.to_owned())
+}
+
 /// Puts a file with `text` in the place of the one at `path`, which is there whole until then.
 pub(crate) fn replace(path: &Path, text: &[u8]) -> io::Result<()> {
     replace_stamped(path, text).map(|_| ())
@@ -137,10 +144,7 @@ pub(crate) fn replace(path: &Path, text: &[u8]) -> io::Result<()> {
 
 /// The same; the stamp of the new file.
 pub(crate) fn replace_stamped(path: &Path, text: &[u8]) -> io::Result<Stamp> {
-    // Where a link leads to a file, that is the one: the user keeps it there.
-    let is_file = fs::metadata(path).is_ok_and(|about| about.is_file());
-    let real = is_file.then(|| fs::canonicalize(path).ok()).flatten();
-    let path = real.as_deref().unwrap_or(path);
+    let path = &real(path);
     let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(io::ErrorKind::InvalidInput.into());
     };
@@ -169,9 +173,11 @@ fn is_new_for(name: &OsStr, called: &OsStr) -> bool {
     number.is_some_and(|number| number.len() == 16 && number.iter().all(u8::is_ascii_hexdigit))
 }
 
-/// Removes what browsers that were stopped as they wrote left beside the file at `path`, however new that is.
-/// For one that knows that nobody else writes the file now.
+/// Removes what browsers that were stopped as they wrote left beside the file at `path`, or where a link there
+/// leads, however new that is. For one that knows that nobody else writes the file now. (One that does all the
+/// same, by another link to it, finds its new file gone and has to write it again.)
 pub(crate) fn remove_left(path: &Path) {
+    let path = real(path);
     if let (Some(folder), Some(name)) = (path.parent(), path.file_name()) {
         remove_new(folder, name, |_| true);
     }

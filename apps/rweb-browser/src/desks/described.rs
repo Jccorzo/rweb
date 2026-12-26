@@ -50,7 +50,7 @@ pub struct DescribedTab<T> {
     pub locked: bool,
     /// The tabs it leaves out ([`crate::desks::TabMeta::muted_context`]), by their number: the tabs of
     /// all desks are counted through, from 0, those of the first desk first.
-    pub leaves_out: Vec<usize>,
+    pub leaves_out: Arc<Vec<usize>>,
     /// What of it has text of other tabs. It is off limits with each of these
     /// ([`crate::tabs::Tabs::is_off_limits`]), of which the desks themselves know nothing.
     pub text_of: Vec<TextOf>,
@@ -151,8 +151,10 @@ impl<T> Described<T> {
         let is_gone = |before: &&usize| number(**before).is_none();
         let is_locked = |before: &usize| locked.get(*before) == Some(&true);
         for tab in desks.iter_mut().flat_map(|desk| &mut desk.tabs) {
-            let before = std::mem::take(&mut tab.leaves_out).into_iter();
-            tab.leaves_out = before.filter_map(number).collect();
+            if !tab.leaves_out.iter().all(is_as_before) {
+                let now = tab.leaves_out.iter().filter_map(|before| number(*before));
+                tab.leaves_out = Arc::new(now.collect());
+            }
             for of in &mut tab.text_of {
                 if !of.tabs.iter().all(is_as_before) {
                     tab.locked |= of.tabs.iter().filter(is_gone).any(is_locked);
@@ -181,18 +183,33 @@ impl Desks {
     /// leaves out: it has no number.
     pub fn described(&self) -> Described<TabKey> {
         let keys = self.desks.iter().flat_map(Desk::tabs);
-        let numbers: BTreeMap<TabKey, usize> = keys.zip(0..).collect();
-        let tab = |(key, meta): &(TabKey, TabMeta)| {
-            let left_out = meta.muted_context.iter();
+        let numbers: BTreeMap<TabKey, usize> = keys.zip(0..).take(MAX_DESCRIBED).collect();
+        let mut described = self.outlined();
+        let tabs = described.desks.iter_mut().flat_map(|desk| &mut desk.tabs);
+        for (tab, left_out) in tabs.zip(self.left_out()) {
             // One that was closed and had again can be there by both keys.
-            let left_out = left_out.filter_map(|key| numbers.get(&self.by_now(*key)).copied());
-            let left_out: BTreeSet<usize> = left_out.collect();
-            DescribedTab {
-                holds: *key,
-                locked: meta.locked,
-                leaves_out: left_out.into_iter().collect(),
-                text_of: Vec::new(),
-            }
+            let left_out = left_out.iter().map(|key| self.by_now(*key));
+            let left_out: BTreeSet<usize> = left_out
+                .filter_map(|key| numbers.get(&key).copied())
+                .collect();
+            tab.leaves_out = Arc::new(left_out.into_iter().collect());
+        }
+        described
+    }
+
+    /// Of every tab there is, in their order, those it leaves out ([`TabMeta::muted_context`]).
+    pub(crate) fn left_out(&self) -> impl Iterator<Item = &Arc<BTreeSet<TabKey>>> {
+        let tabs = self.desks.iter().flat_map(|desk| &desk.tabs);
+        tabs.map(|(_, meta)| &meta.muted_context)
+    }
+
+    /// What [`Desks::described`] says, but for what the tabs leave out.
+    pub(crate) fn outlined(&self) -> Described<TabKey> {
+        let tab = |(key, meta): &(TabKey, TabMeta)| DescribedTab {
+            holds: *key,
+            locked: meta.locked,
+            leaves_out: Arc::default(),
+            text_of: Vec::new(),
         };
         let desks = self.desks.iter().map(|desk| {
             let leaf = |key| desk.index_of(key).map(|at| at as TabKey);
@@ -255,10 +272,11 @@ impl Desks {
             let mut held = Vec::new();
             for (tab, number) in desk.tabs.into_iter().zip(numbers.by_ref()) {
                 let key = next_key + number as TabKey;
-                let left_out = tab.leaves_out.into_iter().filter_map(key_of);
+                let left_out = tab.leaves_out.iter().copied().filter_map(key_of);
+                let left_out = left_out.filter(|other| *other != key);
                 let meta = TabMeta {
                     locked: tab.locked,
-                    muted_context: left_out.filter(|other| *other != key).collect(),
+                    muted_context: Arc::new(left_out.collect()),
                     ..TabMeta::default()
                 };
                 tabs.push((key, meta));
@@ -362,7 +380,7 @@ mod tests {
         DescribedTab {
             holds,
             locked: false,
-            leaves_out: Vec::new(),
+            leaves_out: Arc::default(),
             text_of: Vec::new(),
         }
     }
@@ -431,7 +449,7 @@ mod tests {
         let tab = |holds, locked, leaves_out: &[usize]| DescribedTab {
             holds,
             locked,
-            leaves_out: leaves_out.to_vec(),
+            leaves_out: Arc::new(leaves_out.to_vec()),
             text_of: Vec::new(),
         };
         let first = DescribedDesk {
@@ -484,7 +502,7 @@ mod tests {
         }
         go(&mut desks, StageMove::Close(3));
         let described = desks.described();
-        assert_eq!(described.desks[0].tabs[0].leaves_out, [1, 2]);
+        assert_eq!(*described.desks[0].tabs[0].leaves_out, [1, 2]);
         are_had_again(&desks);
     }
 
@@ -584,11 +602,11 @@ mod tests {
     #[test]
     fn a_tab_leaves_out_other_tabs_and_not_itself() {
         let mut described = one_desk(3, None);
-        described.desks[0].tabs[1].leaves_out = vec![2, 0, 1, 3, 2, usize::MAX];
+        described.desks[0].tabs[1].leaves_out = vec![2, 0, 1, 3, 2, usize::MAX].into();
         let (desks, _) = made(described);
         let meta = desks.current().meta(3).unwrap();
         assert!(meta.muted_context.iter().eq(&[2, 4]));
-        assert_eq!(desks.described().desks[0].tabs[1].leaves_out, [0, 2]);
+        assert_eq!(*desks.described().desks[0].tabs[1].leaves_out, [0, 2]);
     }
 
     #[test]
@@ -644,7 +662,7 @@ mod tests {
         let many = |n| (0..n).map(|_| tab("a")).collect::<Vec<_>>();
         let last = MAX_DESCRIBED - 1;
         let mut tabs = many(MAX_DESCRIBED + 7);
-        tabs[0].leaves_out = vec![last, MAX_DESCRIBED];
+        tabs[0].leaves_out = vec![last, MAX_DESCRIBED].into();
         let tree = Some(deep([MAX_DESCRIBED as TabKey, last as TabKey]));
         let desks = vec![desk(tabs, tree), desk(many(2), None)];
         let (mut desks, was_in) = made(Described { desks, front: 1 });
@@ -699,7 +717,7 @@ mod tests {
                 let tab = |_| DescribedTab {
                     holds: (),
                     locked: any(4) == 0,
-                    leaves_out: (0..any(4)).map(|_| any(40) as usize).collect(),
+                    leaves_out: Arc::new((0..any(4)).map(|_| any(40) as usize).collect()),
                     text_of: (0..any(3) as usize)
                         .map(|page| {
                             let tabs = (0..any(3)).map(|_| any(40) as usize);
@@ -777,13 +795,13 @@ mod tests {
         // What is said of a tab instead counts, by the numbers there were. A page that is gone locks nothing.
         let picked = described.clone().pick_tabs(|mut tab| {
             tab.text_of.retain(|of| of.page != 2);
-            tab.leaves_out = vec![4];
+            tab.leaves_out = vec![4].into();
             tab.with(|name| (name != "d").then_some(name.len()))
         });
         let tabs: Vec<_> = picked.tabs().collect();
         assert_eq!((tabs[0].holds, tabs[0].locked), (1, false));
         assert_eq!(tabs[0].text_of, [of(0, &[3])]);
-        assert!(tabs.iter().all(|tab| tab.leaves_out == [3]));
+        assert!(tabs.iter().all(|tab| *tab.leaves_out == [3]));
         // What many pages have in common stays one.
         let shared = Arc::new(vec![0, 1]);
         let mut described = one_desk(2, None);
@@ -808,10 +826,10 @@ mod tests {
         let mut first = one_desk(4, BspNode::balanced(&[0, 1, 2])).desks.remove(0);
         first.active = Some(2);
         first.tabs[2].locked = true;
-        first.tabs[3].leaves_out = vec![0, 1, 4, 5, 6, usize::MAX];
+        first.tabs[3].leaves_out = vec![0, 1, 4, 5, 6, usize::MAX].into();
         let mut second = desk(vec![tab("e"), tab("f")], Some(deep([1, 0, 5])));
         second.active = Some(1);
-        second.tabs[0].leaves_out = vec![3, 1];
+        second.tabs[0].leaves_out = vec![3, 1].into();
         let described = Described {
             desks: vec![first, second, desk(vec![tab("g")], Some(deep([0])))],
             front: 1,
@@ -825,7 +843,7 @@ mod tests {
         let tab = |holds: &str, locked, leaves_out: &[usize]| DescribedTab {
             holds: holds.to_owned(),
             locked,
-            leaves_out: leaves_out.to_vec(),
+            leaves_out: Arc::new(leaves_out.to_vec()),
             text_of: Vec::new(),
         };
         let first = DescribedDesk {

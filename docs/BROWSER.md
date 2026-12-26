@@ -860,20 +860,23 @@ browser's (`rweb_browser::scroll::Scrolls`): the page is not told, and cannot as
   holds more than it shows, and shows nothing that takes the focus, takes it itself, so it can be
   reached and scrolled with the keyboard, Space included. The focus, or a match, is brought into view in
   every container around it. Where a container is scrolled to is not kept in the history.
-- **History.** The place is kept when the page is left, and restored when the user goes back or
-  forward to it, in its history entry, as a document's is, or [starts the browser again](#starting). Any
-  other visit begins at the top. In a page with long lists the place is a row and not a number of pixels.
-- **A place that is not there yet** is waited for. The view is as near to it as it can be, and what is kept is
-  the place and not where the view is meanwhile, so nothing is lost when the user leaves or quits then. An
-  interactive page waits until the row it was left in was drawn, which can be higher than its list says, and
-  until there is enough below the place: a page may get its content only after it started. A document waits
-  while it [arrives](FLOW.md#a-place-that-was-kept). When the user scrolls, or does something with what is
-  there (in a document that is to press in it or to go to a link or a match), the page stays where they have
-  it. A page that has less to it than it had is at its end, and still kept where it was left, until they do.
-- **Another width.** A document that was shown at a kept place stays at that when the window gets another
-  width, as one that fills the screen does only once it is open. When the user gives its square another width,
-  or has scrolled, the line at the top stays there. An interactive page keeps its row, or its distance from the
-  top.
+- **History.** The place is kept when the page is left, and restored when the user goes back or forward to
+  it, in its history entry, as a document's is, or [starts the browser again](#starting). So it is when a
+  page is loaded again of which only a part came, or whose program did not run. Any other visit begins at
+  the top, and so does a whole page that is loaded again. In a page with long lists the place is a row and
+  not a number of pixels.
+- **A place that is not there yet** is waited for. The view is as near to it as it can be, and what is kept
+  is the place and not where the view is meanwhile, so nothing is lost when the user leaves or quits then.
+  An interactive page waits until the row it was left in was drawn, which can be higher than its list says,
+  and until there is enough below the place: a page may get its content only after it started. A document
+  waits while it [arrives](FLOW.md#a-place-that-was-kept). When the user scrolls, or does something with
+  what is there (as to press in a document, or to go to a link or a match, also one that is in view), the
+  page stays where they have it. A page that has less to it than it had is at its end, and still kept where
+  it was left, until they do.
+- **Another width.** The line at the top of a document stays there when its square gets another width. But
+  one that is shown where an earlier run of the browser left it stays at that place when the window gets
+  another width, until the user scrolls or gives the square another one: a window that fills the screen does
+  so only once it is open. An interactive page keeps its row, or its distance from the top.
 
 **Long lists** (`docs/VIEW.md`, section 16) are drawn as they say: each row at its place, with
 empty room for those that are not there, and the page is asked for rows when one within the height
@@ -2162,7 +2165,8 @@ locked tab is there as any other ([`SECURITY.md`](SECURITY.md#what-was-open)).
 - A browser that is started with an address and a smoke run read and write neither `session.json` nor
   `session.lock`.
 - A browser that was stopped as it wrote leaves its new file (`session.json.<number>.new`), which says as much
-  as the other. The next one that has the lock removes it as it starts.
+  as the other. The next one that has the lock removes it as it starts. Where `session.json` is a link to a
+  file, the new one is beside that and has the name of that.
 - To start with an empty window, remove `session.json` while the browser is not running.
 
 The window can be no smaller than 440 by 300 pixels: the header of one square alone has its address and the

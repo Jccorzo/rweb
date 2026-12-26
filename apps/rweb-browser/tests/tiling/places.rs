@@ -281,7 +281,7 @@ async fn an_interactive_page_that_is_filled_in_stays_where_it_is(test: &mut Test
     use rweb_view::Action;
     let left = one_desk(&[tab_at("/draft", 0).replace("320", "99999999")], 1);
     let on = Computer::new(Folder::new("filled").with(&left));
-    for what in ["types", "chooses"] {
+    for what in ["types", "chooses", "finds"] {
         on.folder.write(&left);
         on.has_page("/draft", CapabilityMask::EMPTY);
         let (mut now, h) = on.run(test);
@@ -306,6 +306,16 @@ async fn an_interactive_page_that_is_filled_in_stays_where_it_is(test: &mut Test
         assert_eq!(place_of(&h, cx, tab).offset, Lu(99_999_999));
         match what {
             "types" => h.types(cx, "x"),
+            // What is found is in view already.
+            "finds" => {
+                h.press(cx, "secondary-f", 1);
+                h.types(cx, "Upper");
+                pass(cx, TYPING_RESTS);
+                h.press(cx, "enter", 1);
+                settle(&h, cx);
+                let found = h.update(cx, |w, _| w.tabs().found_in(tab));
+                assert_eq!(found.map(|found| found.matches), Some(1));
+            }
             _ => {
                 let value = "l".to_owned();
                 let chooses = Action::Choose { node: size, value };
@@ -499,5 +509,88 @@ async fn an_interactive_page_that_is_shorter_now_waits_until_the_user_does_somet
         }
         quit(now, h);
         assert_eq!(kept_place(&on, 0, 0), Some(now_at), "{what}");
+    }
+}
+
+/// The page came as far as a part of it, which is not whole: to load it again is to go on waiting for the rest.
+#[gpui_kit::test]
+async fn a_page_that_came_in_part_is_loaded_again_where_it_was_left(test: &mut TestAppContext) {
+    let left = one_desk(&[tab_at("/read", 40)], 1);
+    let lines = (0..300).map(|n| DocBlock::text(format!("Paragraph {n}.")));
+    let doc = lines.fold(Document::new(), Document::block);
+    let parts = scripted::content_parts("/read", &doc, &[20]);
+    let on = Computer::new(Folder::new("cut").with(&left));
+    let (answer, body) = scripted::Answer::fed();
+    on.answers("/read", answer);
+    let (mut now, h) = on.run(test);
+    let cx = &mut now;
+    let read = active(&h, cx);
+    body.push(&parts[0]);
+    body.push(&parts[1]);
+    body.close();
+    for _ in 0..2 {
+        h.until(cx, "the end of it", |w, _| {
+            matches!(w.active().load_state(), LoadState::Failed { .. })
+        })
+        .await;
+        drawn(&h, cx);
+        pass(cx, WRITE_AFTER);
+        assert_eq!(kept_place(&on, 0, 0), Some(at(40, 5)));
+        // And once more in the same way.
+        let (answer, body) = scripted::Answer::fed();
+        on.answers("/read", answer);
+        h.press(cx, "secondary-r", 1);
+        body.push(&parts[0]);
+        body.push(&parts[1]);
+        body.close();
+    }
+    h.until(cx, "the end of it", |w, _| {
+        matches!(w.active().load_state(), LoadState::Failed { .. })
+    })
+    .await;
+    on.answers("/read", scripted::Answer::frames(&parts.concat()));
+    h.press(cx, "secondary-r", 1);
+    comes(&h, cx, read).await;
+    assert_eq!(place_of(&h, cx, read), at(40, 5));
+    // Whole, it is loaded again from its top, as ever.
+    on.answers("/read", scripted::Answer::frames(&parts.concat()));
+    h.press(cx, "secondary-r", 1);
+    comes(&h, cx, read).await;
+    assert_eq!(place_of(&h, cx, read), at(0, 0));
+    quit(now, h);
+}
+
+/// The window gets another width: whether the user scrolled to the line they read or went back to it, that
+/// stays at the top.
+#[gpui_kit::test]
+async fn a_document_gone_back_to_keeps_its_line_in_another_width(test: &mut TestAppContext) {
+    let on = Computer::new(Folder::new("wider").with(&one_desk(&["{}".to_owned()], 1)));
+    let mut lines = Vec::new();
+    for goes_back in [false, true] {
+        on.folder.write(&one_desk(&["{}".to_owned()], 1));
+        let (mut now, h) = on.run(test);
+        let cx = &mut now;
+        leave_composer(&h, cx);
+        has_paragraphs(&on, "/read");
+        let read = visit(&h, cx, "/read").await;
+        scroll(&h, cx, read, 4_400);
+        let was = place_of(&h, cx, read);
+        assert!(was.offset > Lu::whole_px(150), "{was:?}");
+        if goes_back {
+            on.has_long("/next");
+            visit(&h, cx, "/next").await;
+            h.press(cx, "secondary-[", 1);
+            comes(&h, cx, read).await;
+            assert_eq!(place_of(&h, cx, read), was);
+        }
+        for width in [700., 1300., 560.] {
+            resize(&h, cx, width, 700.);
+            lines.push(place_of(&h, cx, read));
+        }
+        quit(now, h);
+    }
+    let (scrolled, back) = lines.split_at(3);
+    for (back, scrolled) in back.iter().zip(scrolled) {
+        is_near(*back, *scrolled);
     }
 }

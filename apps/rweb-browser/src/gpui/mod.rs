@@ -488,6 +488,8 @@ struct TabUi {
     /// that has ([`DocumentFlow::show_at`]), unless the user scrolls or goes to a link before. Moved by
     /// [`TabUi::show_document`].
     awaited: Option<ScrollAnchor>,
+    /// Whether an earlier run of the browser left its page where it is shown.
+    is_earlier: bool,
     /// How wide the window and its page area were when its page was last drawn ([`TabUi::fit`]).
     widths: Option<(f32, f32)>,
     /// What find found in the interactive page shown, as it is marked there, and where it is in that.
@@ -574,13 +576,14 @@ impl TabUi {
         });
     }
 
-    /// Its page area is `page` pixels wide now, in a window that is `window` wide. After a move of the stage
-    /// that gave it another width the user goes on from the line they read. A window can get another width by
-    /// itself, as one that fills the screen does only once it is open: then a page that was shown at a place is
-    /// where that is in the new width.
+    /// Its page area is `page` pixels wide now, in a window that is `window` wide. When that is another width
+    /// the user goes on from the line they read. But a window can get another width by itself as the browser
+    /// starts, as one that fills the screen does only once it is open: then a page that an earlier run left at a
+    /// place is where that is in the new width.
     fn fit(&mut self, window: f32, page: f32, growing: bool, cx: &mut App) {
         let was = self.widths.replace((window, page));
-        if was.is_some_and(|was| was.0 == window && was.1 != page) {
+        let by_itself = |was: f32| was != window && self.is_earlier;
+        if was.is_some_and(|was| was != (window, page) && !by_itself(was.0)) {
             self.document.update(cx, |d, _| {
                 // What the user waits for still comes.
                 if !growing || d.place() == d.flow().anchor() {
@@ -1189,6 +1192,7 @@ impl BrowserWindow {
                     links: page::LinksInView::default(),
                     scrolls: None,
                     awaited: None,
+                    is_earlier: false,
                     widths: None,
                     find: PageFind::default(),
                     said: no_page::Said::new(cx),

@@ -476,13 +476,14 @@ asked, no cookie and no key. A question that waits for the key of its service is
 sent it.
 
 - **Who can read it.** On Unix the user alone: the file is made so each time it is written, whatever it was
-  before, and so is a new one beside it (`session.json.<number>.new`) that a browser left which was stopped
-  as it wrote. That says as much, and the next browser that has the lock removes it as it starts. It is not
-  encrypted: whoever has the user's account, their disk or a copy of it can read it, and so can the user's
-  other programs. Where the user has it as a link to a file on another disk, which may be an encrypted one,
-  and that is not there, nothing is written in its place. The file goes nowhere; what is asked for of the
-  addresses in it is said below. A tab that is closed is out of the file with the next time it is written,
-  about two seconds later, but what a disk or a backup holds of the file before is not wiped.
+  before, and so is a new one beside it (`session.json.<number>.new`, or beside the file it is a link to and
+  with the name of that) that a browser left which was stopped as it wrote. That says as much, and the next
+  browser that has the lock removes it as it starts. It is not encrypted: whoever has the user's account,
+  their disk or a copy of it can read it, and so can the user's other programs. Where the user has it as a
+  link to a file on another disk, which may be an encrypted one, and that is not there, nothing is written
+  in its place. The file goes nowhere; what is asked for of the addresses in it is said below. A tab that is
+  closed is out of the file with the next time it is written, about two seconds later, but what a disk or a
+  backup holds of the file before is not wiped.
 - **What is not there again.** Cookies are never written, so a page behind a sign-in asks for that again,
   and whoever takes the file has no session of the user's but what an address holds. (On macOS a web view
   keeps a store of its own, unless `--web-ephemeral` is given.) Where a site leads elsewhere for that, the
@@ -500,17 +501,19 @@ sent it.
   stand in it: only a regular file, at most 4 MiB, of a version the browser knows, each number in its range,
   at most nine desks and 1000 tabs, a tree of at most four squares, and an address only if it is one the
   user could have typed: `https`, or `http` to this computer. What does not fit is left out, and a tab is
-  locked whatever its lock says but `false`. A list in it has nothing twice, and what follows from the
-  searches it names is worked out once and not with each frame. Nothing in it runs, names another file or
-  allows a page anything, and a question in it is not sent: it stands in a field until the user presses Enter.
-  At worst the window opens with tabs that whoever wrote the file chose. Each of them shows its address as any
-  does, and its header says that a connection is protected only once its site answered in this run.
+  locked whatever its lock says but `false`. A list in it has nothing twice, and what follows from such
+  lists, however long they are, is worked out once and not with each frame. Nothing in it runs, names
+  another file or allows a page anything, and a question in it is not sent: it stands in a field until the
+  user presses Enter. At worst the window opens with tabs that whoever wrote the file chose. Each of them
+  shows its address as any does, and its header says that a connection is protected only once its site
+  answered in this run.
 - **What a start tells.** The sites of the squares on screen are asked for their pages, each at its whole
-  address, without the cookies of the last time. That is so too of an address that is good once or does
-  something when it is asked for. A square that was left at a search, or at what the results for a passage
-  led on to, waits until the user loads it. No other site is asked: a tab in the bar or on another desk is
-  asked for when it is first shown, and nothing is connected to ahead for one only an earlier run was at. No
-  AI service is asked anything.
+  address, without the cookies of the last time. (But an HTML page that a web view shows on macOS is asked
+  for with those the web view kept, unless `--web-ephemeral` is given.) That is so too of an address that is
+  good once or does something when it is asked for. A square that was left at a search, or at what the
+  results for a passage led on to, waits until the user loads it. No other site is asked: a tab in the bar
+  or on another desk is asked for when it is first shown, and nothing is connected to ahead for one only an
+  earlier run was at. No AI service is asked anything.
 - **What was to go to nobody.** The lock of a tab is in the file, and so is what has text of which tabs:
   each page that is the results of a search for a passage, each that these led on to on their site, and each
   conversation. The next start keeps these from services as this one did, with the tabs that are locked, and

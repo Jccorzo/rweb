@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use rweb_browser::desks::{Described, Desks, DockEdge, NARROW_PX};
+use rweb_browser::desks::{Described, Desks, NARROW_PX};
 use rweb_browser::gpui::{Back, Reload, WRITE_LATER_AFTER};
 use rweb_browser::providers::{ProviderId, ProviderRegistry, SecretLookup, vars};
 use rweb_browser::session::from_text;
@@ -1581,7 +1581,7 @@ async fn the_question_says_whether_the_tabs_open_again(test: &mut TestAppContext
     quit(now, h);
 }
 
-/// The smallest a window can be, with the bar at either side of it.
+/// The smallest a window can be. Its bar is at the top there, whatever edge the user has for it.
 #[gpui_kit::test]
 fn the_question_has_room_in_the_smallest_window(test: &mut TestAppContext) {
     let tabs = ["/a", "/b", "/c"].map(|path| tab_at(path, 0));
@@ -1591,19 +1591,15 @@ fn the_question_has_room_in_the_smallest_window(test: &mut TestAppContext) {
     };
     let (mut now, h) = on.run(test);
     let cx = &mut now;
-    for edge in [DockEdge::Top, DockEdge::Left, DockEdge::Right] {
-        stage(&h, cx, StageMove::SetDockEdge(edge));
-        h.press(cx, "secondary-q", 1);
-        drawn(&h, cx);
-        let all = Bounds::new(Point::default(), size(px(440.), px(300.)));
-        let ids = ["quit", "quit-after", "quit-cancel", "quit-now"];
-        let [panel, after, cancel, quit] = ids.map(|id| h.frame(cx, |w, _| w.find(id).bounds()));
-        assert!(all.contains(&panel.origin) && all.contains(&panel.bottom_right()));
-        for part in [after, cancel, quit] {
-            assert!(panel.contains(&part.origin) && panel.contains(&part.bottom_right()));
-        }
-        assert!(after.bottom() < cancel.top(), "{edge:?}");
-        h.press(cx, "escape", 1);
+    h.press(cx, "secondary-q", 1);
+    drawn(&h, cx);
+    let all = Bounds::new(Point::default(), size(px(440.), px(300.)));
+    let ids = ["quit", "quit-after", "quit-cancel", "quit-now"];
+    let [panel, after, cancel, leave] = ids.map(|id| h.frame(cx, |w, _| w.find(id).bounds()));
+    assert!(all.contains(&panel.origin) && all.contains(&panel.bottom_right()));
+    for part in [after, cancel, leave] {
+        assert!(panel.contains(&part.origin) && panel.contains(&part.bottom_right()));
     }
+    assert!(after.bottom() < cancel.top());
     quit(now, h);
 }

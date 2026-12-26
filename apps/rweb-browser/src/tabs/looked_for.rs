@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use crate::address::Address;
-use crate::ai::Piece;
+use crate::ai::{AiConversation, Piece};
 use crate::desks::{Desks, TextOf};
 use crate::history::{Entry, History};
 use crate::providers::{LaunchTarget, ProviderRegistry};
@@ -143,10 +143,12 @@ enum Source {
     Passage(Number),
     /// What the tab knows of the page. Pages that lead on from one to the next have the same.
     Words(Arc<BTreeSet<Piece>>),
+    /// The tabs a conversation was told of, or a tab leaves out.
+    Told(Arc<BTreeSet<TabKey>>),
 }
 
-/// The same for two sources that are one.
-type Key = (bool, usize);
+/// The same for two sources that are one: of which kind it is, and which of these.
+type Key = (u8, usize);
 
 /// What follows from a source.
 #[derive(Debug)]
@@ -162,8 +164,9 @@ struct Says {
 impl Source {
     fn key(&self) -> Key {
         match self {
-            Self::Passage(number) => (true, *number),
-            Self::Words(words) => (false, Arc::as_ptr(words) as usize),
+            Self::Passage(number) => (0, *number),
+            Self::Words(words) => (1, Arc::as_ptr(words) as usize),
+            Self::Told(tabs) => (2, Arc::as_ptr(tabs) as usize),
         }
     }
 }
@@ -176,8 +179,13 @@ pub(super) struct Whose {
     changes: u64,
     /// Of each tab the history it had, and what says of which of its pages whose text it has.
     pages: HashMap<TabKey, (History, Vec<(usize, Source)>)>,
+    /// Of each conversation how often it had changed, which tabs it was told of, and whether one of these is
+    /// locked, if that is known.
+    talks: HashMap<TabKey, (u64, Arc<BTreeSet<TabKey>>, Option<bool>)>,
     /// The tabs there were, and which of them were locked.
     locks: Vec<(TabKey, bool)>,
+    /// By any key a tab had: the one it has by now, and whether it is locked.
+    known: HashMap<TabKey, (TabKey, bool)>,
     /// Those that were described, in the order of their numbers.
     described: Vec<TabKey>,
     /// The number of each of these.
@@ -187,17 +195,31 @@ pub(super) struct Whose {
 }
 
 impl Whose {
-    /// Has it say what is so for `described`, the tabs that are described in this order, of the tabs there
-    /// are on `desks`.
-    pub(super) fn look(&mut self, looked_for: &LookedFor, desks: &Desks, described: &[TabKey]) {
+    /// Has it say what is so of the tabs there are on `desks`, with the locks these have.
+    pub(super) fn look_at(&mut self, looked_for: &LookedFor, desks: &Desks) {
         let is_other = self.changes != looked_for.changes;
         if is_other {
             self.changes = looked_for.changes;
             self.pages.clear();
         }
-        if is_other || self.described != described || !desks.locks().eq(self.locks.iter().copied())
-        {
+        let has_other_locks = !desks.locks().eq(self.locks.iter().copied());
+        if has_other_locks {
             self.locks = desks.locks().collect();
+            self.known.clear();
+            self.talks.retain(|tab, (.., is_locked)| {
+                *is_locked = None;
+                self.locks.iter().any(|(there, _)| there == tab)
+            });
+        }
+        if is_other || has_other_locks {
+            self.of.clear();
+        }
+    }
+
+    /// The same for `described`, those of them that are described, in this order.
+    pub(super) fn look(&mut self, looked_for: &LookedFor, desks: &Desks, described: &[TabKey]) {
+        self.look_at(looked_for, desks);
+        if self.described != described {
             self.described = described.to_vec();
             self.numbers = described.iter().copied().zip(0..).collect();
             self.pages.retain(|tab, _| self.numbers.contains_key(tab));
@@ -205,9 +227,48 @@ impl Whose {
         }
     }
 
-    /// The numbers of those of `squares` that are described.
-    pub(super) fn numbers_of(&self, squares: &BTreeSet<TabKey>, desks: &Desks) -> Vec<usize> {
-        numbers_of(squares.iter().copied(), &self.numbers, desks).0
+    /// The tabs that `conversation` was told of, the one of `tab`, which had changed `changes` times; and
+    /// whether the user locked one of them.
+    pub(super) fn told_of(
+        &mut self,
+        tab: TabKey,
+        changes: u64,
+        conversation: &AiConversation,
+        desks: &Desks,
+    ) -> (Arc<BTreeSet<TabKey>>, bool) {
+        let work_out = || (changes, Arc::new(conversation.squares()), None);
+        let talk = self.talks.entry(tab).or_insert_with(work_out);
+        if talk.0 != changes {
+            *talk = work_out();
+        }
+        let (_, told, is_locked) = talk;
+        let is_locked = is_locked.get_or_insert_with(|| {
+            let mut told = told.iter();
+            told.any(|square| by_now(*square, &mut self.known, desks).1)
+        });
+        (told.clone(), *is_locked)
+    }
+
+    /// The numbers of those of `tabs` that are described.
+    pub(super) fn numbers_of(
+        &mut self,
+        tabs: &Arc<BTreeSet<TabKey>>,
+        desks: &Desks,
+    ) -> Arc<Vec<usize>> {
+        if tabs.is_empty() {
+            return Arc::default();
+        }
+        let source = Source::Told(tabs.clone());
+        let says = self.of.entry(source.key()).or_insert_with(|| {
+            Says::of(
+                source,
+                tabs.iter().copied(),
+                &self.numbers,
+                &mut self.known,
+                desks,
+            )
+        });
+        says.tabs.clone()
     }
 
     /// Which pages of `tab`, which has this `history`, have text of which tabs; and whether one has text of a
@@ -220,7 +281,11 @@ impl Whose {
         desks: &Desks,
     ) -> (Vec<TextOf>, bool) {
         let Self {
-            pages, numbers, of, ..
+            pages,
+            numbers,
+            known: tabs,
+            of,
+            ..
         } = self;
         let work_out = || {
             let entries = history.entries().iter().enumerate();
@@ -239,16 +304,12 @@ impl Whose {
         for (page, source) in &known.1 {
             let says = of.entry(source.key()).or_insert_with(|| {
                 let words = match source {
-                    Source::Passage(passage) => &looked_for.of[*passage],
-                    Source::Words(words) => words,
+                    Source::Passage(passage) => Some(&looked_for.of[*passage]),
+                    Source::Words(words) => Some(&**words),
+                    Source::Told(_) => None,
                 };
-                let squares = words.iter().map(Piece::square);
-                let (tabs, of_locked) = numbers_of(squares, numbers, desks);
-                Says {
-                    tabs: Arc::new(tabs),
-                    of_locked,
-                    _source: source.clone(),
-                }
+                let squares = words.into_iter().flatten().map(Piece::square);
+                Says::of(source.clone(), squares, numbers, tabs, desks)
             });
             is_locked |= says.of_locked;
             if !says.tabs.is_empty() {
@@ -263,21 +324,41 @@ impl Whose {
     }
 }
 
-/// The numbers of those of `squares` that have one, by the key each tab has by now, and whether one is locked
-/// that has none.
-fn numbers_of(
-    squares: impl IntoIterator<Item = TabKey>,
-    numbers: &BTreeMap<TabKey, usize>,
-    desks: &Desks,
-) -> (Vec<usize>, bool) {
-    let mut there = BTreeSet::new();
-    let mut is_locked = false;
-    for square in squares {
-        let number = numbers.get(&desks.by_now(square));
-        is_locked |= number.is_none() && desks.is_locked(square);
-        there.extend(number);
+impl Says {
+    /// What `source` says, which has text of `squares`: of those that have one of `numbers` which that is, by
+    /// the key each tab has by now.
+    fn of(
+        source: Source,
+        squares: impl IntoIterator<Item = TabKey>,
+        numbers: &BTreeMap<TabKey, usize>,
+        known: &mut HashMap<TabKey, (TabKey, bool)>,
+        desks: &Desks,
+    ) -> Self {
+        let mut there = BTreeSet::new();
+        let mut of_locked = false;
+        for square in squares {
+            let (now, is_locked) = by_now(square, known, desks);
+            let number = numbers.get(&now);
+            of_locked |= number.is_none() && is_locked;
+            there.extend(number);
+        }
+        Self {
+            tabs: Arc::new(there.into_iter().collect()),
+            of_locked,
+            _source: source,
+        }
     }
-    (there.into_iter().collect(), is_locked)
+}
+
+/// The key that tab `tab` has by now, and whether it is locked. To ask the desks takes a look at every tab, and
+/// the same ones are asked for by whatever has text of them.
+fn by_now(
+    tab: TabKey,
+    known: &mut HashMap<TabKey, (TabKey, bool)>,
+    desks: &Desks,
+) -> (TabKey, bool) {
+    let ask = || (desks.by_now(tab), desks.is_locked(tab));
+    *known.entry(tab).or_insert_with(ask)
 }
 
 #[cfg(test)]
