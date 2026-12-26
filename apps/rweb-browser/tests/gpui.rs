@@ -1570,9 +1570,25 @@ async fn turn_the_field_off(cx: &mut TestAppContext, on: On) {
     h.click(cx, "draft");
     h.press(cx, "end", 1);
     h.press(cx, "backspace", 5);
+    let view = h.view.clone();
+    let field = h.frame(cx, |w, cx| view.read(cx).field_with_focus(w, cx));
+    let field = field.expect("the field the user is in");
     h.types(cx, "OFF");
     h.until(cx, "the input to be off", |w, _| button(w, "held") == "OFF")
         .await;
+    // It is off for as long as the page has it so, and no frame asks for another one.
+    let told = Rc::new(Cell::new(0));
+    let count = told.clone();
+    h.frame(cx, |_, _| ());
+    cx.run_until_parked();
+    let watch = cx.update(|cx| cx.observe(&field, move |_, _| count.set(count.get() + 1)));
+    for _ in 0..3 {
+        let is_off = h.frame(cx, |_, cx| field.read(cx).presentation().is_disabled());
+        assert!(is_off);
+        cx.run_until_parked();
+    }
+    assert_eq!(told.get(), 0);
+    drop(watch);
     h.types(cx, "x");
     h.frame(cx, |w, _| assert_eq!(field_text(w, "draft"), "OFF"));
     // Nor does it take the caret from where that went meanwhile, wherever it is pressed.

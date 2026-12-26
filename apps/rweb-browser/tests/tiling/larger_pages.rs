@@ -1127,6 +1127,27 @@ async fn a_field_is_as_far_along_a_long_line_at_every_size(cx: &mut TestAppConte
     }
 }
 
+/// A field of several lines that its page has off is off in each frame, and a press leaves the caret where it is.
+#[gpui_kit::test]
+async fn a_field_of_several_lines_can_be_off(cx: &mut TestAppContext) {
+    let mut p = Page::default();
+    let root = p.add(0, "box", "key=\"root\" flow=column gap=7px");
+    p.add(root, "text_input", "key=\"name\"");
+    p.add(root, "text_area", "key=\"note\" disabled=true");
+    let (h, _, tab) = open_page(cx, &p).await;
+    click(&h, cx, tab, "name");
+    h.types(cx, "a");
+    let note = node(&h, cx, "note");
+    let field = h.update(cx, |w, _| w.text_area(note)).expect("its field");
+    for _ in 0..3 {
+        drawn(&h, cx);
+        assert!(field.read_with(cx, |f, _| f.presentation().is_disabled()));
+    }
+    click(&h, cx, tab, "note");
+    h.types(cx, "b");
+    assert_eq!(field.read_with(cx, |f, _| f.value().to_string()), "");
+}
+
 /// A field of several lines that nobody is writing in shows the same of its text.
 #[gpui_kit::test]
 async fn a_field_of_several_lines_is_as_far_down_at_every_size(cx: &mut TestAppContext) {

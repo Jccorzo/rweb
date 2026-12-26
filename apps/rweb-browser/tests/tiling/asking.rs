@@ -2802,6 +2802,32 @@ fn hint(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> String {
     })
 }
 
+/// A page goes off the screen where the window gets narrow. The field says so in the very frame that finds that,
+/// for no other has to come after it.
+#[gpui_kit::test]
+async fn the_field_says_what_it_asks_about_in_the_first_frame_of_another_width(
+    cx: &mut TestAppContext,
+) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
+    resize(&h, cx, 1400., 900.);
+    document(&h, cx, &server, "/hats", &["A felt hat"]).await;
+    let tab = talk(&h, cx, ProviderId::Local);
+    click_row(&h, cx, tab, "question");
+    let field = field_with_focus(&h, cx);
+    for (width, says) in [
+        (1400., "Ask Local about 1 square"),
+        (500., "Ask Local"),
+        (1400., "Ask Local about 1 square"),
+    ] {
+        cx.simulate_window_resize(h.window, size(px(width), px(900.)));
+        let hint = h.frame(cx, |_, cx| {
+            field.read(cx).presentation().placeholder().to_string()
+        });
+        assert_eq!(hint, says, "{width}");
+    }
+}
+
 /// The bodies of the requests that `service` got after the first `before`.
 pub(super) fn sent_since(service: &Service, before: usize) -> String {
     let asked = service.asked();
@@ -6096,34 +6122,49 @@ async fn the_buttons_for_a_selection_lie_over_none_of_its_lines(cx: &mut TestApp
     }
 }
 
+/// It is about the words, so their beginning is there to be read beside the longest host. That is whole as long
+/// as the words have more room than for that.
 #[gpui_kit::test]
 async fn the_chip_of_a_passage_names_its_host_however_narrow_the_square_is(
     cx: &mut TestAppContext,
 ) {
-    let (service, server) = (Service::start(), scripted::Server::default());
-    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
-    resize(&h, cx, 1200., 900.);
-    let page = document(
-        &h,
-        cx,
-        &server,
-        "/hats",
-        &["A felt hat keeps the rain out."],
-    )
-    .await;
-    select(&h, cx, page, "felt hat");
-    click_row(&h, cx, page, "offer-ask");
-    let talk = active(&h, cx);
-    let host = ORIGIN.trim_start_matches("http://");
-    for width in [1200., 800., 660.] {
-        resize(&h, cx, width, 900.);
-        let (says, wide) = in_square(&h, cx, talk, |s, _| {
-            let of = s.within("chip-passage").find("chip-host");
-            (of.label().map(str::to_owned), of.bounds().size.width)
-        });
-        assert_eq!(says.as_deref(), Some(host));
-        assert!(wide > px(40.), "{width}: {wide:?}");
-        assert!(waits(&h, cx, talk).unwrap().contains(host));
+    let hat = "A felt hat keeps the rain out, and the sun, and all that falls from trees.";
+    for origin in [ORIGIN, "https://a-long-name-of-a-host.test"] {
+        let host = origin.split_once("://").unwrap().1.to_owned();
+        let mut whole = px(0.);
+        for selected in ["felt hat", hat] {
+            let (service, server) = (Service::start(), scripted::Server::default());
+            let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
+            resize(&h, cx, 1200., 900.);
+            server.answer_url(&format!("{origin}/hats"), lines("/hats", &[hat], &[]));
+            h.update(cx, |w, cx| w.open_address(origin, "/hats", cx));
+            h.ready(cx).await;
+            let page = active(&h, cx);
+            select(&h, cx, page, selected);
+            click_row(&h, cx, page, "offer-ask");
+            let talk = active(&h, cx);
+            for width in [1200., 800., 660., 500.] {
+                resize(&h, cx, width, 900.);
+                let case = format!("{host}, {selected}, {width}");
+                let (says, wide, words) = in_square(&h, cx, talk, |s, _| {
+                    let chip = s.within("chip-passage");
+                    let (of, words) = (chip.find("chip-host"), chip.find("chip-title"));
+                    let says = of.label().map(str::to_owned);
+                    let wide = |bounds: Bounds<Pixels>| bounds.size.width;
+                    (says, wide(of.bounds()), wide(words.bounds()))
+                });
+                assert_eq!(says.as_deref(), Some(&*host));
+                assert!(wide > px(40.), "{case}: {wide:?}");
+                assert!(waits(&h, cx, talk).unwrap().contains(&host));
+                if selected == hat {
+                    assert!(words >= px(79.), "{case}: {words:?}");
+                    let is_whole = (wide - whole).abs() < px(1.);
+                    assert!(is_whole || words < px(81.), "{case}: {wide:?} of {whole:?}");
+                } else if width == 1200. {
+                    whole = wide;
+                }
+            }
+        }
     }
 }
 

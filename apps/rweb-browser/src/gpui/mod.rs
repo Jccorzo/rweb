@@ -1372,9 +1372,10 @@ impl Render for BrowserWindow {
         // The one time of this frame.
         let now = self.clock(cx);
         self.begin_tips(now);
+        // Which squares show depends on it, and what a question goes with on those.
+        self.fit(window, cx);
         self.ensure_ui(window, cx);
         self.ensure_composer(window, cx);
-        self.fit(window, cx);
         self.watch_window(window, cx);
         self.over_ground(window, |drag, ground| drag.look_again(ground));
         self.look_at_answers();

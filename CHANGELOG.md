@@ -1188,7 +1188,8 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `apps/rweb-browser`: the second click of a double click on reload does not stop the load any more.
 - `apps/rweb-browser`: a press beside the text of a field, one of the browser's or a line of a page, has the
   caret in it, whichever button it is with: it went to a frame that takes no text. A text input that its page
-  disabled takes no caret, and the Enter that ends what an input method composes in one is no Enter of the
+  disabled takes no caret and is drawn as one: it looked like the others, and had the window draw frame after
+  frame. The Enter that ends what an input method composes in one is no Enter of the
   page's. The menu of a link closes as its page goes to another site: until that had answered it opened the
   link there. A load that is sent on elsewhere, or a page that goes to
   another one by itself, does not end the typing of an address any more.

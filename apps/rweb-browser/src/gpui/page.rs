@@ -630,8 +630,8 @@ impl Page<'_> {
     /// of the page there. That menu is of its text alone, which has the focus once it was pressed. On the
     /// rim about the text the page's opens. The left button has the caret in it wherever it is pressed.
     /// It is a function of its own for the stack, as those that draw the blocks of a text.
-    /// One that the page has `off` is given no focus.
-    fn with_own_menu(&self, id: NodeId, off: bool, field: AnyElement) -> gpui_kit::Div {
+    /// One that the page has off takes no press: the toolkit sees to that.
+    fn with_own_menu(&self, id: NodeId, field: AnyElement) -> gpui_kit::Div {
         let tab = self.tab;
         let pressed = self.cx.listener(move |w, _, window, cx| {
             let inputs = w.ui.get(&tab).map(|ui| &ui.inputs);
@@ -655,11 +655,7 @@ impl Page<'_> {
             .flex_1()
             .min_w_0()
             .on_mouse_down(MouseButton::Right, pressed)
-            .map(|d| match off {
-                // What takes it on a press leaves that when something has prevented it.
-                true => d.capture_any_mouse_down(|_, window, _| window.prevent_default()),
-                false => d.on_mouse_down(MouseButton::Left, written_in),
-            })
+            .on_mouse_down(MouseButton::Left, written_in)
             .child(field)
     }
 
@@ -937,7 +933,9 @@ impl Page<'_> {
                 // middle of it all the same, and takes a press on all of that. The room beside that the
                 // toolkit says in pixels.
                 let beside = Size::Medium.input_px() * self.drawn.size.factor();
-                let line = Input::new(s).px(beside).py_0().readonly(read_only);
+                let line = Input::new(s).px(beside).py_0();
+                // It says so at each drawing, whatever the field held before.
+                let line = line.disabled(disabled).readonly(read_only);
                 match name {
                     Some(name) => line.aria_label(name).into_any_element(),
                     None => line.into_any_element(),
@@ -951,6 +949,7 @@ impl Page<'_> {
                     .px(beside)
                     .py(above)
                     .h(self.px(72.))
+                    .disabled(disabled)
                     .readonly(read_only);
                 let t = match name {
                     Some(name) => t.aria_label(name),
@@ -982,7 +981,7 @@ impl Page<'_> {
             .flex()
             .flex_row()
             .gap(self.px(4.))
-            .child(self.with_own_menu(id, disabled, field));
+            .child(self.with_own_menu(id, field));
         if required {
             d = d.child(div().text_color(rgba(crate::page::ALERT_TEXT)).child("*"));
         }

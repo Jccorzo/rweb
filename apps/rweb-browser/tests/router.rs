@@ -277,6 +277,12 @@ fn html_the_policy_sends_outside_leaves_the_tab_where_it_was() {
     assert_eq!(b.opened_outside(), [other.url("/form")]);
     assert!(empty.is_empty() && empty.asked().is_none());
     assert_eq!(empty.title(), "New tab");
+    // So is one that was led to the app's own site first.
+    other.answer("/start", Reply::redirect(302, &app.url("/signin")));
+    visit(&mut empty, |t| t.submit(&other.url("/start")));
+    assert_eq!(b.opened_outside(), [other.url("/form")]);
+    assert!(empty.is_empty() && empty.asked().is_none());
+    assert_eq!(empty.title(), "New tab");
 
     // Typed, it is asked for frames, which it serves.
     visit(&mut tab, |t| t.submit(&other.url("/")));
