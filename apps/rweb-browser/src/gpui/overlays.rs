@@ -97,6 +97,8 @@ pub(super) enum Held {
     },
     /// Anything else, while it is drawn: in a page or a header, in the row of find, or in the bar.
     Place(FocusHandle),
+    /// Nothing, while the square of this tab was the active one: the keys were its page's.
+    Nothing(TabKey),
 }
 
 /// A line of a menu or of the sheet.
@@ -428,9 +430,13 @@ impl BrowserWindow {
                 button,
             });
         }
-        // Who gets it when nothing had it is the square's to know by then.
         let is_free = seen == self.focus || self.ui.values().any(|ui| ui.square_focus == seen);
-        (!is_free).then_some(Held::Place(seen))
+        if !is_free {
+            return Some(Held::Place(seen));
+        }
+        // What waits for the active square to be given it, or to land, gets it after the overlay.
+        let waits = |id: &TabKey| self.refocus || self.in_the_air(*id);
+        front.filter(|id| !waits(id)).map(Held::Nothing)
     }
 
     /// What gets the focus for what an overlay took it from, while that is there. `front` is the active

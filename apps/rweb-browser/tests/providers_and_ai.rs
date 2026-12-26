@@ -1483,7 +1483,7 @@ fn chips_read_no_text() {
             .as_ref()
             .is_some_and(|host| w.site.origin.ends_with(host))
     );
-    // Also when that looks like another address, but not when it is just that.
+    // Also when that looks like another address. When it is just that, it is said once.
     let site = w.site.origin.strip_prefix("http://").unwrap().to_owned();
     for (title, says_it) in [
         (format!("{site}.bank.test/login"), false),
@@ -1495,8 +1495,8 @@ fn chips_read_no_text() {
         assert!(w.tabs.serve_web().is_empty());
         let chips = w.tabs.chips(talk, &[]);
         let of_html = chips.into_iter().find(|chip| chip.tab == html).unwrap();
-        assert_eq!(of_html.host, (!says_it).then(|| site.clone()), "{title}");
-        assert_eq!(of_html.title, title);
+        assert_eq!(of_html.host.as_ref(), Some(&site), "{title}");
+        assert_eq!(of_html.title, if says_it { "" } else { &title });
     }
     // The next question goes without them, and says of which there was nothing to read.
     let mut unread = w.follow_up(talk, "What is open?", "Nothing.");
@@ -1945,9 +1945,8 @@ fn pages_of_one_name_have_chips_of_their_own() {
         let host = w.site.origin.strip_prefix("http://").unwrap();
         let chips = w.tabs.chips(talk, &[]).into_iter();
         let names = chips.map(|chip| {
-            assert_eq!(chip.host.as_deref(), (chip.title != host).then_some(host));
-            let title = chip.title.replace(host, "host");
-            (title, chip.apart.unwrap_or_default())
+            assert_eq!(chip.host.as_deref(), Some(host));
+            (chip.title, chip.apart.unwrap_or_default())
         });
         names.collect::<Vec<_>>()
     };
@@ -1955,15 +1954,33 @@ fn pages_of_one_name_have_chips_of_their_own() {
     // What is asked for behind a path is not said, and longer paths have the same end.
     assert_eq!(
         names(&["/item?id=1", "/item?id=2", "/hats"]),
-        of([("item", "1"), ("item", "2"), ("hats", "")])
+        of([("item", "· 1"), ("item", "· 2"), ("hats", "")])
     );
     assert_eq!(
         names(&["/de/shop/hats", "/hats", "/fr/shop/hats"]),
-        of([("shop/hats", "1"), ("hats", ""), ("shop/hats", "2")])
+        of([("shop/hats", "· 1"), ("hats", ""), ("shop/hats", "· 2")])
     );
     assert_eq!(
         names(&["/?id=1", "/hats", "/?id=2"]),
-        of([("host", "1"), ("hats", ""), ("host", "2")])
+        of([("", "· 1"), ("hats", ""), ("", "· 2")])
+    );
+    // What differs only where a chip may not show it is told apart too. The end of a path does that where it
+    // is short, for the site has the say in it.
+    assert_eq!(
+        names(&["/a-very-long-way/1", "/a-very-long-way/2", "/hats"]),
+        of([
+            ("a-very-long-way/1", "/1"),
+            ("a-very-long-way/2", "/2"),
+            ("hats", "")
+        ])
+    );
+    assert_eq!(
+        names(&["/a-very-long-way/1", "/a-very-long-way/234567890", "/hats"]),
+        of([
+            ("a-very-long-way/1", "· 1"),
+            ("a-very-long-way/234567890", "· 2"),
+            ("hats", "")
+        ])
     );
 }
 

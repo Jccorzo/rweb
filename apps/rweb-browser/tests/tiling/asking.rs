@@ -2143,8 +2143,8 @@ async fn a_chip_says_which_page_it_is(cx: &mut TestAppContext) {
     let long = "Orders of a shop that has a very long name, of this year and of the year before";
     let mut pages = Vec::new();
     for (path, title) in [
-        ("/orders/1", long),
-        ("/orders/2", long),
+        ("/orders/20260001", long),
+        ("/orders/20260002", long),
         ("/x", "42 · bank.test"),
     ] {
         let page = Document::new()
@@ -2166,8 +2166,8 @@ async fn a_chip_says_which_page_it_is(cx: &mut TestAppContext) {
     for width in [1400., 900., 440.] {
         resize(&h, cx, width, 900.);
         let names = [
-            format!("{long} · 1"),
-            format!("{long} · 2"),
+            format!("{long} /20260001"),
+            format!("{long} /20260002"),
             "42 · bank.test".to_owned(),
         ];
         for (page, name) in pages.iter().zip(names) {
@@ -4405,6 +4405,13 @@ async fn a_double_click_on_a_passage_picks_no_page(cx: &mut TestAppContext) {
     // Nor does the second click of one that began on what was there before it take it out.
     h.frame(cx, |w, cx| click_at(w, at, 2, cx));
     assert!(waits(&h, cx, tab).is_some());
+    // The start of it shows, however much is beside it.
+    let (text, host) = in_square(&h, cx, tab, |s, _| {
+        let chip = s.within("chip-passage");
+        let part = |id: &'static str| chip.find(id).bounds().size.width;
+        (part("chip-title"), part("chip-host"))
+    });
+    assert!(text > px(60.) && host > px(40.), "{text:?} {host:?}");
     double_click_at(&h, cx, at);
     assert_eq!(waits(&h, cx, tab), None);
     let of_page = in_square(&h, cx, tab, |s, _| s.find(("chip", page)).bounds());
@@ -4437,6 +4444,15 @@ async fn a_double_click_on_a_passage_picks_no_page(cx: &mut TestAppContext) {
         assert!(of_page.contains(&at) && goes(&h, cx), "{id:?}");
         // Two on that one: the second does nothing, for by then it is off.
         double_click_at(&h, cx, at);
+        assert!(!goes(&h, cx), "{id:?}");
+        // One that was pressed before is no other one: the second click of two whose first was on something
+        // else does not take it out.
+        click_chip(&h, cx, tab, page);
+        assert!(goes(&h, cx), "{id:?}");
+        click_row(&h, cx, tab, "question");
+        h.frame(cx, |w, cx| click_at(w, at, 2, cx));
+        assert!(goes(&h, cx), "{id:?}");
+        h.frame(cx, |w, cx| click_at(w, at, 1, cx));
         assert!(!goes(&h, cx), "{id:?}");
     }
 }

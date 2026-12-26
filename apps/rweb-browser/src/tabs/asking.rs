@@ -67,7 +67,8 @@ pub enum Place {
     /// stays, for the user was told something in it, and one with a service begins only in a blank tab.
     /// What has no place there opens beside it.
     Here(TabKey),
-    /// On the first desk that has nothing but a blank tab, or on a new one.
+    /// On the first desk that has nothing but an empty tab, where the user types no address either, or on a
+    /// new one.
     FreshDesk,
 }
 
@@ -167,7 +168,12 @@ pub enum ChipState {
 }
 
 /// The most letters of the last part of a path that tell a page from another in a chip.
-const MAX_APART: usize = 12;
+const MAX_APART: usize = 8;
+
+/// So many letters at the beginning of a title, and at the end of a host, are taken to be in sight. What is alike
+/// in these looks alike in a chip.
+const TITLE_SEEN: usize = 12;
+const HOST_SEEN: usize = 10;
 
 /// A square beside a conversation, as the conversation's footer names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -180,13 +186,14 @@ pub struct Chip {
     /// square too: the titles of those are one.
     pub service: Option<Answerer>,
     /// The title of what it shows ([`BrowserTab::title`]), for the user alone, and of a page without one the end
-    /// of its path. While another page is on its way it names the one that is there. Of a conversation that began
-    /// with a passage it has the start of that too: the browser's own question about one is always the same.
+    /// of its path: empty where its host is all there is to say. While another page is on its way it names the
+    /// one that is there. Of a conversation that began with a passage it has the start of that too: the
+    /// browser's own question about one is always the same.
     pub title: String,
-    /// What tells a page from another one of this title at the same host, where that is beside it too: the last
-    /// part of its path, or else a number.
+    /// What tells a page from another one beside it that would look the same here: the last part of its path,
+    /// behind a slash, or else a number behind a dot.
     pub apart: Option<String>,
-    /// The host of the page it shows, whatever that calls itself, unless the title is just that.
+    /// The host of the page it shows, whatever that calls itself.
     pub host: Option<String>,
     /// What of it goes with a question.
     pub state: ChipState,
@@ -528,17 +535,19 @@ impl Tabs {
         chips
     }
 
-    /// Has each of the `chips` whose pages have one title at one host say which it is ([`Chip::apart`]): the
-    /// last part of its path where that is short and no two have the same, and else a number, in the order of
-    /// the squares.
+    /// Has each of the `chips` whose pages have titles and hosts that look the same there say which it is
+    /// ([`Chip::apart`]): the last part of its path where that is short and no two have the same, and else a
+    /// number, in the order of the squares.
     fn tell_apart(&self, chips: &mut [Chip]) {
         let end = |chip: &Chip| crate::title::end_of(&self.tab(chip.tab)?.shown_address()?);
         let mut same: BTreeMap<_, Vec<usize>> = BTreeMap::new();
         for (index, chip) in chips.iter().enumerate() {
             let page = self.tab(chip.tab).and_then(BrowserTab::shown_address);
             if page.is_some() {
-                let name = (chip.title.clone(), chip.host.clone());
-                same.entry(name).or_default().push(index);
+                let title: String = chip.title.chars().take(TITLE_SEEN).collect();
+                let host = chip.host.iter().flat_map(|host| host.chars().rev());
+                let host: String = host.take(HOST_SEEN).collect();
+                same.entry((title, host)).or_default().push(index);
             }
         }
         for same in same.into_values().filter(|same| same.len() > 1) {
@@ -547,8 +556,10 @@ impl Tabs {
                 .filter(|end| end.chars().count() <= MAX_APART)
                 .collect();
             let are_all = ends.iter().collect::<BTreeSet<_>>().len() == same.len();
-            let numbers = || (1..=same.len()).map(|number| number.to_string()).collect();
-            let apart = if are_all { ends } else { numbers() };
+            let apart: Vec<_> = match are_all {
+                true => ends.iter().map(|end| format!("/{end}")).collect(),
+                false => (1..=same.len()).map(|n| format!("· {n}")).collect(),
+            };
             for (index, apart) in same.into_iter().zip(apart) {
                 chips[index].apart = Some(apart);
             }

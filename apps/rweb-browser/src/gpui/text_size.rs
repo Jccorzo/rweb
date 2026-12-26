@@ -71,7 +71,8 @@ impl BrowserWindow {
             .py_0()
             .text_size(px(11.))
             .border_color(colors.line)
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, click, _, cx| {
+                this.goes_with(click);
                 this.set_text_size(id, TextSize::NORMAL, cx);
             }));
         let button = InSight(button.into_any_element());

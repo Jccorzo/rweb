@@ -986,8 +986,8 @@ impl BrowserTab {
     }
 
     /// The same where the host of the page is said beside it, and that: of a page that does not call itself
-    /// anything it is the end of its path. There is no host where that is all the title says, nor of what is
-    /// no page.
+    /// anything it is the end of its path, and nothing where the host is all there is to say. What is no page
+    /// has no host.
     pub(crate) fn content_name(&self) -> (String, Option<String>) {
         let title = self.content_title();
         let address = self
@@ -997,15 +997,11 @@ impl BrowserTab {
             return (title, None);
         };
         let host = address.host().to_owned();
-        if self.calls_itself() {
-            let host = Some(host).filter(|host| *host != title);
-            return (title, host);
-        }
-        let path = crate::title::of_path(&address);
-        match path.as_deref().and_then(can_be_seen) {
-            Some(path) => (path, Some(host)),
-            None => (title, None),
-        }
+        let title = match self.calls_itself() {
+            true => Some(title).filter(|title| *title != host),
+            false => crate::title::of_path(&address).and_then(|path| can_be_seen(&path)),
+        };
+        (title.unwrap_or_default(), Some(host))
     }
 
     fn title_at(&self, address: Option<&Address>) -> String {

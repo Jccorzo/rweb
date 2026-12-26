@@ -929,7 +929,7 @@ before it [quits](#quitting). It is drawn over all of the window and has the key
   then the page is gone from the start, and a link of it leads nowhere there.
 - Then the keyboard is where it was: in the page, or the web view, of the active square, in the field of
   find, on an answer to what the page asks for, on a tab or a button of the browser's, or in an address, which
-  is typed on.
+  is typed on. Where nothing had it the keys are the page's again, and a document that shows has it.
 - A [command](#commands) closes it and gives the focus back before it does anything, whether it comes by
   its key, by a row of the overlay or from the application's menus. So it does what it does with none
   open. One that cannot be done now does nothing, and the overlay stays. A key that opens an overlay
@@ -1159,8 +1159,8 @@ closed, web views shown and hidden, timers set, a search result loaded.
   on closes one more with each click; one that closes a square does not lock the one that is left. The right
   button on a pill or on a page has a [menu](#the-menus-of-the-right-button).
 - **The button at the end of the bar** says what it does: "Back to your 3 squares" while the desk remembers a
-  stage of three, "Show Tabs Side by Side" while tabs wait in the bar and there is room, and else "Show Only
-  This Square". A square alone has no button for that in its header.
+  stage of three, "Show Tabs Side by Side" while tabs wait in the bar and more squares can show, and else
+  "Show Only This Square". A square alone has no button for that in its header.
 - **The buttons of the mouse that go back and forward** do that in the square under the pointer, wherever on it
   that is, and make it the active one as any press does. On the bar, on a gutter and beside the squares they
   do nothing, nor under an overlay or while something is dragged. Those pressed on a web view are the
@@ -1221,8 +1221,8 @@ closed, web views shown and hidden, timers set, a search result loaded.
   next question of a conversation, and to the page again, where the focus was, or to what a conversation
   says. `shift-f6` goes the other way. It is there wherever the focus is, also in a
   dialog of a page that keeps Tab, but for a web view, which has every key without `secondary` for itself.
-  What is beside one of these counts with it. As a command does it closes an overlay first. The order is that
-  of `rweb_browser::around::Part`.
+  What is beside one of these counts with it, and in an empty tab its address is where a page would be. As a
+  command does it closes an overlay first. The order is that of `rweb_browser::around::Part`.
 - **Escape** on a button of the browser's gives the keyboard back to the page, once nothing is open that it
   closes. On an answer to what a page asks for it answers nothing. In the field for the next question, and on
   all that is below a conversation with that, it gives it to what was said, and what is typed stays.
@@ -1459,13 +1459,13 @@ whether its text goes along (`Tabs::chips`). A press has it go, or not any more 
 second click of a double click never has it go: the chip can have come there since the first one, as when a
 passage was taken out beside it. Then it does nothing to one that goes either. The chip of a page has its
 title, or the end of its path, and always its host, for a page can call itself anything: the title is cut
-before the host, and that at its beginning. Pages of one title at one host are told apart by the last part of
-their paths, where that does it, or by a number in the order of the squares. The chip of a conversation says
-before its title which service it is with, by the name and number that a [comparison](#several-answers) gives
-it ("ChatGPT 2: When is high tide?"): several that were asked the same have one title. Of one that began with
-a passage it says how that starts too, for the browser's own question about one is always the same. Where the
-chips have no room side by side the row scrolls: what says whose one is, and why it does not go, is there
-before its title.
+before the host, and that at its beginning. Pages whose chips would look the same are told apart by the last
+part of their paths where that is short ("Order /42"), or by a number behind a dot, in the order of the
+squares. The chip of a conversation says before its title which service it is with, by the name and number
+that a [comparison](#several-answers) gives it ("ChatGPT 2: When is high tide?"): several that were asked the
+same have one title. Of one that began with a passage it says how that starts too, for the browser's own
+question about one is always the same. Where the chips have no room side by side the row scrolls: what says
+whose one is, and why it does not go, is there before its title.
 
 - **For a service on this computer** the squares go from the start, and a press leaves one out.
 - **Over the internet** none does before the user pressed its chip. That is said by the address the request
@@ -1509,7 +1509,7 @@ In a low square its rows go one by one, and each shows whole or not at all: the 
 whole goes first, then the line that names what a service has, then what else went wrong, then who gets what,
 then the chips. The field stays. What a press on a
 chip changes in these lines moves neither the chips nor the field: the lines keep the height they have until
-the pointer has left all of this, the user types, or the conversation leaves the stage.
+the pointer has left all of this, the user types or asks, or the conversation leaves the stage.
 
 ### Several answers
 
@@ -1554,7 +1554,8 @@ dropped, and an answer to it is ignored.
   moves no focus, and Tab goes from a control
   of the page where it went without one. Only while nothing has the focus does the next Tab go to **Deny**,
   once for each question; `f6` goes there too, and Escape back without an answer. After an answer from the
-  keyboard the focus is back where it was in the page, also when the page asks for something else then.
+  keyboard the focus is back where it was in the page, also when the page asks for something else then. So it
+  is after a key that takes a permission back or a notice away.
   A page's elements are laid out inside the page area and clipped to it, and their styles have
   no positioning, so a page cannot draw over the prompt or draw something that looks like it
   in its place.
@@ -1647,7 +1648,7 @@ query, its square or its page is gone counts for nothing.
 ## Devtools
 
 `secondary-alt-i` opens the drawer for the active tab. It shows only what the tab already has
-and grants the page nothing:
+and grants the page nothing. Its lists are in three columns, or below each other in a narrow window:
 
 - **Page and resources.** What produces the page: `page: drawn from the server's data (no
   code)`, `page: guest module <hash> (running; module in the stream)` (or how far it came, and
@@ -1707,7 +1708,8 @@ from it, so a title and a key are said once:
 What a command for the stage does is a `StageCommand` (module `commands`), which says what move of the
 [stage](#desks-and-the-stage) it is now, or that nothing would come of it. A menu asks the same, so it
 offers nothing that would be refused. Nor does a narrow window offer what it would not show: to make squares equal that
-it shows equal anyway, or to move one to a side where it shows no other.
+it shows equal anyway, to move one to a side where it shows no other, or to bring tabs on the stage when it
+shows as many as it can.
 "Put Square in Bar" is offered while there are several squares. Its key does more: where it would leave no
 square it does what "Bring Back Last Square" does. These have no key of their own:
 
@@ -1744,7 +1746,7 @@ then:
 
 | On | Rows |
 |---|---|
-| a tab in the bar | "Show Beside", or "Put in Bar" for a square; "Show Only This"; "Lock" or "Unlock"; "Move to Desk 1" and so on, a row for each desk; "Close" |
+| a tab in the bar | "Show Beside", or "Put in Bar" for a square on screen; "Show Only This"; "Lock" or "Unlock"; "Move to Desk 1" and so on, a row for each desk; "Close" |
 | a page | "Copy" while something is selected in it, else "Back", "Forward", "Reload" and "Copy Address" |
 | a link | "Open Beside", "Open in the Bar" and "Copy Link" |
 

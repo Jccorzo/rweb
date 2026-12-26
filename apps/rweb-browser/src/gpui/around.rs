@@ -48,9 +48,15 @@ impl BrowserWindow {
             return;
         }
         self.leave_overlay(window, cx);
-        let at = self.part_with_focus(window, cx);
+        // An empty tab has no page: its address is asked for in the place of one, and is one part with it.
+        let is_empty = self.active().is_blank();
+        let at = match self.part_with_focus(window, cx) {
+            Part::Header if is_empty => Part::Page,
+            part => part,
+        };
         let next = at.next(forward, |part| match part {
-            Part::Page | Part::Header => self.front().is_some(),
+            Part::Page => self.front().is_some(),
+            Part::Header => self.front().is_some() && !is_empty,
             Part::Find => self.find_has_row(window),
             Part::Prompt => self.asks(),
             Part::Bar => true,

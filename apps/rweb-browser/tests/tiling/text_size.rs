@@ -300,6 +300,23 @@ async fn a_button_in_the_header_says_the_size_and_undoes_it(cx: &mut TestAppCont
     assert_eq!(percent(&h, cx, two), 110);
 }
 
+/// The button goes with the press of it. Who pressed it with a key goes on where they were in the page.
+#[gpui_kit::test]
+async fn the_page_has_the_keyboard_again_after_the_button(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft"]).await;
+    let tab = tabs[0];
+    click(&h, cx, tab, "draft");
+    let field = field_with_focus(&h, cx);
+    set(&h, cx, tab, 125);
+    // Not through the page.
+    h.press(cx, "f6", 1);
+    tab_to(&h, cx, tab, "text-size");
+    h.press(cx, "enter", 1);
+    assert_eq!(percent(&h, cx, tab), 100);
+    assert_eq!(field_with_focus(&h, cx), field);
+}
+
 /// The host says whose page it is: the button has the room the path had, or it is not there, neither in sight
 /// nor for the keyboard.
 #[gpui_kit::test]

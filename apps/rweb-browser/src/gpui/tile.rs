@@ -648,13 +648,19 @@ impl BrowserWindow {
                 DockEdge::Bottom => "↓",
             };
             let dock = sign_button("dock", to_the_bar, "Put Square in Bar", colors);
-            let dock = dock.on_click(cx.listener(move |this, _, _, cx| {
-                let _ = this.apply_stage(StageMove::DockToBar(id), cx);
+            let dock = dock.on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+                // The first click of a double click put the square in the bar that was here.
+                if !goes_on(click) {
+                    let _ = this.apply_stage(StageMove::DockToBar(id), cx);
+                }
             }));
             buttons.push(dock.tab_index(stop).into_any_element());
         }
         if several && room.has(HeaderPart::Close) {
             let close = sign_button("close", "×", CLOSE, colors);
+            let close = close.on_any_mouse_down(
+                cx.listener(move |this, event, _, _| this.close_pressed(id, event)),
+            );
             let close = close.on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
                 // The first click of a double click closed the square that was here.
                 if !goes_on(click) {
@@ -908,6 +914,7 @@ impl BrowserWindow {
                 cx.listener(move |this, click: &ClickEvent, _, cx| {
                     if !goes_on(click) {
                         this.revoke(&origin, &ask, cx);
+                        this.goes_with(click);
                     }
                 }),
             );
@@ -957,6 +964,12 @@ impl BrowserWindow {
         ))
     }
 
+    /// The button of this `click` goes with it: who pressed it with a key, and so had the focus on it, goes on
+    /// where they were in the page.
+    pub(super) fn goes_with(&mut self, click: &ClickEvent) {
+        self.refocus |= matches!(click, ClickEvent::Keyboard(_));
+    }
+
     /// What the browser has to say to the user of tab `id`, if anything: a few lines at most, however
     /// much a page or its server had a say in it, and from their beginning, which is the browser's.
     pub(super) fn render_notice(&self, id: TabKey, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -984,10 +997,11 @@ impl BrowserWindow {
                 )
                 .child(does(
                     sign_button("notice-dismiss", "×", "Dismiss", colors),
-                    cx.listener(move |this, _, _, cx| {
+                    cx.listener(move |this, click: &ClickEvent, _, cx| {
                         if let Some(tab) = this.tabs.tab_mut(id) {
                             tab.dismiss_notice();
                         }
+                        this.goes_with(click);
                         cx.notify();
                     }),
                 )),

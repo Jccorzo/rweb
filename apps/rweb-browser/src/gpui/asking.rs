@@ -145,7 +145,8 @@ pub(super) struct Question {
     lines: ScrollHandle,
     /// Where all of this was.
     pub(super) foot: ScrollHandle,
-    /// How high they stay once a chip was pressed, until the pointer has left all of this or the user types.
+    /// How high they stay once a chip was pressed, until the pointer has left all of this or the user types or
+    /// asks.
     /// What there is to say of that takes more lines or fewer, and with these the chip would go from under
     /// the pointer, and the field that it goes to next.
     held: Cell<Option<Pixels>>,
@@ -153,8 +154,6 @@ pub(super) struct Question {
     chips: RefCell<HashMap<Option<TabKey>, FocusHandle>>,
     /// Which of them had it when they were drawn last.
     chip_seen: Cell<Option<usize>>,
-    /// Which of them was pressed last.
-    chip_pressed: Cell<Option<TabKey>>,
     /// What has it while one of the buttons does that stop the answer: the one here, and the one in the
     /// header.
     stops: [FocusHandle; 2],
@@ -522,7 +521,6 @@ impl BrowserWindow {
                     held: Cell::default(),
                     chips: RefCell::default(),
                     chip_seen: Cell::default(),
-                    chip_pressed: Cell::default(),
                     stops,
                     _events: events,
                 });
@@ -827,14 +825,10 @@ impl BrowserWindow {
         click: &ClickEvent,
         cx: &mut Context<Self>,
     ) {
-        let Some(question) = self.ui.get(&id).and_then(|ui| ui.question.as_ref()) else {
-            return;
-        };
-        let before = question.chip_pressed.replace(Some(chip.tab));
-        // The first click of a double click may have taken out what was in its place. Two on this one are
-        // another thing, and the second takes back what the first did, but has no square go that did not.
+        // The first click of a double click may have brought it here. Two on this one are another thing, and
+        // the second takes back what the first did, but has no square go that did not.
         let is_off = matches!(chip.state, ChipState::Unpicked | ChipState::Muted);
-        if goes_on(click) && (is_off || before != Some(chip.tab)) {
+        if goes_on(click) && (is_off || !self.is_meant(click)) {
             return;
         }
         self.tabs.press_chip(id, chip);
@@ -883,9 +877,6 @@ impl BrowserWindow {
             return;
         }
         self.tabs.have_wait(id, None);
-        if let Some(question) = self.ui.get(&id).and_then(|ui| ui.question.as_ref()) {
-            question.chip_pressed.take();
-        }
         self.hold_lines(id, event);
         self.go_on_in_field(id, event, window, cx);
         cx.notify();
@@ -1295,6 +1286,11 @@ impl ChipLook {
         // The end of a host says whose it is, and anyone can choose how theirs begins.
         Some(host.text_ellipsis_start().opacity(HOST_OPACITY))
     }
+
+    /// The same of a page that is called nothing else: all of the chip is for that.
+    fn host_alone(&self, host: Option<String>) -> Option<impl IntoElement + use<>> {
+        Some(part("chip-host", host?).text_ellipsis_start())
+    }
 }
 
 /// The sign of what is locked.
@@ -1345,15 +1341,14 @@ fn render_chip(
     };
     let pressed = chip.clone();
     let square = chip.tab;
-    let of = chip.host.as_ref().map(|host| format!(", {host}"));
     let service = chip.service.map(|service| format!("{service}: "));
     let whose = service.as_deref().unwrap_or_default();
-    let apart = chip.apart.map(|apart| format!("· {apart}"));
-    let title = match &apart {
-        Some(apart) => format!("{} {apart}", chip.title),
-        None => chip.title.clone(),
-    };
-    let label = format!("{says}: {whose}{title}{}", of.unwrap_or_default());
+    let is_named = !chip.title.is_empty();
+    let name = [is_named.then_some(&chip.title), chip.apart.as_ref()];
+    let name: Vec<_> = name.into_iter().flatten().map(String::as_str).collect();
+    let name = Some(name.join(" ")).filter(|name| !name.is_empty());
+    let name: Vec<_> = name.into_iter().chain(chip.host.clone()).collect();
+    let label = format!("{says}: {whose}{}", name.join(", "));
     let widest = match state {
         Some(_) => CHIP_SAYS_PX,
         None => CHIP_WIDE_PX,
@@ -1364,16 +1359,25 @@ fn render_chip(
         .children(is_off.then_some("+"))
         .children((chip.state == ChipState::Locked).then(shield))
         // What else is on it has its room before the next chip has any: the row is scrolled.
-        .when(chip.service.is_some() || state.is_some(), |d| d.flex_none())
+        .when(
+            chip.service.is_some() || state.is_some() || chip.apart.is_some(),
+            |d| d.flex_none(),
+        )
         // Several of these can have one title, so this is not cut.
         .children(service.map(|service| part("chip-service", service).flex_none()))
-        .child(
+        .children(is_named.then(|| {
             part("chip-title", chip.title)
                 .flex_shrink(GIVES_WAY)
-                .when(state.is_none(), |title| title.min_w(px(TITLE_NARROW_PX))),
+                .when(state.is_none(), |title| title.min_w(px(TITLE_NARROW_PX)))
+        }))
+        .children(
+            chip.apart
+                .map(|apart| part("chip-apart", apart).flex_none()),
         )
-        .children(apart.map(|apart| part("chip-apart", apart).flex_none()))
-        .children(look.host(chip.host))
+        .map(|element| match is_named {
+            true => element.children(look.host(chip.host)),
+            false => element.children(look.host_alone(chip.host)),
+        })
         .children(state.map(|state| look.state(state)));
     if !goes && !is_off {
         return told(look.dead(element), label).into_any_element();
@@ -1384,6 +1388,9 @@ fn render_chip(
         .track_focus(&focus)
         .focus_visible(move |s| s.border_color(colors.text).shadow(ring(colors)))
         .when(is_off, |chip| chip.hover(move |s| s.bg(colors.line)))
+        .on_any_mouse_down(
+            cx.listener(move |this, event, _, _| this.chip_held(square, reader, event)),
+        )
         .on_click(
             cx.listener(move |this, click, _, cx| this.chip_pressed(reader, &pressed, click, cx)),
         )
@@ -1417,7 +1424,12 @@ fn render_passage(
         .chip("chip-passage".into(), CHIP_SAYS_PX, label, goes)
         .when(state.is_some(), |chip| chip.flex_none())
         .children((!goes).then(shield))
-        .child(part("chip-title", format!("“{text}”")).flex_shrink(GIVES_WAY))
+        .child(
+            part("chip-title", format!("“{text}”"))
+                .flex_shrink(GIVES_WAY)
+                // It is what this one is about.
+                .when(state.is_none(), |text| text.min_w(px(2. * TITLE_NARROW_PX))),
+        )
         .children(look.host(passage.host().map(shown_title)))
         .children(state.map(|state| look.state(state.to_owned())))
         .child("×")

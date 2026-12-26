@@ -3486,7 +3486,7 @@ async fn the_shield_is_filled_while_a_page_is_locked(cx: &mut TestAppContext) {
 const RADIUS: f32 = 13.;
 const BORDER: f32 = 2.;
 
-fn pull(tab: TabKey) -> StageMove {
+pub(super) fn pull(tab: TabKey) -> StageMove {
     StageMove::PullToStage {
         tab,
         drop: None,
@@ -3856,6 +3856,8 @@ async fn a_menu_of_a_page_stays_open_while_its_square_grows(cx: &mut TestAppCont
         turn(&h, cx, 10);
     }
     assert!(without > 1, "{without}");
+    // It is below that, where the square may end for now.
+    turn(&h, cx, 10);
     assert!(shows(&h, cx, "choices"));
     rest(&h, cx);
     assert!(shows(&h, cx, "choices"));

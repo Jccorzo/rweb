@@ -2,7 +2,7 @@
 //! key that goes from part to part, the keys of the bar, and the way back to the page.
 
 use gpui_kit::Focusable as _;
-use gpui_kit::test::TestQueryExt as _;
+use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
 use rweb_browser::desks::DockEdge;
 use rweb_browser::gpui::{ToggleMenu, ToggleShortcuts};
 use rweb_webview::scripted::Call;
@@ -575,6 +575,30 @@ async fn that_key_leaves_whatever_has_the_focus(cx: &mut TestAppContext) {
     assert_eq!(nothing, "first");
 }
 
+/// There is no page in an empty tab: its address is asked for in the place of one.
+#[gpui_kit::test]
+async fn that_key_goes_round_an_empty_tab_too(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, _) = squares(cx, &server, &["/tall"]).await;
+    stage(&h, cx, StageMove::Open { beside: None });
+    assert_eq!(ring(&h, cx), "url-field");
+    let pill = pill_id(active(&h, cx));
+    for key in ["f6", "shift-f6"] {
+        let round = [&*pill, "url-field", &*pill, "url-field"];
+        assert_eq!(rings(&h, cx, [key; 4]), round, "{key}");
+    }
+    // From a button beside it as well.
+    for key in ["f6", "shift-f6"] {
+        assert_eq!(rings(&h, cx, ["tab", key]), ["lock", &*pill], "{key}");
+        h.press(cx, "f6", 1);
+    }
+    h.press(cx, "secondary-f", 1);
+    let round = [&*pill, "url-field", "find-field"];
+    assert_eq!(rings(&h, cx, ["f6"; 3]), round);
+    let back = ["url-field", &*pill, "find-field"];
+    assert_eq!(rings(&h, cx, ["shift-f6"; 3]), back);
+}
+
 // --- The way back --------------------------------------------------------------------------------
 
 #[gpui_kit::test]
@@ -715,6 +739,17 @@ async fn tab_goes_to_a_prompt_only_while_nothing_has_the_focus(cx: &mut TestAppC
     }
 }
 
+#[gpui_kit::test]
+async fn shift_and_tab_go_to_what_is_last_in_the_window_and_not_to_deny(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    fixture::serve(&server, "/tall", "/tall", asks());
+    go(&h, cx, "/tall");
+    h.ready(cx).await;
+    assert_eq!(ring(&h, cx), "nothing");
+    assert_eq!(rings(&h, cx, ["shift-tab"]), [ANSWERS[2]]);
+}
+
 // --- The bar -------------------------------------------------------------------------------------
 
 #[gpui_kit::test]
@@ -786,6 +821,32 @@ async fn the_desks_are_one_stop_and_the_tabs_another(cx: &mut TestAppContext) {
     }
 }
 
+/// Whatever became of the tab that the keyboard was on last.
+#[gpui_kit::test]
+async fn the_active_tab_is_a_stop_once_the_one_with_the_keyboard_is_gone(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft", "/tall", "/counter"]).await;
+    let [one, two, three] = tabs[..] else {
+        panic!()
+    };
+    let moves = StageMove::MoveToDesk { tab: one, desk: 1 };
+    for (tab, goes) in [(one, moves), (two, StageMove::Close(two))] {
+        ring_on_pill(&h, cx, tab);
+        stage(&h, cx, goes);
+        assert_eq!(active(&h, cx), three);
+        // All the way round.
+        let mut stops = Vec::new();
+        while stops.iter().filter(|at| *at == "new-tab").count() < 2 {
+            h.press(cx, "tab", 1);
+            stops.push(ring(&h, cx));
+            assert!(stops.len() < 80, "{stops:?}");
+        }
+        stops.retain(|at| at.starts_with("pill-"));
+        stops.dedup();
+        assert_eq!(stops, [pill_id(three)]);
+    }
+}
+
 #[gpui_kit::test]
 async fn the_keys_of_a_tab_show_it_and_close_it(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
@@ -847,6 +908,30 @@ async fn the_keys_of_a_tab_show_it_and_close_it(cx: &mut TestAppContext) {
     h.press(cx, "shift-delete", 1);
     h.press(cx, "secondary-right", 1);
     assert_eq!(open(&h, cx), left);
+}
+
+/// Where a platform says of no repetition that it is one, too: there no release comes before it.
+#[gpui_kit::test]
+async fn delete_held_down_on_a_tab_closes_that_one_alone(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let paths = ["/draft", "/tall", "/counter", "/keys"];
+    let (h, tabs) = squares(cx, &server, &paths).await;
+    ring_on_pill(&h, cx, tabs[0]);
+    for left in [&tabs[1..], &tabs[2..]] {
+        for n in 0..6 {
+            let is_held = cfg!(target_os = "macos") && n > 0;
+            h.frame(cx, |w, cx| w.key_down("delete", is_held, cx));
+            drawn(&h, cx);
+        }
+        let open = h.update(cx, |w, _| {
+            let desk = w.tabs().desks().current();
+            desk.tabs().collect::<Vec<_>>()
+        });
+        assert_eq!(open, left);
+        assert_eq!(ring(&h, cx), pill_id(left[0]));
+        // Another press closes the next one.
+        h.frame(cx, |w, cx| w.key_up("delete", cx));
+    }
 }
 
 // --- Beside a field ------------------------------------------------------------------------------

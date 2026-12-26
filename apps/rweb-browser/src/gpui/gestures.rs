@@ -80,6 +80,8 @@ enum Twice {
     Close(TabKey),
     /// The one that locks this square.
     Lock(TabKey),
+    /// What is said of this square, below the conversation of that one.
+    Chip { square: TabKey, reader: TabKey },
 }
 
 /// What is known of the pointer besides what it drags ([`StageDrag`]).
@@ -92,7 +94,8 @@ pub(super) struct Pointer {
     presses: u64,
     /// What was pressed last of what [`Twice`] names, and with which press.
     last: Option<(Twice, u64)>,
-    /// The press on a button that closes a tab, or locks a square, came right after one on something else.
+    /// The press on one of these buttons came right after one on something else, which may have brought it
+    /// there.
     stray: bool,
     /// The tabs whose address is typed no more after the press under way, if that is beside it.
     leaves: Vec<TabKey>,
@@ -367,14 +370,20 @@ impl BrowserWindow {
         self.pointer.stray = self.pointer.clicks(Twice::Close(id), count) < count && !goes_on;
     }
 
-    /// The button that locks square `id` was pressed.
+    /// The button that locks square `id` was pressed. Only a square that closes brings one under the pointer.
     pub(super) fn lock_pressed(&mut self, id: TabKey, event: &MouseDownEvent) {
-        let count = event.click_count;
-        self.pointer.stray = self.pointer.clicks(Twice::Lock(id), count) < count;
+        let (count, closed) = (event.click_count, self.pointer.closed_before());
+        self.pointer.stray = self.pointer.clicks(Twice::Lock(id), count) < count && closed;
+    }
+
+    /// The chip of `square` below the conversation of tab `reader` was pressed.
+    pub(super) fn chip_held(&mut self, square: TabKey, reader: TabKey, event: &MouseDownEvent) {
+        let (count, on) = (event.click_count, Twice::Chip { square, reader });
+        self.pointer.stray = self.pointer.clicks(on, count) < count;
     }
 
     /// Whether `click` on one of these buttons is meant for that. The second of two clicks is not when the
-    /// first was on something else: that brought the button under the pointer. So a double click closes one
+    /// first was on something else that brought the button under the pointer. So a double click closes one
     /// tab, and each click after it one more; and one that closes a square locks none, nor unlocks it.
     pub(super) fn is_meant(&self, click: &ClickEvent) -> bool {
         click.is_keyboard() || !self.pointer.stray
