@@ -1,0 +1,30 @@
+# hushrun.yaml: where this repository's events go.
+version: 1
+repository: github.com/Jccorzo/rweb
+repository_url: https://api.hushrun.com/l/jccorzot/rweb
+backend: https://api.hushrun.com/o/jccorzot
+
+# Documentation nothing in the repository names, left out of `code`, so that a change to
+# only these files skips the checks that run under it. To put a file back, take it out of
+# `exclude`.
+scopes:
+  code:
+    include:
+      - "**"
+    exclude:
+      - "CHANGELOG.md"
+      - "LICENSE-APACHE"
+      - "LICENSE-MIT"
+      - "README.md"
+
+# hushrun lets a pass from one machine skip a check on another, so the checks that are about the
+# machine say what they need. Keep the version in step with `rust-version` in Cargo.toml.
+checks:
+  msrv-clippy: {counts_from: {rust: "1.100"}}
+  msrv-test: {counts_from: {rust: "1.100"}}
+  # `os-webview` must add no web view crate off macOS.
+  check-clippy-4: {counts_from: {os: linux}}
+
+transparency_log:   # the server's log key
+  origin: api.hushrun.com/l/jccorzot/rweb
+  key: "ed25519:/zUcVlwOO2ohhnC/QyIz6rdFzu3O8ZvcjGshXJGnHgY="
