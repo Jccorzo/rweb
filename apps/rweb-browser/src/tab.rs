@@ -153,6 +153,7 @@ use crate::guest::{
 use crate::history::{Engine, History};
 use crate::page::PageFrame;
 use crate::providers::AiService;
+use crate::text_size::{NoSuchSize, TextSize};
 use crate::trouble::{Wait, in_a_word};
 use crate::urlbar::{Badge, EngineBadge, Progress, Typing, TypingEvent, UrlBar};
 use crate::web::{Inbound, TabKey, WebProfile, WebSurfaces};
@@ -659,6 +660,8 @@ pub struct BrowserTab {
     /// How often its conversation may have changed ([`Revision`]). It never starts over, so no two
     /// conversations of the tab show as the same.
     talk: u64,
+    /// How large its texts are.
+    text_size: TextSize,
 }
 
 impl std::fmt::Debug for BrowserTab {
@@ -702,6 +705,7 @@ impl BrowserTab {
             hidden: false,
             opened: 0,
             talk: 0,
+            text_size: TextSize::NORMAL,
         }
     }
 
@@ -1339,6 +1343,48 @@ impl BrowserTab {
         }
     }
 
+    /// How large its texts are ([`crate::text_size`]). It is the tab's, whatever page it goes to.
+    pub fn text_size(&self) -> TextSize {
+        self.text_size
+    }
+
+    /// Has its texts be `size` large from now on, on whatever page. Returns whether they were not before.
+    /// The web view of an HTML page is told; of all else what draws it asks.
+    pub fn set_text_size(&mut self, size: TextSize) -> bool {
+        if self.text_size == size {
+            return false;
+        }
+        self.text_size = size;
+        self.zoom_web_view();
+        true
+    }
+
+    /// The same for `percent` of the usual size, as it comes from somewhere it was kept. What is none of the
+    /// steps is refused, and changes nothing.
+    pub fn set_text_percent(&mut self, percent: u16) -> Result<(), NoSuchSize> {
+        let size = TextSize::of_percent(percent).ok_or(NoSuchSize { percent })?;
+        self.set_text_size(size);
+        Ok(())
+    }
+
+    /// Whether what it shows follows that size. Where it does not nothing is offered for it, and the tab
+    /// keeps the size for what it shows next.
+    pub fn follows_text_size(&self) -> bool {
+        match &self.slot {
+            Slot::Web(w) => self.web.can_zoom(w.surface),
+            // What the window draws itself does not yet.
+            _ => false,
+        }
+    }
+
+    /// Has the web view of an HTML page show it as large as the tab's texts are.
+    fn zoom_web_view(&self) {
+        if let Slot::Web(w) = &self.slot {
+            let factor = f64::from(self.text_size.percent()) / 100.0;
+            self.web.set_zoom(w.surface, factor);
+        }
+    }
+
     /// Says whether the tab is hidden (it is not on screen, or its window is not): a hidden
     /// tab does nothing ahead, its page's timers wait until it is shown, and its page leaves no
     /// request with its server.
@@ -1938,6 +1984,7 @@ impl BrowserTab {
                     phase: WebPhase::Opening,
                     title: None,
                 });
+                self.zoom_web_view();
                 self.history.shown_on_web();
             }
             Err(e) => {

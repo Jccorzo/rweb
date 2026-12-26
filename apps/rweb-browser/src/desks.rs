@@ -564,6 +564,17 @@ impl StageMove {
             Self::Close(_) | Self::MoveToDesk { .. } | Self::SwitchDesk(_) | Self::AddDesk
         )
     }
+
+    /// The tab that one which it opens is opened from: for a link of that, or for something else in it. An
+    /// empty tab, and what the user asks for in the composer, are opened from none.
+    pub fn opens_from(&self) -> Option<TabKey> {
+        match self {
+            Self::Open { beside } => *beside,
+            Self::OpenLink { from, .. } => Some(*from),
+            Self::OpenSearchResult { search, .. } => Some(*search),
+            _ => None,
+        }
+    }
 }
 
 /// What a move has the window carry out, in this order.

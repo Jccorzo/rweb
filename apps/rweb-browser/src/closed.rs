@@ -1,7 +1,7 @@
 //! The tabs of a window that were closed last, to be had again ([`ClosedTabs`]).
 //!
 //! What is kept of one is what the user would miss: where it went, with the place in each page it was
-//! left at, whether it was locked, and where it was. All that ran in it went when it was closed (its
+//! left at, how large its texts were, whether it was locked, and where it was. All that ran in it went when it was closed (its
 //! pages and their code, its web view, what it was allowed), so having it again is a new tab that loads
 //! its page as going back to that does ([`crate::tab::BrowserTab::reopen`]).
 //!
@@ -12,6 +12,7 @@
 use std::collections::VecDeque;
 
 use crate::history::History;
+use crate::text_size::TextSize;
 
 /// The most closed tabs a window keeps (the oldest go first).
 pub const MAX_CLOSED: usize = 10;
@@ -21,6 +22,8 @@ pub const MAX_CLOSED: usize = 10;
 pub struct ClosedTab {
     /// Where it went, without the pages ([`History::without_pages`]).
     pub history: History,
+    /// How large its texts were.
+    pub text_size: TextSize,
     /// Whether it was locked.
     pub locked: bool,
     /// The index of its desk, while that is there ([`ClosedTabs::desk_gone`]).
@@ -89,6 +92,7 @@ mod tests {
         history.push(Address::parse(&format!("https://a.test/{n}")).unwrap());
         ClosedTab {
             history,
+            text_size: TextSize::NORMAL.larger(),
             locked: n.is_multiple_of(2),
             desk: Some(n),
             index: n,

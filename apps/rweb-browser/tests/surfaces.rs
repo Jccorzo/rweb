@@ -643,6 +643,81 @@ fn surface_of(tab: &BrowserTab) -> rweb_webview::SurfaceId {
     }
 }
 
+/// The zooms web view `s` was told since it was asked last.
+fn zooms(s: &ScriptedSurface) -> Vec<f64> {
+    let told = s.take_calls().into_iter().filter_map(|call| match call {
+        Call::SetZoom(factor) => Some(factor),
+        _ => None,
+    });
+    told.collect()
+}
+
+#[test]
+fn a_web_view_is_told_the_size_of_its_tab_once_and_each_that_is_made_for_it() {
+    let idp = html_site("localhost");
+    let factory = ScriptedFactory::new();
+    // No hidden one stays live.
+    let b = keeping(&factory, 0);
+    let mut tab = b.tab();
+    let mut other = b.tab();
+    b.web.set_shown(&[tab.web_key(), other.web_key()]).unwrap();
+    let first = open_html(&mut tab, &factory, &idp.url("/doc"));
+    let beside = open_html(&mut other, &factory, &idp.url("/doc2"));
+    assert!(zooms(&first).is_empty(), "it is as large as by itself");
+    assert!(tab.follows_text_size());
+
+    // One of the two, and that one once.
+    tab.set_text_percent(125).unwrap();
+    tab.set_text_percent(125).unwrap();
+    assert_eq!((zooms(&first), first.zoom()), (vec![1.25], 1.25));
+    // It keeps it on the pages it goes to by itself.
+    first.follow(&idp.url("/doc3"));
+    assert!(tab.serve_web().is_none());
+    assert!(zooms(&first).is_empty());
+    other.set_text_percent(80).unwrap();
+    assert_eq!((zooms(&beside), zooms(&first)), (vec![0.8], vec![]));
+
+    // Another one is made when the page is loaded again: it is told before that has a page.
+    visit(&mut tab, BrowserTab::reload);
+    let second = factory.last().unwrap();
+    assert!(first.is_closed() && second.current_url().is_none());
+    assert_eq!(zooms(&second), [1.25]);
+    second.run_pending();
+    assert!(tab.serve_web().is_none());
+
+    // And when one that slept wakes. What was said meanwhile counts.
+    for percent in [125, 150] {
+        let slept = factory.last().unwrap();
+        b.web.set_shown(&[other.web_key()]).unwrap();
+        assert!(slept.is_closed() && !tab.follows_text_size());
+        tab.set_text_percent(percent).unwrap();
+        b.web.set_shown(&[tab.web_key(), other.web_key()]).unwrap();
+        let woken = factory.last().unwrap();
+        assert_eq!(zooms(&woken), [f64::from(percent) / 100.0]);
+    }
+
+    // Back to the usual size it is told so, and one that is made after that has nothing to be told.
+    let last = factory.last().unwrap();
+    tab.set_text_percent(100).unwrap();
+    assert_eq!(zooms(&last), [1.0]);
+    visit(&mut tab, BrowserTab::reload);
+    let new = factory.last().unwrap();
+    assert!(last.is_closed() && !new.is_closed());
+    assert!(zooms(&new).is_empty());
+}
+
+#[test]
+fn a_page_whose_web_view_has_no_zoom_follows_no_size_and_the_tab_keeps_it() {
+    let idp = html_site("localhost");
+    let factory = ScriptedFactory::new().without_zoom();
+    let b = Browser::scripted(&factory);
+    let mut tab = b.tab();
+    tab.set_text_percent(150).unwrap();
+    let page = open_html(&mut tab, &factory, &idp.url("/doc"));
+    assert!(!tab.follows_text_size());
+    assert_eq!((page.zoom(), tab.text_size().percent()), (1.0, 150));
+}
+
 #[test]
 fn tabs_on_the_screen_together_show_their_pages_and_send_what_happens_in_them() {
     let idp = html_site("localhost");

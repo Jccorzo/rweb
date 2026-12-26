@@ -42,6 +42,7 @@ use crate::find::{Searched, StageFind, StageFindEvent, StageHits, StageSearch, S
 use crate::flight::{FlightDir, flights};
 use crate::providers::{ComposerInput, ComposerRefused};
 use crate::tab::{BrowserTab, Nav, Revision, Slot};
+use crate::text_size::TextSize;
 use crate::web::{TabKey, WebProfile, WebSurfaces};
 
 pub use asking::{Chip, ChipState, Followed, Launched, NotLaunched, Place};
@@ -181,6 +182,9 @@ impl Tabs {
         // is locked, and is not locked itself.
         let off_limits =
             matches!(&mv, StageMove::OpenLink { from, .. } if self.is_off_limits(*from));
+        // Who needs larger text in the one needs it in what they open from there.
+        let from = mv.opens_from().and_then(|tab| self.tab(tab));
+        let text_size = from.map(BrowserTab::text_size).unwrap_or_default();
         let mut effects = self.desks.apply(mv)?;
         let opened = effects.iter().find_map(|effect| match effect {
             StageEffect::Opened(tab) | StageEffect::OpenedInBar(tab) => Some(*tab),
@@ -192,24 +196,32 @@ impl Tabs {
         }
         self.pages.resize_with(self.desks.all().len(), Vec::new);
         let desk = self.desks.current_index();
-        let new = || BrowserTab::with_web(self.runtime.clone(), self.web.clone());
+        let new = |size: TextSize| {
+            let mut page = BrowserTab::with_web(self.runtime.clone(), self.web.clone());
+            page.set_text_size(size);
+            page
+        };
         for effect in &effects {
             let pages = &mut self.pages[desk];
             match effect {
-                StageEffect::Opened(_) | StageEffect::OpenedInBar(_) => pages.push(new()),
+                StageEffect::Opened(_) | StageEffect::OpenedInBar(_) => pages.push(new(text_size)),
                 StageEffect::MovedToDesk { index, desk, .. } => {
                     let page = pages.remove(*index);
                     self.pages[*desk].push(page);
                 }
                 StageEffect::Reopened { index, .. } => {
-                    let history = self.closed.take().map(|tab| tab.history);
-                    pages.insert(*index, new().with_history(history.unwrap_or_default()));
+                    let page = match self.closed.take() {
+                        Some(tab) => new(tab.text_size).with_history(tab.history),
+                        None => new(TextSize::NORMAL),
+                    };
+                    pages.insert(*index, page);
                 }
                 StageEffect::Closed { tab, index } => {
                     let mut page = pages.remove(*index);
                     page.close();
                     self.closed.keep(ClosedTab {
                         history: page.history().without_pages(),
+                        text_size: page.text_size(),
                         locked: self.desks.is_locked(*tab),
                         desk: Some(desk),
                         index: *index,
@@ -586,6 +598,7 @@ mod tests {
         history.push(crate::address::Address::parse("https://a.test/kept").unwrap());
         t.closed.keep(ClosedTab {
             history: history.clone(),
+            text_size: TextSize::NORMAL,
             locked: true,
             desk: Some(2),
             index: 4,

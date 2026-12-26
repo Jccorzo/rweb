@@ -384,6 +384,11 @@ gets the place of that one and shows at once.
   areas: an overlay of its own (the engine popover of the URL bar's badge, the menu, the sheet of
   shortcuts), and a tab, a square or the bar while the user drags it. Meanwhile `WebSurfaces::set_overlays` hides the web views, and the window's placeholder (title and
   address, no image of the page) shows in their place. See `docs/BROWSER.md`.
+- **The size of text** is a tab's (`docs/BROWSER.md`, "The size of text"). The tab tells the one surface it has
+  (`WebSurfaces::set_zoom`), which keeps it for each web view that is made for it, also one that is made
+  because the last one slept. A web view is told once for each change, and one whose tab has the usual size is
+  told nothing. `WebSurfaces::can_zoom` asks the web view that is there: where that has no zoom the browser
+  offers no command for it, and the tab keeps its size.
 - **The command line** sets the policy for the process (`--web-policy`, `--primary-origin`,
   `--allow-html`, `--rust-only`, `--rust-origin`, `--unlisted-html`, `--web-ephemeral`; see
   `docs/BROWSER.md`), checked by `WebFallbackPolicy::new` before the window opens; the default

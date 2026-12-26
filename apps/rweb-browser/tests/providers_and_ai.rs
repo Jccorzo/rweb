@@ -3120,6 +3120,68 @@ fn what_a_locked_square_opens_is_locked() {
     assert!(is_locked(&w, beside) && !is_locked(&w, talk));
 }
 
+/// Who needs larger text on a page needs it in what they open from there. What they ask for in the composer
+/// has nothing to do with that page.
+#[test]
+fn what_is_opened_from_a_tab_has_the_size_of_its_texts_and_what_the_composer_opens_has_not() {
+    let mut w = Asking::new();
+    w.has("/find", "Results", &["/a"]);
+    w.has("/a", "a felt hat", &["/next"]);
+    w.has("/next", "Next", &[]);
+    let percent = |w: &Asking, tab| w.tabs.tab(tab).unwrap().text_size().percent();
+    let make = |w: &mut Asking, tab, percent| {
+        let tab = w.tabs.tab_mut(tab).unwrap();
+        tab.set_text_percent(percent).unwrap();
+    };
+    let page = w.visit("/a");
+    make(&mut w, page, 150);
+    // A link of a page, a result of a search and the source of an answer.
+    let beside = w.follow(page, "/next", true);
+    assert_eq!(percent(&w, beside), 150);
+    let search = w.visit("/find?q=tide");
+    assert_eq!(percent(&w, search), 100, "it was asked for");
+    make(&mut w, search, 80);
+    let result = w.follow(search, "/a", false);
+    assert_eq!(percent(&w, result), 80);
+    let talk = w.talk(ProviderId::Local);
+    assert_eq!(percent(&w, talk), 100);
+    make(&mut w, talk, 200);
+    let source = w.site.url("/next");
+    let source = w.follow(talk, &source, false);
+    assert_eq!(percent(&w, source), 200);
+    // In the same square it is the same tab.
+    assert_eq!(w.follow(page, "/next", false), page);
+    assert_eq!(percent(&w, page), 150);
+
+    // A passage that is looked for, and a conversation about a page or after another one.
+    w.go(StageMove::Solo(page));
+    w.go_to(page, "/a", "a felt hat");
+    let quote = || "a felt hat".into();
+    let found = w.tabs.search_passage(page, quote, &w.registry).unwrap();
+    let service = w.ai(ProviderId::Local);
+    let about = w.tabs.open_ai_beside(Some(page), service).unwrap();
+    w.go(StageMove::Solo(talk));
+    let another = w.tabs.start_another(talk).unwrap();
+    for (opened, size) in [(found, 150), (about, 150), (another, 200)] {
+        assert_eq!(percent(&w, opened.opens[0].0), size, "{opened:?}");
+    }
+
+    // The composer: beside the active square, on a desk of its own, for several services.
+    for (text, place, squares) in [
+        ("tide", Place::Beside, 1),
+        ("tide", Place::FreshDesk, 1),
+        ("@local !search tide", Place::Beside, 2),
+    ] {
+        w.go(StageMove::SwitchDesk(0));
+        w.go(StageMove::Solo(page));
+        let launched = w.type_in(text, place).unwrap();
+        assert_eq!(launched.opens.len(), squares, "{text}");
+        for (tab, _) in &launched.opens {
+            assert_eq!(percent(&w, *tab), 100, "{text} {place:?}");
+        }
+    }
+}
+
 #[test]
 fn another_page_of_the_results_stays_and_a_result_opens_beside() {
     let mut w = Asking::new();

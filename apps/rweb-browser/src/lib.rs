@@ -47,6 +47,7 @@ pub mod site_icon;
 pub mod synthesis;
 pub mod tab;
 pub mod tabs;
+pub mod text_size;
 pub mod tip;
 pub mod trouble;
 pub mod urlbar;
