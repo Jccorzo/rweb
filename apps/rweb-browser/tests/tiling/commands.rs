@@ -12,6 +12,7 @@ use rweb_browser::gpui::{
     COMMANDS, Command, Look, NewTab, OnStage, PLAIN_KEYS, ToggleMenu, ToggleShortcuts, init, menus,
     shortcut, shortcuts,
 };
+use rweb_runtime::caps::GrantScope;
 
 use super::bar::{ANSWERS, tab_on_to};
 use super::find::query;
@@ -257,6 +258,14 @@ fn says_now(command: &Command, offered: &[&Command], cx: &mut TestAppContext) ->
     says(command, cx) + if can { "" } else { NOT_NOW }
 }
 
+/// Adds desks until there are `n`, each with a tab in use: one with nothing on it goes when it is left.
+fn add_desks(h: &Harness, cx: &mut TestAppContext, n: usize) {
+    while desks(h, cx).all().len() < n {
+        stage(h, cx, StageMove::AddDesk);
+        stage(h, cx, StageMove::OpenGroup(1));
+    }
+}
+
 /// The menu has the same rows in the same places, whatever can be done now.
 #[gpui_kit::test]
 async fn the_menu_is_a_short_list_with_fixed_places(cx: &mut TestAppContext) {
@@ -313,9 +322,7 @@ async fn the_menu_is_a_short_list_with_fixed_places(cx: &mut TestAppContext) {
     act(&h, cx, (called("Bar at Left").action)());
     stage(&h, cx, StageMove::Close(tabs[1]));
     assert_eq!(has(&h, cx, "Dark Look", &[]), places);
-    while desks(&h, cx).all().len() < 9 {
-        stage(&h, cx, StageMove::AddDesk);
-    }
+    add_desks(&h, cx, 9);
     assert_eq!(has(&h, cx, "Dark Look", &[]), places);
     let marks = |h: &Harness, cx: &mut TestAppContext| {
         assert!(toggle_list(h, cx, LISTS[0]));
@@ -380,9 +387,7 @@ async fn the_sheet_has_every_command_in_its_place(cx: &mut TestAppContext) {
     stage(&h, cx, StageMove::DockToBar(tabs[1]));
     assert_eq!(shows(&h, cx), some_more);
     for more in ["Ctrl+9: one more desk", ""] {
-        while desks(&h, cx).all().len() < if more.is_empty() { 9 } else { 8 } {
-            stage(&h, cx, StageMove::AddDesk);
-        }
+        add_desks(&h, cx, if more.is_empty() { 9 } else { 8 });
         assert_eq!(shows(&h, cx).unwrap_or_default(), more);
     }
     stage(&h, cx, StageMove::SwitchDesk(0));
@@ -1517,9 +1522,7 @@ async fn what_is_offered_is_done_and_what_is_not_does_nothing(cx: &mut TestAppCo
         walk(&h, cx, "a narrow window");
         resize(&h, cx, 1000., 700.);
     }
-    while desks(&h, cx).all().len() < 9 {
-        stage(&h, cx, StageMove::AddDesk);
-    }
+    add_desks(&h, cx, 9);
     walk(&h, cx, "nine desks");
 }
 
@@ -1969,7 +1972,11 @@ async fn the_prompt_is_reached_while_a_page_keeps_tab(cx: &mut TestAppContext) {
         let offered = offered(h, cx);
         offered.iter().any(|c| c.title == title)
     };
-    for (answers, granted) in [(0, None), (1, Some("Page")), (2, Some("Session"))] {
+    for (answers, granted) in [
+        (0, None),
+        (1, Some(GrantScope::Page)),
+        (2, Some(GrantScope::Session)),
+    ] {
         let server = scripted::Server::default();
         let h = open(cx, Rc::new(server.clone()));
         let clipboard = CapabilityMask::EMPTY.with(Capability::ClipboardRead);
@@ -2003,14 +2010,14 @@ async fn the_prompt_is_reached_while_a_page_keeps_tab(cx: &mut TestAppContext) {
             only[i] = true;
             assert_eq!(answer_with_focus(&h, cx), only);
         }
+        h.read_prompts(cx);
         h.press(cx, "enter", 1);
         assert!(!is_drawn(&h, cx, "prompt") && !is_offered(&h, cx));
-        let pill = in_square(&h, cx, page, |s, _| {
-            let pill = s.try_find("pill-0");
-            pill.map(|p| p.label().unwrap_or_default().to_owned())
-        });
-        assert_eq!(pill.is_some(), granted.is_some());
-        assert!(pill.is_none_or(|pill| pill.contains(granted.unwrap())));
+        let grants = h.update(cx, |w, _| w.tabs().tab(page).unwrap().grants());
+        let scopes: Vec<_> = grants.iter().map(|(_, scope)| *scope).collect();
+        assert_eq!(scopes, Vec::from_iter(granted));
+        let stop = in_square(&h, cx, page, |s, _| s.try_find("pill-0").is_some());
+        assert_eq!(stop, granted.is_some());
         assert!(focused(&h, cx, page, "sheet"), "the dialog has it again");
     }
     // Nobody sees what a tab in the bar asks for.

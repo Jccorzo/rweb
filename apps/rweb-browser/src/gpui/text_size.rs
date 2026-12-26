@@ -55,18 +55,15 @@ impl BrowserWindow {
         }
     }
 
-    /// What says in the header of tab `id` how large its texts are, and has them as large as usual again. There
-    /// is none while they are that, nor for a page that does not follow the size.
+    /// What says in the header of tab `id` how large its texts are, and has them as large as usual again
+    /// ([`said_size`]).
     pub(super) fn text_size_button(
         &self,
         id: TabKey,
         tab: &BrowserTab,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let size = tab.text_size();
-        if size.is_normal() || !tab.follows_text_size() {
-            return None;
-        }
+        let size = said_size(tab)?;
         let colors = self.colors();
         let button = chrome_button("text-size", size.to_string(), size.undoing(), colors)
             .tab_index(self.stop_in_header(id))
@@ -80,6 +77,13 @@ impl BrowserWindow {
         let button = InSight(button.into_any_element());
         Some(button.into_any_element())
     }
+}
+
+/// How large the texts of `tab` are, where its header says it: not while that is as usual, nor for a page that
+/// does not follow the size.
+pub(super) fn said_size(tab: &BrowserTab) -> Option<TextSize> {
+    let size = tab.text_size();
+    (!size.is_normal() && tab.follows_text_size()).then_some(size)
 }
 
 impl TabUi {

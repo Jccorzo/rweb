@@ -794,7 +794,7 @@ async fn a_prompt_is_in_the_square_that_asked_and_its_answer_goes_there(cx: &mut
     for tab in [one, two] {
         in_square(&h, cx, tab, |s, _| {
             let label = label(s).unwrap();
-            assert_eq!(label, "http://app.test wants to read your clipboard");
+            assert_eq!(label, "app.test wants to read your clipboard");
             let (prompt, page) = (s.find("prompt").bounds(), s.find("page").bounds());
             assert!(prompt.bottom() <= page.top());
         });
@@ -806,6 +806,7 @@ async fn a_prompt_is_in_the_square_that_asked_and_its_answer_goes_there(cx: &mut
     let field = field_with_focus(&h, cx);
     let caret = in_field(&h, cx, &field);
     assert_eq!(caret.2, 2..2);
+    h.read_prompts(cx);
     let deny = in_square(&h, cx, one, |s, _| s.find("prompt-deny").bounds()).center();
     click_while_active_goes_to(&h, cx, deny, two);
     in_square(&h, cx, one, |s, _| assert!(s.try_find("prompt").is_none()));
@@ -814,7 +815,8 @@ async fn a_prompt_is_in_the_square_that_asked_and_its_answer_goes_there(cx: &mut
     drawn(&h, cx);
     in_square(&h, cx, two, |s, _| {
         assert!(s.try_find("prompt").is_none());
-        assert!(s.find("pill-0").label().unwrap().contains("clipboard"));
+        let stop = s.find("pill-0");
+        assert!(stop.description().unwrap().contains("clipboard"));
     });
     in_square(&h, cx, one, |s, _| assert!(s.try_find("pill-0").is_none()));
     assert_eq!(in_field(&h, cx, &field), caret);

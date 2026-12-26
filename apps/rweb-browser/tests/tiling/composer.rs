@@ -2080,6 +2080,32 @@ async fn the_keyboard_goes_on_in_what_opened(cx: &mut TestAppContext) {
     assert_eq!(ring(&h, cx), "question");
 }
 
+/// The line below the address is about what is typed, and no place beside it: a press there leaves that as it
+/// is, whichever button it is with.
+#[gpui_kit::test]
+async fn a_press_on_the_line_below_the_address_ends_no_typing(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft", "/tall"]).await;
+    for (text, is_refused) in [("http://example.com/news", true), ("tides", false)] {
+        address(&h, cx, text);
+        if is_refused {
+            h.press(cx, "enter", 1);
+        }
+        let field = field_with_focus(&h, cx);
+        for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
+            let line = in_square(&h, cx, tabs[1], |s, _| s.find("url-says").bounds());
+            for down in [true, false] {
+                mouse(&h, cx, line.center(), button, down);
+            }
+            assert_eq!(field_with_focus(&h, cx), field, "{text}, {button:?}");
+            assert_eq!(in_field(&h, cx, &field).0, text, "{button:?}");
+        }
+        h.types(cx, "!");
+        assert_eq!(in_field(&h, cx, &field).0, format!("{text}!"));
+        h.press(cx, "escape", 2);
+    }
+}
+
 /// The button that opens a refused address with `https` is the next stop after those of the header.
 #[gpui_kit::test]
 async fn tab_goes_from_a_refused_address_to_what_can_be_done(cx: &mut TestAppContext) {

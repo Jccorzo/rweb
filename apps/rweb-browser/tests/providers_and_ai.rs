@@ -35,6 +35,7 @@ use rweb_browser::tabs::{
     Chip, ChipState, Elsewhere, Extent, Followed, Goes, Had, Launched, Moved, NotLaunched, Offer,
     Opens, Place, Quotable, Quotes, Tabs, ToCompare, says_instead,
 };
+use rweb_browser::urlbar::TypingEvent;
 use rweb_browser::web::TabKey;
 use rweb_protocol::frame::StreamFlags;
 use rweb_protocol::payload::RouteHeader;
@@ -983,6 +984,8 @@ fn a_fresh_desk_closes_no_tab() {
     // The first desk that was never in front.
     let first = w.type_in("@local tide", Place::FreshDesk).unwrap();
     assert_eq!(at(&w), (1, 3, 1));
+    // The window is told that another one is in front, however many moves it took.
+    assert!(first.moved.to_desk);
     assert_eq!(w.squares(), [first.opens[0].0]);
     assert!(w.tabs.active().conversation().is_some());
     // The next has a blank tab, from when it was in front: several take its place.
@@ -992,13 +995,30 @@ fn a_fresh_desk_closes_no_tab() {
     let second = w.type_in("@local @gpt tide", Place::FreshDesk).unwrap();
     assert_eq!(at(&w), (2, 3, 2));
     assert!(w.tabs.tab(blank).is_none() && second.moved.flights.is_empty());
+    assert!(second.moved.to_desk);
     // None is left that has nothing: another is made.
     let third = w.type_in("tide", Place::FreshDesk).unwrap();
     assert_eq!(at(&w), (3, 4, 1));
+    let beside = w.type_in("@local tide", Place::Beside).unwrap();
+    assert!(third.moved.to_desk && !beside.moved.to_desk);
     let opened = [&first, &second, &third].into_iter();
     for (tab, _) in opened.flat_map(|launched| &launched.opens) {
         assert!(w.tabs.tab(*tab).is_some());
     }
+    // One where an address is half typed has that.
+    w.go(StageMove::AddDesk);
+    let half = "app.test/coun".to_owned();
+    let tab = w.active();
+    let empty = w.tabs.tab_mut(tab).unwrap();
+    empty.type_event(TypingEvent::Focus {
+        current: String::new(),
+    });
+    empty.type_event(TypingEvent::Edit(half.clone()));
+    w.go(StageMove::SwitchDesk(0));
+    w.type_in("tide", Place::FreshDesk).unwrap();
+    assert_eq!(at(&w), (5, 6, 1));
+    let typing = w.tabs.tab(tab).map(|page| page.typing().text());
+    assert_eq!(typing, Some(Some(&*half)));
     assert_eq!(w.path(page), "/a");
 }
 
@@ -1373,20 +1393,21 @@ fn chips_read_no_text() {
     let other = w.talk(ProviderId::ChatGpt);
     let chips = w.tabs.chips(talk, &[]);
     let host = w.site.origin.strip_prefix("http://").unwrap();
-    // The title of the page is its address, which says the host.
-    let chip = |of: Piece, title: String| Chip {
+    let chip = |of: Piece, title: &str| Chip {
         service: None,
         tab: of.square(),
         of,
-        title,
+        title: title.to_owned(),
+        apart: None,
         host: None,
         state: ChipState::Goes,
         had: false,
     };
     let of_page = Piece::page(page, w.site.url("/hats?all=1"));
-    let of_page = chip(of_page, format!("{host}/hats?all=1"));
+    let mut of_page = chip(of_page, "hats");
+    of_page.host = Some(host.to_owned());
     // A conversation in which nothing was asked has nothing to go along.
-    let mut empty = chip(Piece::conversation(other), "ChatGPT".into());
+    let mut empty = chip(Piece::conversation(other), "ChatGPT");
     empty.state = ChipState::NoText;
     assert_eq!(chips, [of_page, empty]);
     // Whose chip it is is not among them, and one that is not on screen reads nothing.
@@ -1462,12 +1483,12 @@ fn chips_read_no_text() {
             .as_ref()
             .is_some_and(|host| w.site.origin.ends_with(host))
     );
-    // Also when that looks like another address, but not when it is no more than its own.
+    // Also when that looks like another address, but not when it is just that.
     let site = w.site.origin.strip_prefix("http://").unwrap().to_owned();
     for (title, says_it) in [
         (format!("{site}.bank.test/login"), false),
         (format!("https://{site}/"), false),
-        (format!("{site}/login"), true),
+        (format!("{site}/login"), false),
         (site.clone(), true),
     ] {
         surface.set_title(&title);
@@ -1787,6 +1808,165 @@ fn a_passage_that_a_service_has_is_named_once_its_square_is_locked() {
     assert_eq!(had(&w), [of_page, Had::Passage("When?".into())]);
 }
 
+/// What is called the same is not the same: it is said how much of that a service has.
+#[test]
+fn two_things_of_one_name_that_a_service_has_are_counted() {
+    use ProviderId::{ChatGpt, Claude, Local};
+    let mut w = Asking::away();
+    let host = w.site.origin.strip_prefix("http://").unwrap().to_owned();
+    let says = |w: &Asking, tab, id| {
+        let chips = w.tabs.chips(tab, &[]);
+        let goes = w.tabs.goes(tab, &chips, false).unwrap();
+        goes.says_had(&w.ai(id)).unwrap_or_default()
+    };
+    // One page at two queries is two, and in two squares it is one.
+    let item = w.page("/item?id=1", "a felt hat");
+    let talk = w.talk(ChatGpt);
+    for (query, text) in [
+        ("1", "a felt hat"),
+        ("2", "a long coat"),
+        ("1", "a felt hat"),
+    ] {
+        w.go_to(item, &format!("/item?id={query}"), text);
+        if w.state(talk, item) != ChipState::Goes {
+            w.press(talk, item);
+        }
+        w.follow_up(talk, "How much?", "A lot.");
+    }
+    let again = w.page("/item?id=1", "a felt hat");
+    w.press(talk, again);
+    w.follow_up(talk, "How much?", "A lot.");
+    w.go(StageMove::Close(again));
+    w.go_to(item, "/other", "nothing");
+    let pages =
+        format!("ChatGPT has the text of 2 pages at {host}/item from before, and gets them again.");
+    assert_eq!(says(&w, talk, ChatGpt), pages);
+
+    // Two conversations that were asked the same, on screen and closed.
+    w.go(StageMove::OpenGroup(1));
+    let two = [w.talk(ChatGpt), w.talk(ChatGpt)];
+    for tab in two {
+        w.ask(tab, AiPrompt::new("When?"), "At noon.");
+    }
+    let here = w.talk(Local);
+    w.follow_up(here, "Which?", "The first.");
+    for tab in two {
+        w.leave_out(here, tab);
+    }
+    assert_eq!(
+        says(&w, here, Local),
+        "Local has 2 conversations “When?” with ChatGPT from before, and gets them again."
+    );
+    for tab in two {
+        w.go(StageMove::Close(tab));
+    }
+    assert_eq!(
+        says(&w, here, Local),
+        "Local has 2 conversations “When?” from before, and gets them again."
+    );
+
+    // Nor does the comparison name one where an answer can quote two.
+    w.go(StageMove::OpenGroup(1));
+    let item = w.page("/item?id=1", "a felt hat");
+    let here = w.talk(Local);
+    w.follow_up(here, "When?", "At one.");
+    w.go(StageMove::DockToBar(item));
+    let there = w.talk(ChatGpt);
+    w.ask(there, AiPrompt::new("When?"), "At noon.");
+    let line = |w: &Asking| w.to_compare(Claude).unwrap().says(&w.ai(Claude));
+    let one = format!("The answer of Local can quote {host}/item.");
+    assert!(line(&w).ends_with(&one), "{}", line(&w));
+    w.go(StageMove::Close(there));
+    let other = w.page("/item?id=2", "a long coat");
+    let third = w.talk(Local);
+    w.leave_out(third, here);
+    w.follow_up(third, "When?", "At two.");
+    w.go(StageMove::DockToBar(other));
+    let two = format!("The answers of Local 1 and Local 2 can quote 2 pages at {host}/item.");
+    assert!(line(&w).ends_with(&two), "{}", line(&w));
+}
+
+/// Two squares beside a conversation are told apart by their chips, whatever was asked in them.
+#[test]
+fn no_two_chips_have_one_name() {
+    use ProviderId::{ChatGpt, Local};
+    let names = |w: &Asking, reader| {
+        let chips = w.tabs.chips(reader, &[]).into_iter();
+        let service = |chip: &Chip| chip.service.map(|by| by.to_string()).unwrap_or_default();
+        let names = chips.map(|chip| (service(&chip), chip.title));
+        names.collect::<Vec<_>>()
+    };
+    // Two pairs, each asked the same.
+    let mut w = Asking::new();
+    let asks = |w: &mut Asking, id, prompt| {
+        let tab = w.talk(id);
+        w.ask(tab, prompt, "So it is.");
+        tab
+    };
+    for (id, question) in [(ChatGpt, "One?"), (Local, "Two?")] {
+        for _ in 0..2 {
+            asks(&mut w, id, AiPrompt::new(question));
+        }
+    }
+    let reader = w.active();
+    assert_eq!(
+        names(&w, reader),
+        [
+            ("ChatGPT 1".to_owned(), "One?".to_owned()),
+            ("ChatGPT 2".to_owned(), "One?".to_owned()),
+            ("Local 1".to_owned(), "Two?".to_owned()),
+        ]
+    );
+
+    // The browser's own question about two passages of a page.
+    let mut w = Asking::new();
+    let hats = w.page("/hats", "a felt hat keeps the rain out");
+    for quote in ["a felt hat", "the rain"] {
+        let prompt = w.passage(hats, quote);
+        asks(&mut w, ChatGpt, prompt);
+    }
+    w.go(StageMove::DockToBar(hats));
+    let reader = w.talk(Local);
+    let said = names(&w, reader);
+    let titles: Vec<_> = said.iter().map(|(_, title)| title.as_str()).collect();
+    let explains = |quote: &str| format!("Explain this passage “{quote}”");
+    assert_eq!(titles, [explains("a felt hat"), explains("the rain")]);
+}
+
+/// Whoever picks what goes to a service sees which page that is.
+#[test]
+fn pages_of_one_name_have_chips_of_their_own() {
+    let names = |targets: &[&str]| {
+        let mut w = Asking::new();
+        for target in targets {
+            w.page(target, "a felt hat");
+        }
+        let talk = w.talk(ProviderId::ChatGpt);
+        let host = w.site.origin.strip_prefix("http://").unwrap();
+        let chips = w.tabs.chips(talk, &[]).into_iter();
+        let names = chips.map(|chip| {
+            assert_eq!(chip.host.as_deref(), (chip.title != host).then_some(host));
+            let title = chip.title.replace(host, "host");
+            (title, chip.apart.unwrap_or_default())
+        });
+        names.collect::<Vec<_>>()
+    };
+    let of = |names: [(&str, &str); 3]| names.map(|(title, apart)| (title.into(), apart.into()));
+    // What is asked for behind a path is not said, and longer paths have the same end.
+    assert_eq!(
+        names(&["/item?id=1", "/item?id=2", "/hats"]),
+        of([("item", "1"), ("item", "2"), ("hats", "")])
+    );
+    assert_eq!(
+        names(&["/de/shop/hats", "/hats", "/fr/shop/hats"]),
+        of([("shop/hats", "1"), ("hats", ""), ("shop/hats", "2")])
+    );
+    assert_eq!(
+        names(&["/?id=1", "/hats", "/?id=2"]),
+        of([("host", "1"), ("hats", ""), ("host", "2")])
+    );
+}
+
 #[test]
 fn nothing_is_said_to_go_when_no_question_is_taken() {
     let mut w = Asking::away();
@@ -1878,6 +2058,23 @@ fn what_goes_is_said_in_the_browser_s_words() {
             vec![page(1), said, passage],
             "Claude has the text of shop.test/1, the conversation “How much?” and a passage of \
              bank.test/a from before, and gets them again.",
+        ),
+        (
+            vec![page(1), page(1)],
+            "Claude has the text of 2 pages at shop.test/1 from before, and gets them again.",
+        ),
+        (
+            vec![
+                Had::ConversationWith(ProviderId::ChatGpt, "When?".into()),
+                Had::Conversation("When?".into()),
+                Had::ConversationWith(ProviderId::ChatGpt, "When?".into()),
+                Had::Conversation("When?".into()),
+                page(1),
+                page(2),
+                page(2),
+            ],
+            "Claude has 2 conversations “When?” with ChatGPT, 2 conversations “When?”, the text of \
+             shop.test/1 and 2 more from before, and gets them again.",
         ),
         (
             (1..6).map(page).collect(),
@@ -2058,11 +2255,11 @@ fn a_pick_is_of_the_page_that_was_there() {
     assert_eq!(w.press(talk, page), ChipState::Goes);
     // What the square shows next is another page, also when only what its address asks for is another: its
     // chip has its name, and nobody pressed that.
-    for path in ["/hats?all=2", "/bank"] {
+    for (path, name) in [("/hats?all=2", "hats"), ("/bank", "bank")] {
         w.go_to(page, path, "Balance 4711 EUR");
         assert_eq!(w.state(talk, page), ChipState::Unpicked, "{path}");
         let chips = w.tabs.chips(talk, &[]);
-        assert!(chips[0].title.ends_with(path), "{chips:?}");
+        assert_eq!(chips[0].title, name);
         w.follow_up(talk, "What is open?", "I cannot say.");
     }
     let sent = w.sent_since(0);
@@ -2072,7 +2269,7 @@ fn a_pick_is_of_the_page_that_was_there() {
     assert_eq!(w.state(talk, page), ChipState::Goes, "that one was picked");
     let (nav, hold) = w.on_its_way(page, "/bank", "Balance 4711 EUR");
     assert_eq!(w.state(talk, page), ChipState::Goes);
-    assert!(w.tabs.chips(talk, &[])[0].title.ends_with("/hats?all=1"));
+    assert_eq!(w.tabs.chips(talk, &[])[0].title, "hats");
     let before = w.service.asked().len();
     w.follow_up(talk, "What is open?", "A hat.");
     let sent = w.sent_since(before);
@@ -2289,8 +2486,9 @@ fn what_an_address_asks_for_goes_to_no_service() {
     let mut w = Asking::new();
     let article = w.page("/article?token=T0KEN", "A felt hat costs 12");
     let host = w.site.origin.strip_prefix("http://").unwrap().to_owned();
-    // The title is not the tab's own, which has it.
-    assert!(w.tabs.tab(article).unwrap().title().contains("T0KEN"));
+    // Nor is it in what the tab is called.
+    let called = w.tabs.tab(article).unwrap().title();
+    assert_eq!(called, format!("article · {host}"));
     let prompt = w.passage(article, "A felt hat");
     let told = prompt.passage.clone().unwrap();
     assert_eq!(told.title, format!("{host}/article"));
@@ -3044,6 +3242,18 @@ fn what_of_a_square_is_offered_elsewhere_is_what_goes() {
     settle(page, nav);
     let refused = w.tabs.go_elsewhere(results, &search(Kagi), &w.registry);
     assert_eq!(refused, Err(NotLaunched::NotThere));
+    // Where another site led to the results, they need not have come.
+    let short = Site::start("localhost");
+    let led = w.site.url("/find?q=high%20tide");
+    short.answer("/s", Reply::redirect(302, &led));
+    w.site.answer("/find", Reply::not_found());
+    let there = Address::parse(&short.url("/s")).unwrap();
+    let page = w.tabs.tab_mut(results).unwrap();
+    let nav = page.open(there);
+    settle(page, nav);
+    assert!(offers(&w, results).contains(&search(Kagi)));
+    let went = w.tabs.go_elsewhere(results, &search(Kagi), &w.registry);
+    assert!(went.is_ok(), "{went:?}");
 
     // What a conversation was asked first goes to each other AI service, with its passage and nothing else.
     let talk = w.talk(Local);
@@ -3606,6 +3816,7 @@ fn what_is_said_to_be_compared_is_what_goes() {
             answers,
             passage,
             quotes: Vec::new(),
+            things: Vec::new(),
         };
         assert_eq!(w.to_compare(ProviderId::Local), Some(told));
         assert!(w.tabs.can_compare());
@@ -3844,17 +4055,23 @@ fn what_goes_to_be_compared_is_said_in_the_browser_s_words() {
     let claude = registry.get(Claude).and_then(ProviderSpec::ai).unwrap();
     let by = |service, number| Answerer { service, number };
     let page = |n: usize| Quotable::Page(format!("shop.test/{n}"));
-    let says = |passage, quotes: Vec<Quotes>| {
+    let says = |passage, quotes: Vec<Quotes>, more: &[Quotable]| {
         let answers = vec![1, 2, 3];
+        let mut things: Vec<Quotable> = Vec::new();
+        for one in quotes.iter().flat_map(|quotes| &quotes.of) {
+            things.extend((!things.contains(one)).then(|| one.clone()));
+        }
+        things.extend_from_slice(more);
         ToCompare {
             answers,
             passage,
             quotes,
+            things,
         }
         .says(&claude)
     };
     let gets = "It gets the question and the 3 answers, over the internet.";
-    assert_eq!(says(false, vec![]), gets);
+    assert_eq!(says(false, vec![], &[]), gets);
     let quotes = |by, of: &[Quotable]| Quotes {
         by,
         of: of.to_vec(),
@@ -3870,7 +4087,10 @@ fn what_goes_to_be_compared_is_said_in_the_browser_s_words() {
             "The answer of Local 2 can quote shop.test/1.",
         ),
         (
-            vec![local(&[page(1), hidden]), gemini(&[page(1), closed])],
+            vec![
+                local(&[page(1), hidden]),
+                gemini(&[page(1), closed.clone()]),
+            ],
             "The answers of Local 2 and Gemini can quote shop.test/1, the conversation “How much?” and a \
              conversation that is closed.",
         ),
@@ -3886,8 +4106,19 @@ fn what_goes_to_be_compared_is_said_in_the_browser_s_words() {
             "The answer of Local 2 can quote shop.test/ab c.",
         ),
     ] {
-        assert_eq!(says(false, quotes), format!("{gets} {names}"));
+        assert_eq!(says(false, quotes, &[]), format!("{gets} {names}"));
     }
+    // Others that are called the same are counted: what tells them apart is not in their names.
+    let asked = Quotable::Conversation(Some("When?".into()));
+    let of = [page(1), asked.clone(), closed.clone(), page(2)];
+    let more = [page(1), asked, closed.clone(), closed, page(2)];
+    assert_eq!(
+        says(false, vec![local(&of)], &more),
+        format!(
+            "{gets} The answer of Local 2 can quote 2 pages at shop.test/1, 2 conversations “When?”, 3 \
+             conversations that are closed and 2 more."
+        )
+    );
 }
 
 #[test]

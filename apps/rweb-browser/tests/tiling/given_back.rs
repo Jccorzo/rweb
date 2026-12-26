@@ -290,7 +290,7 @@ async fn an_address_is_typed_on_wherever_a_key_or_a_command_went_meanwhile(
     }
     // Tab goes on over the buttons beside it into the page: there the user does something else.
     types_an_address(&h, cx, two);
-    h.press(cx, "tab", 3);
+    h.press(cx, "tab", 4);
     assert!(typing(&h, cx, two));
     h.press(cx, "tab", 1);
     assert!(focused(&h, cx, two, "first") && !typing(&h, cx, two));
@@ -361,9 +361,11 @@ async fn a_press_beside_an_address_ends_the_typing(cx: &mut TestAppContext) {
     });
     let in_page = |h: &Harness, cx: &mut TestAppContext, tab, id| place(h, cx, tab, id).center();
     let lock = in_square(&h, cx, one, |s, _| s.find("lock").bounds()).center();
+    let page = in_square(&h, cx, two, |s, _| s.find("page").bounds());
+    let ground = page.bottom_right() - point(px(20.), px(20.));
     let places = [
         ("a field of its page", in_page(&h, cx, two, "field")),
-        ("the ground of its page", in_page(&h, cx, two, "n")),
+        ("the ground of its page", ground),
         ("the other page", in_page(&h, cx, one, "draft")),
         ("a button of the other header", lock),
         ("the bar", bar),

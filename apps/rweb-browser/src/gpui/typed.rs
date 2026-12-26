@@ -21,7 +21,7 @@ use crate::urlbar::{Typing, TypingEvent};
 use crate::web::TabKey;
 
 /// How high the line is at least, in pixels.
-const LINE_PX: f32 = 20.0;
+pub(super) const LINE_PX: f32 = 20.0;
 
 impl BrowserWindow {
     /// What `text` means in an address field: the user's own search gets it, where it is no address and
@@ -123,10 +123,11 @@ impl BrowserWindow {
             .border_b_1()
             .border_color(colors.line)
             // A press on it is none beside the field: what is typed there stays.
-            .on_any_mouse_down(|_, window, cx| {
+            .on_any_mouse_down(cx.listener(move |this, _, window, cx| {
+                this.address_pressed(id);
                 window.prevent_default();
                 cx.stop_propagation();
-            })
+            }))
             .child(
                 line("url-says", says, color)
                     .min_w_0()

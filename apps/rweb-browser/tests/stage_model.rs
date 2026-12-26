@@ -29,6 +29,7 @@ use rweb_browser::history::LeftAt;
 use rweb_browser::tab::{BrowserTab, PageOutput, PageView, Slot};
 use rweb_browser::tabs::{Meanwhile, Tabs};
 use rweb_browser::text_size::{NoSuchSize, TextSize};
+use rweb_browser::urlbar::TypingEvent;
 use rweb_browser::web::TabKey;
 use rweb_flow::fenwick::ScrollAnchor;
 use rweb_flow::find::{FindTicket, search as search_in};
@@ -306,7 +307,11 @@ fn a_web_view_is_never_visible_before_its_tab_landed() {
         assert!(tabs.serve_web().is_empty());
     }
     let [one, two, three] = factory.surfaces().try_into().expect("three web views");
-    let fly = |tabs: &mut Tabs, mv: StageMove| tabs.apply_flying(mv).expect("it is made").flights;
+    let make = |tabs: &mut Tabs, mv: StageMove, dropped| {
+        let moved = tabs.apply_flying(mv, dropped);
+        moved.expect("it is made").flights
+    };
+    let fly = |tabs: &mut Tabs, mv: StageMove| make(tabs, mv, false);
     let shows = |of: &ScriptedSurface| {
         let calls = of.take_calls().into_iter();
         let told: Vec<_> = calls.filter(|c| matches!(c, Call::SetVisible(_))).collect();
@@ -351,8 +356,18 @@ fn a_web_view_is_never_visible_before_its_tab_landed() {
     fly(&mut tabs, StageMove::Solo(2));
     assert_eq!(fly(&mut tabs, StageMove::Solo(3)), []);
     assert!(!two.is_visible() && three.is_visible());
+    // Unless the user dropped it there: that is not told by the kind of the move.
+    let swap = |tab, with| StageMove::PullToStage {
+        tab,
+        drop: Some((with, DropAction::Swap)),
+        ratio: None,
+    };
+    assert_eq!(make(&mut tabs, swap(2, 3), false), []);
+    let both = [(2, FlightDir::ToBar), (3, FlightDir::ToStage)];
+    assert_eq!(make(&mut tabs, swap(3, 2), true), both);
+    tabs.landed(3);
     // A move that is refused leaves everything as it is.
-    assert!(tabs.apply_flying(StageMove::DockToBar(2)).is_err());
+    assert!(tabs.apply_flying(StageMove::DockToBar(2), false).is_err());
     assert!(three.is_visible());
 }
 
@@ -460,6 +475,49 @@ fn a_desk_that_is_added_has_a_page_of_its_own() {
         tabs.tab(1).unwrap().web_key(),
         "a page of its own"
     );
+}
+
+#[test]
+fn a_desk_that_was_added_goes_once_nothing_is_left_on_it() {
+    let mut tabs = Browser::scripted(&ScriptedFactory::new()).tabs();
+    let count = |tabs: &Tabs| tabs.desks().all().len();
+    let first = count(&tabs);
+    // Not one of the first ones, nor one whose tab was used, or has company.
+    go(&mut tabs, StageMove::SwitchDesk(1));
+    go(&mut tabs, StageMove::AddDesk);
+    let used = tabs.desks().current().active().unwrap();
+    let typed = |tab: &mut BrowserTab, text: &str| {
+        let current = String::new();
+        tab.type_event(TypingEvent::Focus { current });
+        tab.type_event(TypingEvent::Edit(text.into()));
+    };
+    typed(tabs.active_mut(), "half");
+    go(&mut tabs, StageMove::AddDesk);
+    go(&mut tabs, StageMove::OpenGroup(1));
+    go(&mut tabs, StageMove::AddDesk);
+    // One that goes as another is added is another one, though it has the same place.
+    let at = tabs.desks().current_index();
+    assert!(tabs.apply_at_once(StageMove::AddDesk).unwrap().to_desk);
+    assert_eq!(tabs.desks().current_index(), at);
+    let empty = tabs.desks().current().active().unwrap();
+    assert_eq!(count(&tabs), first + 3);
+    // The last one goes as it is left, with its tab, and the window is told of that.
+    let effects = go(&mut tabs, StageMove::SwitchDesk(first));
+    let gone = |tab| StageEffect::Closed { tab, index: 0 };
+    assert_eq!(effects, [gone(empty)]);
+    assert_eq!(count(&tabs), first + 2);
+    assert!(tabs.tab(empty).is_none() && tabs.tab(used).is_some());
+    // The one in front keeps its place when one before it goes.
+    tabs.active_mut().type_event(TypingEvent::Escape);
+    assert_eq!(
+        go(&mut tabs, StageMove::SwitchDesk(first + 1)),
+        [gone(used)]
+    );
+    assert_eq!(
+        (count(&tabs), tabs.desks().current_index()),
+        (first + 1, first)
+    );
+    assert_eq!(tabs.len(), 2);
 }
 
 /// The page tab `id` shows.
@@ -1193,5 +1251,20 @@ fn what_goes_on_in_a_tab_that_is_not_on_screen_is_known() {
     pipe.push(&support::content_parts("/q", &Document::new(), &[]).concat());
     pipe.close();
     fixture::drive(tabs.tab_mut(1).unwrap(), nav);
-    assert_eq!((tabs.meanwhile(1), tabs.meanwhile(99)), (None, None));
+    // It came while nobody saw it, which they do once it is on screen.
+    assert_eq!(tabs.meanwhile(1), Some(Meanwhile::Done));
+    go(&mut tabs, StageMove::SwitchDesk(1));
+    assert_eq!(tabs.meanwhile(1), Some(Meanwhile::Done));
+    go(&mut tabs, StageMove::SwitchDesk(0));
+    go(&mut tabs, StageMove::Solo(1));
+    go(&mut tabs, StageMove::DockToBar(1));
+    assert_eq!(tabs.meanwhile(1), None);
+    // One that does not come says so for as long as it is so.
+    let nav = tabs.tab_mut(1).unwrap().open(at("/not-there"));
+    fixture::drive(tabs.tab_mut(1).unwrap(), nav);
+    assert_eq!(tabs.meanwhile(1), Some(Meanwhile::Failed));
+    go(&mut tabs, StageMove::Solo(1));
+    go(&mut tabs, StageMove::DockToBar(1));
+    assert_eq!(tabs.meanwhile(1), Some(Meanwhile::Failed));
+    assert_eq!(tabs.meanwhile(99), None);
 }

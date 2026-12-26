@@ -333,7 +333,7 @@ async fn the_button_takes_nothing_from_the_host(cx: &mut TestAppContext) {
                 assert!(wider.abs() < px(1.), "{width}: {was:?} {is:?}");
             }
             let [was, is] = [&before, &after].map(|all| all[1].size.width);
-            let enough = px(rweb_browser::header::HANDLE_PX);
+            let enough = px(rweb_browser::header::LEAST_HANDLE_PX);
             assert!(is >= was.min(enough) - px(1.), "{width}: {was:?} {is:?}");
             let button = at(&h, cx, tab, "text-size");
             if let Some(button) = button {
@@ -360,7 +360,7 @@ async fn the_button_takes_nothing_from_the_host(cx: &mut TestAppContext) {
     })
     .await;
     let path = Vec::new();
-    stage(&h, cx, StageMove::Resize { path, ratio: 0.82 });
+    stage(&h, cx, StageMove::Resize { path, ratio: 0.75 });
     let mut has_path = Vec::new();
     for width in (1300..1600).step_by(10) {
         resize(&h, cx, width as f32, 700.);

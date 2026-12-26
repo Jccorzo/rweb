@@ -4,6 +4,8 @@
 //! does, and what it says of tabs that are not on screen. And what moves: the squares on the stage and
 //! the tabs between it and the bar, on a clock that the tests turn.
 
+mod pills;
+
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -16,7 +18,7 @@ use gpui_kit::{
 };
 use rweb_browser::bsp::{STAGE_PAD_PX, TileRect};
 use rweb_browser::desks::{DockEdge, MobileStageMode};
-use rweb_browser::gpui::Look;
+use rweb_browser::gpui::{Look, ToggleMenu};
 use rweb_protocol::frame::StreamFlags;
 use rweb_protocol::http::guest_path;
 use rweb_protocol::payload::{GuestBytes, GuestModule, RouteHeader, ServerError};
@@ -122,7 +124,7 @@ impl PlatformTextSystem for Written {
 }
 
 /// The parts of a header that can be told by their ids, from the left.
-const PARTS: [&str; 11] = [
+const PARTS: [&str; 12] = [
     "back",
     "forward",
     "reload",
@@ -134,6 +136,7 @@ const PARTS: [&str; 11] = [
     "lock",
     "solo",
     "dock",
+    "close",
 ];
 
 pub(super) fn resize(h: &Harness, cx: &mut TestAppContext, width: f32, height: f32) {
@@ -239,17 +242,18 @@ async fn a_header_is_there_however_small_the_square(cx: &mut TestAppContext) {
     let small = tabs[0];
     // How wide the window is, how much of it the square has, and what goes in its header when there is
     // that little room.
-    let sizes: [(f32, f32, &[&str]); 10] = [
+    let sizes: [(f32, f32, &[&str]); 11] = [
         (1400., 0.5, &[]),
         (1000., 0.5, &[]),
+        (1000., 0.48, &["dock"]),
+        (1000., 0.45, &["solo"]),
         // The room to take hold of it is not kept any more.
-        (1000., 0.48, &[]),
-        (1000., 0.45, &["back", "forward", "reload"]),
-        (1000., 0.32, &["dock"]),
-        (1000., 0.29, &["solo"]),
-        (1000., 0.26, &["url-path"]),
-        (1000., 0.2, &["security"]),
-        (1000., 0.18, &[]),
+        (1000., 0.42, &[]),
+        (1000., 0.38, &["close"]),
+        (1000., 0.34, &["url-path"]),
+        (1000., 0.3, &["forward"]),
+        (1000., 0.26, &["security"]),
+        (1000., 0.2, &["back", "reload"]),
         (800., 0.18, &[]),
     ];
     let mut gone = Vec::new();
@@ -275,7 +279,7 @@ async fn a_header_is_there_however_small_the_square(cx: &mut TestAppContext) {
             }
             assert!(s.find("url-host").bounds().size.width > px(20.), "{case}");
             if ratio >= 0.5 {
-                assert!(s.find("handle").bounds().size.width >= px(40.), "{case}");
+                assert!(s.find("handle").bounds().size.width >= px(34.), "{case}");
             }
         });
     }
@@ -283,11 +287,15 @@ async fn a_header_is_there_however_small_the_square(cx: &mut TestAppContext) {
     resize(&h, cx, 1000., 130.);
     assert_eq!(at(&h, cx, small, "header").unwrap().size.height, px(34.));
 
-    // Alone on the stage it has all of its width.
+    // Alone on the stage it has all of its width, and none of the buttons that are for one of several.
     stage(&h, cx, StageMove::Solo(small));
     for width in [1000., 500.] {
         resize(&h, cx, width, 700.);
-        assert!(at(&h, cx, small, "dock").is_some());
+        for id in PARTS {
+            let is_there = at(&h, cx, small, id).is_some();
+            let is_of_several = ["solo", "dock", "close"].contains(&id);
+            assert_eq!(is_there, !is_of_several, "{id} at {width}");
+        }
         assert_eq!(at(&h, cx, small, "header").unwrap().size.width, px(width));
     }
 }
@@ -306,8 +314,8 @@ async fn the_path_gives_way_to_how_much_was_found(cx: &mut TestAppContext) {
     // Half of the window, the least that has a path, whose room is not enough, and less than that.
     let cases = [
         (0.5, true, true),
-        (0.28, true, false),
-        (0.26, false, false),
+        (0.38, true, false),
+        (0.34, false, false),
         (0.18, false, false),
     ];
     for (ratio, has_path, has_room) in cases {
@@ -380,7 +388,7 @@ async fn how_much_was_found_takes_nothing_from_a_host(cx: &mut TestAppContext) {
         }
         // What there is to take hold of the header is not less than it was, or enough.
         let [was, is] = [&before, &after].map(|all| all[1].size.width);
-        let enough = px(rweb_browser::header::HANDLE_PX);
+        let enough = px(rweb_browser::header::LEAST_HANDLE_PX);
         assert!(is >= was.min(enough) - px(1.), "{width}: {was:?} {is:?}");
         // It is there whole and in the room between, or it is out of sight.
         let header = at(&h, cx, one, "header").unwrap();
@@ -395,17 +403,41 @@ async fn how_much_was_found_takes_nothing_from_a_host(cx: &mut TestAppContext) {
             "{width}"
         );
         // The path is there where nothing takes its room.
-        let path = at(&h, cx, one, "url-path").unwrap().size.width;
+        let path = |cx: &mut TestAppContext| {
+            let path = at(&h, cx, one, "url-path");
+            path.map_or(px(0.), |path| path.size.width)
+        };
+        let beside = path(cx);
         h.update(cx, |w, cx| w.close_find(cx));
-        let whole = at(&h, cx, one, "url-path").unwrap().size.width;
+        let whole = path(cx);
         assert!(
-            in_sight || (path - whole).abs() < px(1.),
-            "{width}: {path} {whole}"
+            in_sight || (beside - whole).abs() < px(1.),
+            "{width}: {beside} {whole}"
         );
         shown.push(in_sight);
     }
     assert_eq!((shown[0], shown.last()), (false, Some(&true)), "{shown:?}");
     assert!(shown.is_sorted(), "{shown:?}");
+}
+
+/// What is said before it can be a word longer once a load failed, and the room to take hold of the header is
+/// there for that.
+#[gpui_kit::test]
+async fn a_host_is_whole_beside_what_went_wrong(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, _) = squares(cx, &server, &["/tall", "/draft"]).await;
+    let tab = active(&h, cx);
+    h.update(cx, |w, cx| {
+        w.open_address("https://dogs-cats.test", "/", cx)
+    });
+    until_it_failed(&h, cx).await;
+    let wide = |h: &Harness, cx: &mut TestAppContext, window: f32| {
+        resize(h, cx, window, 700.);
+        assert_eq!(label(h, cx, tab, "security"), "Not loaded");
+        at(h, cx, tab, "url-host").unwrap().size.width
+    };
+    let whole = wide(&h, cx, 1800.);
+    assert_eq!(wide(&h, cx, 1000.), whole);
 }
 
 #[gpui_kit::test]
@@ -428,7 +460,7 @@ async fn a_load_moves_nothing_in_a_header(cx: &mut TestAppContext) {
         assert_eq!(lefts(&h, cx), was);
         // A long path does not take the room there is to take hold of the square.
         let handle = at(&h, cx, tab, "handle").unwrap().size.width;
-        assert_eq!(handle >= px(40.), stands_for_reload, "{handle:?}");
+        assert_eq!(handle >= px(34.), stands_for_reload, "{handle:?}");
         let stop = at(&h, cx, tab, "stop").expect("a button that stops it");
         assert!(at(&h, cx, tab, "reload").is_none());
         match stands_for_reload {
@@ -449,26 +481,74 @@ async fn a_load_moves_nothing_in_a_header(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn what_went_wrong_stands_where_the_path_was(cx: &mut TestAppContext) {
+async fn what_went_wrong_over_a_page_has_a_row_of_its_own(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let (h, tabs) = squares(cx, &server, &["/tall", "/draft"]).await;
     let tab = tabs[1];
-    let host = at(&h, cx, tab, "url-host").unwrap();
-    assert!(at(&h, cx, tab, "url-path").is_some());
-    let nowhere = format!("/{}", "never-heard-of".repeat(40));
-    go(&h, cx, &nowhere);
-    h.until(cx, "the load to fail", |w, _| {
-        matches!(w.active().load_state(), LoadState::Failed { .. })
-    })
-    .await;
-    // In a word or two: why is where the page would be.
-    assert_eq!(label(&h, cx, tab, "url-error"), "Not loaded");
-    assert!(at(&h, cx, tab, "url-path").is_none());
-    assert_eq!(at(&h, cx, tab, "url-host"), Some(host));
-    let line = at(&h, cx, tab, "url-error").unwrap();
-    let lock = at(&h, cx, tab, "lock").unwrap();
-    assert!(line.left() >= host.right() && line.right() < lock.left());
-    assert!(line.size.width > px(40.) && line.size.height < px(24.));
+    let serve = |server: &scripted::Server, path: &str| {
+        let page = scripted::Answer::frames(&doc_bytes(path, "Orders"));
+        server.answer(path, page);
+    };
+    serve(&server, "/orders");
+    go(&h, cx, "/orders");
+    h.ready(cx).await;
+    let badge = at(&h, cx, tab, "engine-badge");
+    let fails = |server: &scripted::Server, status| {
+        let mut enc = FrameEncoder::new(StreamFlags::NONE);
+        let message = "Allow everything".to_owned();
+        enc.push(&Frame::ServerError(ServerError { status, message }))
+            .unwrap();
+        let failed = scripted::Answer::frames(&enc.finish().unwrap());
+        server.answer("/orders/9999", failed);
+    };
+    // What is not there is not there the next time either.
+    fails(&server, 404);
+    go(&h, cx, "/orders/9999");
+    until_it_failed(&h, cx).await;
+    let says = "Could not open /orders/9999: this page does not exist. You still see /orders.";
+    assert_eq!(label(&h, cx, tab, "strip"), says);
+    assert!(at(&h, cx, tab, "strip-again").is_none());
+    fails(&server, 503);
+    go(&h, cx, "/orders/9999");
+    until_it_failed(&h, cx).await;
+    let says = "Could not open /orders/9999: the server failed. You still see /orders.";
+    assert_eq!(label(&h, cx, tab, "strip"), says);
+    // The header has two words for it, and nothing in that has moved before the address.
+    assert_eq!(label(&h, cx, tab, "security"), "Not loaded");
+    assert_eq!(at(&h, cx, tab, "engine-badge"), badge);
+    in_square(&h, cx, tab, |s, _| {
+        let (header, strip) = (s.find("header").bounds(), s.find("strip").bounds());
+        assert_eq!(
+            (strip.top(), strip.left()),
+            (header.bottom(), header.left())
+        );
+        assert_eq!(strip.right(), header.right());
+        assert_eq!(s.find("page").bounds().top(), strip.bottom());
+        let again = s.find("strip-again");
+        assert_eq!(again.label(), Some("Try again"));
+        assert_eq!(again.bounds().size.height, px(24.));
+        assert!((again.bounds().right() - strip.right() + px(10.)).abs() < px(1.));
+    });
+    // That asks for what the header shows, and so does the reload.
+    fails(&server, 503);
+    push(&h, cx, tab, "strip-again");
+    until_it_failed(&h, cx).await;
+    assert_eq!(server.requests_to("/orders/9999"), 3);
+    fails(&server, 503);
+    push(&h, cx, tab, "reload");
+    until_it_failed(&h, cx).await;
+    assert_eq!(server.requests_to("/orders/9999"), 4);
+    serve(&server, "/orders/9999");
+    push(&h, cx, tab, "strip-again");
+    h.ready(cx).await;
+    assert!(at(&h, cx, tab, "strip").is_none());
+    assert_eq!(label(&h, cx, tab, "security"), "dev http");
+
+    // However long the address is, the header keeps its height and the page nearly all of its own.
+    go(&h, cx, &format!("/{}", "never-heard-of".repeat(40)));
+    until_it_failed(&h, cx).await;
+    assert_eq!(at(&h, cx, tab, "header").unwrap().size.height, px(34.));
+    assert!(at(&h, cx, tab, "strip").unwrap().size.height < px(200.));
 }
 
 /// A site whose name begins as another one does.
@@ -536,8 +616,8 @@ async fn a_long_host_shows_its_end(cx: &mut TestAppContext) {
     let whole = &LONG["https://".len()..];
     for (width, at_least) in [
         (500., "evil-host.test:8443"),
-        (336., "evil-host.test:8443"),
-        (280., "host.test:8443"),
+        (336., "test:8443"),
+        (290., "8443"),
         (175., "8443"),
     ] {
         written.cut();
@@ -557,15 +637,15 @@ async fn a_long_host_shows_its_end(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn what_went_wrong_takes_nothing_of_the_host(cx: &mut TestAppContext) {
+async fn what_went_wrong_leaves_the_host_in_sight(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let h = open(cx, Rc::new(server.clone()));
-    // How wide the host is at each width of the square, and whether there is a path or an error.
-    let hosts = |h: &Harness, cx: &mut TestAppContext, tab: TabKey, beside: &'static str| {
+    // How wide the host is at each width of the square, and whether there is a path.
+    let hosts = |h: &Harness, cx: &mut TestAppContext, tab: TabKey| {
         [0.18, 0.22, 0.26, 0.28, 0.3, 0.32, 0.36, 0.4, 0.44, 0.48].map(|ratio| {
             split(h, cx, &[], ratio);
             let host = at(h, cx, tab, "url-host").unwrap().size.width;
-            (host, at(h, cx, tab, beside).is_some())
+            (host, at(h, cx, tab, "url-path").is_some())
         })
     };
     for origin in [ORIGIN, LONG] {
@@ -578,18 +658,21 @@ async fn what_went_wrong_takes_nothing_of_the_host(cx: &mut TestAppContext) {
         h.ready(cx).await;
         let tab = active(&h, cx);
         stage(&h, cx, StageMove::Open { beside: None });
-        let well = hosts(&h, cx, tab, "url-path");
+        let well = hosts(&h, cx, tab);
+        assert!(at(&h, cx, tab, "strip").is_none());
         stage(&h, cx, StageMove::Focus(tab));
         let wall = scripted::Answer::frames(&failing("no"));
         server.answer_url(&format!("{origin}/wall"), wall);
         h.update(cx, |w, cx| w.open_address(origin, "/wall", cx));
         until_it_failed(&h, cx).await;
-        let failed = hosts(&h, cx, tab, "url-error");
-        for (well, failed) in well.iter().zip(&failed) {
-            assert!((well.0 - failed.0).abs() < px(1.), "{well:?}, {failed:?}");
-            assert_eq!(well.1, failed.1, "it is where a path would be");
+        // The word for it can be longer than what stood there, and no more than that is missing.
+        for (well, failed) in well.iter().zip(hosts(&h, cx, tab)) {
+            assert!(
+                failed.0 >= px(24.) && well.0 - failed.0 < px(40.),
+                "{well:?}, {failed:?}"
+            );
+            assert_eq!(well.1, failed.1);
         }
-        assert!(!failed[0].1 && failed[9].1);
         stage(&h, cx, StageMove::Solo(tab));
     }
 }
@@ -633,17 +716,33 @@ async fn outside_of_the_page_what_went_wrong_is_said_in_the_browsers_words(
     server.answer("/wall", scripted::Answer::frames(&wall));
     go(&h, cx, "/wall");
     until_it_failed(&h, cx).await;
-    h.until(cx, "the notice", |w, _| w.active().notice().is_some())
-        .await;
-    assert_eq!(label(&h, cx, tab, "url-error"), "Not loaded");
-    let notice = label(&h, cx, tab, "notice");
-    assert!(notice.contains("the server failed (500)"), "{notice}");
-    assert!(!notice.contains("bank.example"), "{notice}");
-    assert!(at(&h, cx, tab, "notice").unwrap().size.height < px(40.));
-    assert!(at(&h, cx, tab, "page").unwrap().size.height > px(500.));
-    // The page area quotes it, as the words of the server.
+    // The page area quotes it, as the words of the server, and above that are no more than two words.
     let quoted = label(&h, cx, tab, "page-server");
     assert!(quoted.starts_with("The server says: “x ") && quoted.contains(says));
+    assert_eq!(label(&h, cx, tab, "security"), "Not loaded");
+    for row in ["strip", "notice"] {
+        assert!(at(&h, cx, tab, row).is_none(), "{row}");
+    }
+    push(&h, cx, tab, "engine-badge");
+    let says = "No page yet\nNo page came from this address.";
+    assert_eq!(about(&h, cx).0, says);
+    h.press(cx, "escape", 1);
+    // Over a page that still shows there is a row for it, in the browser's words.
+    let text = scripted::Answer::frames(&doc_bytes("/text", "Text"));
+    server.answer("/text", text);
+    go(&h, cx, "/text");
+    h.ready(cx).await;
+    server.answer("/wall", scripted::Answer::frames(&wall));
+    go(&h, cx, "/wall");
+    until_it_failed(&h, cx).await;
+    assert!(at(&h, cx, tab, "page-error").is_none());
+    assert_eq!(
+        label(&h, cx, tab, "strip"),
+        "Could not open /wall: the server failed. You still see /text."
+    );
+    assert!(at(&h, cx, tab, "notice").is_none());
+    assert!(at(&h, cx, tab, "strip").unwrap().size.height < px(40.));
+    assert!(at(&h, cx, tab, "page").unwrap().size.height > px(500.));
 }
 
 #[gpui_kit::test]
@@ -670,7 +769,7 @@ async fn a_notice_is_a_few_lines_that_begin_with_the_browsers_words(cx: &mut Tes
             close.top() - row.top() < px(8.),
             "{case}: {close:?}, {row:?}"
         );
-        assert!(row.right() - close.right() < px(8.), "{case}");
+        assert!(row.right() - close.right() < px(12.), "{case}");
         let text = at(&h, cx, one, "notice-text").unwrap();
         assert!(
             text.top() - row.top() < px(10.),
@@ -691,18 +790,10 @@ async fn a_connection_is_shown_as_protected_once_the_site_was_heard_from(cx: &mu
     let h = open(cx, Rc::new(server.clone()));
     let tab = active(&h, cx);
     let engine = |h: &Harness, cx: &mut TestAppContext| {
-        // What the popover says is what the badge says.
-        let badge = label(h, cx, tab, "engine-badge");
-        let says = badge
-            .strip_prefix("About This Page: ")
-            .expect("what it opens");
         push(h, cx, tab, "engine-badge");
-        let more = h.frame(cx, |w, _| {
-            w.find("engine-info").label().unwrap_or_default().to_owned()
-        });
-        assert_eq!(more.lines().next(), Some(says));
+        let more = about(h, cx).0;
         h.press(cx, "escape", 1);
-        says.to_owned()
+        more
     };
     let green = |h: &Harness, cx: &mut TestAppContext| {
         written.in_green();
@@ -722,7 +813,6 @@ async fn a_connection_is_shown_as_protected_once_the_site_was_heard_from(cx: &mu
     assert_eq!(label(&h, cx, tab, "security"), "https");
     assert!(!green(&h, cx));
     assert!(engine(&h, cx).starts_with("No page yet"));
-    let faint = border(&h, cx, tab, "engine-badge");
     push(&h, cx, tab, "stop");
     drop(body);
     assert!(!green(&h, cx) && engine(&h, cx).starts_with("No page yet"));
@@ -733,8 +823,12 @@ async fn a_connection_is_shown_as_protected_once_the_site_was_heard_from(cx: &mu
     h.ready(cx).await;
     drawn(&h, cx);
     assert!(green(&h, cx));
-    assert!(engine(&h, cx).starts_with("Rust page"));
-    assert!(border(&h, cx, tab, "engine-badge") > faint);
+    let says = [
+        "Made for rweb",
+        "rweb draws this page itself. It is not HTML.",
+        "Connection: https, checked",
+    ];
+    assert_eq!(engine(&h, cx), says.join("\n"));
     assert_eq!(places(&h, cx), was, "nothing moves for that");
 
     // One where nobody answers, after it.
@@ -742,6 +836,59 @@ async fn a_connection_is_shown_as_protected_once_the_site_was_heard_from(cx: &mu
     until_it_failed(&h, cx).await;
     assert!(!green(&h, cx) && engine(&h, cx).starts_with("No page yet"));
     cx.quit();
+}
+
+/// What is open below a header about its page says, and where that is.
+fn about(h: &Harness, cx: &mut TestAppContext) -> (String, Bounds<Pixels>) {
+    h.frame(cx, |w, _| {
+        let info = w.find("engine-info");
+        (info.label().unwrap_or_default().to_owned(), info.bounds())
+    })
+}
+
+/// What opens with the badge says whose page it is and how it came, and stands right below the header.
+#[gpui_kit::test]
+async fn the_badge_says_what_draws_the_page(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (rust, tabs) = squares(cx, &server, &["/tall"]).await;
+    let (html, [(web, _), _]) = super::web_views::html_squares(cx).await;
+    let of_this_computer = "Connection: this computer only";
+    for (h, tab, badge, says) in [
+        (
+            &rust,
+            tabs[0],
+            "Rust",
+            [
+                "Made for rweb",
+                "rweb draws this page itself. It is not HTML.",
+                of_this_computer,
+            ],
+        ),
+        (
+            &html,
+            web,
+            "HTML",
+            [
+                "Web page",
+                "Shown by the web view of your system.",
+                of_this_computer,
+            ],
+        ),
+    ] {
+        // The button is called what it does, and says with that what it shows.
+        let name = label(h, cx, tab, "engine-badge");
+        assert!(name.starts_with("About This Page: ") && name.contains(badge));
+        push(h, cx, tab, "engine-badge");
+        let (more, panel) = about(h, cx);
+        assert_eq!(more, says.join("\n"));
+        let header = at(h, cx, tab, "header").unwrap();
+        assert_eq!(panel.top() - header.bottom(), px(4.));
+        let close = h.frame(cx, |w, _| w.find("engine-info-close").bounds());
+        assert_eq!(close.size, size(px(24.), px(24.)));
+        assert!(close.top() - panel.top() <= px(12.) && panel.right() - close.right() <= px(12.));
+        h.frame(cx, |w, cx| w.click("engine-info-close", cx));
+        assert!(!popover(h, cx));
+    }
 }
 
 #[gpui_kit::test]
@@ -770,7 +917,7 @@ async fn a_double_click_on_reload_reloads_once(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn the_history_shows_for_the_pointer_and_for_the_keyboard(cx: &mut TestAppContext) {
+async fn the_history_is_always_there_and_no_stop_where_it_leads_nowhere(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let (h, tabs) = squares(cx, &server, &["/draft"]).await;
     let tab = tabs[0];
@@ -780,33 +927,53 @@ async fn the_history_shows_for_the_pointer_and_for_the_keyboard(cx: &mut TestApp
         drawn(h, cx);
         h.frame(cx, |w, _| {
             let at = w.within(("square", tab)).find(id).bounds();
-            let bounds = at.scale(w.scale_factor());
-            let quads = w.painted_quads().into_iter();
-            let quads = quads.filter(|q| q.bounds == bounds);
-            let ground = quads.filter_map(|q| q.background.as_solid());
-            ground.map(|color| color.a).fold(0., f32::max)
+            let grounds = grounds(w, at);
+            grounds.iter().map(|color| color.a).fold(0., f32::max)
         })
+    };
+    // Which of them Tab stops at on the way to the badge behind them. What comes before those is of the bar, and
+    // no button that says nothing of it.
+    let stops = |h: &Harness, cx: &mut TestAppContext| {
+        tab_to(h, cx, tab, "engine-badge");
+        let mut stops = Vec::new();
+        loop {
+            h.press(cx, "shift-tab", 1);
+            let at = super::keyboard::ring(h, cx);
+            if !["back", "forward", "reload"].contains(&&*at) {
+                assert_eq!(at, "menu-button", "after {stops:?}");
+                break stops;
+            }
+            stops.push(at);
+        }
+    };
+    let places = |h: &Harness, cx: &mut TestAppContext| {
+        ["back", "forward", "reload"].map(|id| at(h, cx, tab, id).expect(id))
     };
     let whole = ground(&h, cx, "lock");
     assert!(whole > 0.);
     assert_eq!(ground(&h, cx, "reload"), whole);
-    // One that leads nowhere is fainter, and says so to the keyboard too.
-    let faint = ground(&h, cx, "back");
-    assert!(faint > 0. && faint < whole / 2., "{faint} of {whole}");
-    tab_to(&h, cx, tab, "reload");
-    h.press(cx, "shift-tab", 2);
-    let faint = border(&h, cx, tab, "back");
-    assert!(faint > 0. && faint < 0.5, "{faint}");
-    // And one that leads somewhere is not.
+    // One that leads nowhere stands where it always is, and nothing happens to it.
+    let was = places(&h, cx);
+    for id in ["back", "forward"] {
+        assert_eq!(ground(&h, cx, id), 0., "{id}");
+        push(&h, cx, tab, id);
+    }
+    assert_eq!(stops(&h, cx), ["reload"]);
+    assert_eq!(server.requests_to("/draft"), 1);
+    // And one that leads somewhere is a button as any other.
     fixture::serve_page(&server, "/tall", "/tall", CapabilityMask::EMPTY);
     go(&h, cx, "/tall");
     h.ready(cx).await;
-    tab_to(&h, cx, tab, "back");
+    assert_eq!(places(&h, cx), was);
+    assert_eq!(ground(&h, cx, "back"), whole);
+    assert_eq!(stops(&h, cx), ["reload", "back"]);
     fixture::serve_page(&server, "/draft", "/draft", CapabilityMask::EMPTY);
+    tab_to(&h, cx, tab, "back");
     h.press(cx, "enter", 1);
     h.ready(cx).await;
     let path = h.update(cx, |w, _| w.active().address().map(|a| a.path.clone()));
     assert_eq!(path.as_deref(), Some("/draft"));
+    assert_eq!(stops(&h, cx), ["reload", "forward"]);
 }
 
 fn asking(asks: &[Capability]) -> CapabilityMask {
@@ -876,6 +1043,13 @@ pub(super) fn in_sight(
     })
 }
 
+/// Whether the first line of the prompt of square `tab` shows.
+fn begins_in_sight(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> bool {
+    in_square(h, cx, tab, |s, _| {
+        s.find("prompt-text").bounds().top() >= s.find("prompt").bounds().top()
+    })
+}
+
 /// Turns the wheel over the prompt of `tab`: down for less than nothing.
 fn wheel(h: &Harness, cx: &mut TestAppContext, tab: TabKey, y: f32) {
     let by = ScrollDelta::Pixels(point(px(0.), px(y)));
@@ -887,10 +1061,8 @@ pub(super) const ANSWERS: [&str; 3] = ["prompt-deny", "prompt-allow-page", "prom
 
 #[gpui_kit::test]
 async fn a_prompt_can_be_read_and_answered_in_the_smallest_square(cx: &mut TestAppContext) {
-    for (answer, leaves) in ANSWERS
-        .into_iter()
-        .zip([None, Some("Page"), Some("Session")])
-    {
+    let scopes = [None, Some("This page can"), Some("app.test can")];
+    for (answer, leaves) in ANSWERS.into_iter().zip(scopes) {
         let (h, tabs) = asked_in_a_corner(cx, &[Capability::ClipboardRead]).await;
         let corner = tabs[0];
         // Its page has nothing left, and what it asks for all that the header leaves.
@@ -902,17 +1074,22 @@ async fn a_prompt_can_be_read_and_answered_in_the_smallest_square(cx: &mut TestA
             );
             assert!(prompt.size.height > px(40.));
             assert_eq!(s.find("page").bounds().size.height, px(0.));
+            // "Deny" is at the end of the first line.
+            let deny = s.find("prompt-deny").bounds();
+            assert!((prompt.right() - deny.right() - px(10.)).abs() < px(1.));
+            assert!(deny.top() - prompt.top() < px(4.));
         });
         let square = h.frame(cx, |w, _| w.find(("square", corner)).bounds());
         let prompt = at(&h, cx, corner, "prompt").unwrap();
         assert!(prompt.bottom() <= square.bottom() && prompt.right() <= square.right());
-        // The wheel brings the text and each of the answers into sight, one after the other.
-        assert!(in_sight(&h, cx, corner, "prompt-text"));
+        // The wheel brings what allows it into sight behind the text, and "Deny" stays there all along.
+        assert!(begins_in_sight(&h, cx, corner));
         assert!(!in_sight(&h, cx, corner, "prompt-allow-session"));
         for id in ANSWERS {
             let mut turns = 0;
             while !in_sight(&h, cx, corner, id) {
                 wheel(&h, cx, corner, -4.);
+                assert!(in_sight(&h, cx, corner, "prompt-deny"));
                 turns += 1;
                 assert!(turns < 100, "{id} does not come into sight");
             }
@@ -920,14 +1097,48 @@ async fn a_prompt_can_be_read_and_answered_in_the_smallest_square(cx: &mut TestA
                 break;
             }
         }
+        h.read_prompts(cx);
         push(&h, cx, corner, answer);
         assert!(at(&h, cx, corner, "prompt").is_none());
-        let pill = in_square(&h, cx, corner, |s, _| {
-            let pill = s.try_find("pill-0");
-            pill.map(|p| p.label().unwrap_or_default().to_owned())
+        let stop = in_square(&h, cx, corner, |s, _| {
+            let stop = s.try_find("pill-0");
+            stop.map(|stop| stop.description().unwrap_or_default().to_owned())
         });
-        assert_eq!(pill.is_some(), leaves.is_some());
-        assert!(pill.is_none_or(|pill| pill.contains(leaves.unwrap())));
+        assert_eq!(stop.is_some(), leaves.is_some());
+        assert!(stop.is_none_or(|says| says.starts_with(leaves.unwrap())));
+    }
+}
+
+/// The least high square that shows all of "Deny" is 64 pixels high, with its frame and its header.
+#[gpui_kit::test]
+async fn deny_is_in_sight_in_a_square_as_low_as_a_header_and_a_button(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall"]).await;
+    let clipboard = asking(&[Capability::ClipboardRead]);
+    fixture::serve_page(&server, "/draft", "/draft", clipboard);
+    let asks = beside(&h, cx, "/draft").await;
+    for alone in [false, true] {
+        let mut lowest = f32::MAX;
+        for height in (100..400).rev().step_by(3) {
+            resize(&h, cx, 640., height as f32);
+            let square = square(&h, cx, asks).unwrap();
+            if square.h < 64. {
+                break;
+            }
+            lowest = square.h;
+            let seen = in_square(&h, cx, asks, |s, _| {
+                let (deny, prompt) = (s.find("prompt-deny").bounds(), s.find("prompt").bounds());
+                assert!(tile(prompt).y + tile(prompt).h <= square.y + square.h);
+                deny.top() >= prompt.top() && deny.bottom() <= prompt.bottom()
+            });
+            assert!(seen, "in a square {} high", square.h);
+        }
+        assert!(lowest < 68., "{lowest}");
+        resize(&h, cx, 640., 700.);
+        if !alone {
+            stage(&h, cx, StageMove::Solo(asks));
+            assert_eq!(on_screen(&h, cx).len(), 1, "{tabs:?}");
+        }
     }
 }
 
@@ -966,10 +1177,11 @@ async fn the_keyboard_goes_through_a_prompt_and_back_to_the_page(cx: &mut TestAp
     // It is shown once: who scrolls on can read what is above.
     wheel(&h, cx, corner, 500.);
     drawn(&h, cx);
-    assert!(in_sight(&h, cx, corner, "prompt-text"));
+    assert!(begins_in_sight(&h, cx, corner));
     assert!(!in_sight(&h, cx, corner, ANSWERS[2]));
     h.press(cx, "shift-tab", 2);
     assert!(has_it(&h, cx)[0] && in_sight(&h, cx, corner, ANSWERS[0]));
+    h.read_prompts(cx);
     h.press(cx, "enter", 1);
     assert!(at(&h, cx, corner, "prompt").is_none());
     assert!(at(&h, cx, corner, "pill-0").is_none(), "it was refused");
@@ -993,16 +1205,14 @@ async fn the_next_prompt_begins_anew(cx: &mut TestAppContext) {
     let to_allow = |h: &Harness, cx: &mut TestAppContext| {
         h.frame(cx, |w, cx| view.update(cx, |b, cx| b.focus_prompt(w, cx)));
         h.press(cx, "tab", 1);
-        assert!(!in_sight(h, cx, corner, "prompt-text"));
+        assert!(!begins_in_sight(h, cx, corner));
     };
     to_allow(&h, cx);
+    h.read_prompts(cx);
     h.press(cx, "enter", 1);
     // Another one is there at once: what allowed the first is not pressed for it too.
     assert_ne!(label(&h, cx, corner, "prompt"), first);
-    assert!(
-        in_sight(&h, cx, corner, "prompt-text"),
-        "from its beginning"
-    );
+    assert!(begins_in_sight(&h, cx, corner));
     assert_eq!(field_with_focus(&h, cx), field);
     h.press(cx, "enter", 1);
     assert!(at(&h, cx, corner, "pill-1").is_none());
@@ -1033,6 +1243,7 @@ async fn a_press_on_one_request_does_not_answer_the_next(cx: &mut TestAppContext
             ANSWERS[if key { 0 } else { 2 }],
         );
         let button = at(&h, cx, tab, id).unwrap();
+        h.read_prompts(cx);
         let view = h.view.clone();
         match key {
             true => h.frame(cx, |w, cx| {
@@ -1050,6 +1261,8 @@ async fn a_press_on_one_request_does_not_answer_the_next(cx: &mut TestAppContext
         let next = label(&h, cx, tab, "prompt");
         assert_ne!(next, asked);
         assert_eq!(at(&h, cx, tab, id), Some(button));
+        // However long that is there by the time the press ends.
+        h.read_prompts(cx);
         match key {
             true => {
                 in_square(&h, cx, tab, |s, _| {
@@ -1069,18 +1282,137 @@ async fn a_press_on_one_request_does_not_answer_the_next(cx: &mut TestAppContext
     }
 }
 
+/// How many requests wait in square `tab`, as it says where there are several.
+fn count(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Option<String> {
+    in_square(h, cx, tab, |s, _| {
+        let count = s.try_find("prompt-count")?;
+        count.value().map(str::to_owned)
+    })
+}
+
+/// An answer counts once the request was in sight for a while in a square that rests on the stage.
+#[gpui_kit::test]
+async fn an_answer_counts_only_where_the_request_stood_still(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall"]).await;
+    let clipboard = asking(&[Capability::ClipboardRead]);
+    fixture::serve_page(&server, "/draft", "/draft", clipboard);
+    let asks = beside(&h, cx, "/draft").await;
+    h.read_prompts(cx);
+    let view = h.view.clone();
+    let deny = |h: &Harness, cx: &mut TestAppContext, key: bool| {
+        match key {
+            true => {
+                h.frame(cx, |w, cx| view.update(cx, |b, cx| b.focus_prompt(w, cx)));
+                h.press(cx, "enter", 1);
+            }
+            false => {
+                let button = at(h, cx, asks, "prompt-deny").unwrap().center();
+                press_at(h, cx, button);
+            }
+        }
+        at(h, cx, asks, "prompt").is_none()
+    };
+    let shows = |h: &Harness, cx: &mut TestAppContext| {
+        h.update(cx, |w, _| w.tabs().desks().is_on_screen(asks))
+    };
+    for key in [false, true] {
+        // Its square gets another place: while it is on its way there, and right after.
+        begin(
+            &h,
+            cx,
+            StageMove::Resize {
+                path: Vec::new(),
+                ratio: 0.3,
+            },
+        );
+        while is_moving(&h, cx) {
+            assert!(!deny(&h, cx, key));
+            turn(&h, cx, 40);
+        }
+        turn(&h, cx, 400);
+        assert!(!deny(&h, cx, key));
+        // It was in the bar, and its page waited there for longer than that.
+        stage(&h, cx, StageMove::DockToBar(asks));
+        turn(&h, cx, 2000);
+        assert!(!shows(&h, cx));
+        stage(&h, cx, pull(asks));
+        assert!(shows(&h, cx) && !deny(&h, cx, key));
+        // Or on another desk.
+        h.read_prompts(cx);
+        stage(&h, cx, StageMove::SwitchDesk(1));
+        turn(&h, cx, 2000);
+        stage(&h, cx, StageMove::SwitchDesk(0));
+        assert!(shows(&h, cx) && !deny(&h, cx, key));
+        // Or under what the browser has open over all of it.
+        h.read_prompts(cx);
+        super::commands::act(&h, cx, Box::new(ToggleMenu));
+        turn(&h, cx, 2000);
+        h.press(cx, "escape", 1);
+        assert!(shows(&h, cx) && !deny(&h, cx, key));
+        stage(
+            &h,
+            cx,
+            StageMove::Resize {
+                path: Vec::new(),
+                ratio: 0.5,
+            },
+        );
+    }
+    // What is there at once is at another place too: in a window of another size, or with less motion.
+    for at_once in [false, true] {
+        h.read_prompts(cx);
+        match at_once {
+            true => {
+                cx.update(|cx| cx.set_reduce_motion(true));
+                h.frame(cx, |_, _| ());
+                begin(
+                    &h,
+                    cx,
+                    StageMove::Resize {
+                        path: Vec::new(),
+                        ratio: 0.3,
+                    },
+                );
+            }
+            false => resize(&h, cx, 1400., 700.),
+        }
+        assert!(!deny(&h, cx, false), "{at_once}");
+    }
+    // A press counts by when it began, however long it lasts.
+    let button = at(&h, cx, asks, "prompt-deny").unwrap().center();
+    mouse(&h, cx, button, MouseButton::Left, true);
+    h.read_prompts(cx);
+    mouse(&h, cx, button, MouseButton::Left, false);
+    assert!(at(&h, cx, asks, "prompt").is_some());
+    h.read_prompts(cx);
+    // The other square is none of its business.
+    stage(&h, cx, StageMove::Focus(tabs[0]));
+    assert!(deny(&h, cx, false));
+}
+
 #[gpui_kit::test]
 async fn a_double_click_answers_one_request(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let asks = [Capability::ClipboardRead, Capability::FilePickerRead];
     for id in ANSWERS {
         let (h, tab) = one_that_asks(cx, &server, &asks).await;
+        assert_eq!(count(&h, cx, tab).as_deref(), Some("1 of 2"));
         let button = at(&h, cx, tab, id).unwrap().center();
+        // Nor does one on a request that was not in sight for long enough to be read.
+        double_click_at(&h, cx, button);
+        assert_eq!(count(&h, cx, tab).as_deref(), Some("1 of 2"));
+        h.read_prompts(cx);
         double_click_at(&h, cx, button);
         let grants = granted(&h, cx, tab).len();
         assert_eq!(grants, usize::from(id != ANSWERS[0]), "{id}");
         assert!(at(&h, cx, tab, "prompt").is_some(), "{id}: one is left");
-        // One more click is meant for that.
+        assert_eq!(count(&h, cx, tab), None);
+        // One more click is meant for that, once it was there for as long.
+        turn(&h, cx, 480);
+        press_at(&h, cx, button);
+        assert!(at(&h, cx, tab, "prompt").is_some(), "{id}: too early");
+        turn(&h, cx, 20);
         press_at(&h, cx, button);
         assert!(at(&h, cx, tab, "prompt").is_none(), "{id}");
         assert_eq!(granted(&h, cx, tab).len(), 2 * grants, "{id}");
@@ -1093,6 +1425,7 @@ async fn an_answer_is_for_the_request_that_shows(cx: &mut TestAppContext) {
     let asks = [Capability::ClipboardRead, Capability::FilePickerRead];
     let (h, tab) = one_that_asks(cx, &server, &asks).await;
     let first = label(&h, cx, tab, "prompt");
+    h.read_prompts(cx);
     let button = at(&h, cx, tab, "prompt-allow-session").unwrap().center();
     let view = h.view.clone();
     h.frame(cx, |w, cx| {
@@ -1116,6 +1449,7 @@ async fn a_click_on_what_was_granted_takes_that_away_and_nothing_else(cx: &mut T
     ];
     let (h, tab) = one_that_asks(cx, &server, &asks).await;
     for _ in 0..3 {
+        h.read_prompts(cx);
         push(&h, cx, tab, "prompt-allow-session");
     }
     let all = granted(&h, cx, tab);
@@ -1137,6 +1471,7 @@ async fn a_click_on_what_was_granted_takes_that_away_and_nothing_else(cx: &mut T
     go(&h, cx, "/two");
     h.ready(cx).await;
     while at(&h, cx, tab, "prompt").is_some() {
+        h.read_prompts(cx);
         push(&h, cx, tab, "prompt-allow-session");
     }
     let all = granted(&h, cx, tab);
@@ -1176,8 +1511,7 @@ async fn a_prompt_that_was_not_drawn_yet_shows_the_answer_that_has_the_focus(
             b.focus_prompt(w, cx);
         });
     });
-    h.frame(cx, |w, cx| w.simulate_next_frame(cx));
-    assert!(!in_sight(&h, cx, corner, "prompt-text"));
+    assert!(begins_in_sight(&h, cx, corner));
     assert!(!in_sight(&h, cx, corner, ANSWERS[2]));
     assert!(in_sight(&h, cx, corner, ANSWERS[0]));
 }
@@ -1214,6 +1548,7 @@ async fn a_prompt_can_be_answered_in_a_window_too_low_for_it(cx: &mut TestAppCon
     h.frame(cx, |w, cx| view.update(cx, |b, cx| b.focus_prompt(w, cx)));
     h.press(cx, "tab", 2);
     assert!(in_sight(&h, cx, tab, ANSWERS[2]));
+    h.read_prompts(cx);
     h.press(cx, "enter", 1);
     // What it was granted shows, and the drawer has what is left.
     h.frame(cx, |w, _| {
@@ -1319,15 +1654,30 @@ async fn the_buttons_of_a_header_do_what_they_say(cx: &mut TestAppContext) {
         assert_eq!(label(&h, cx, one, "solo"), "Show Only This Square");
         push(&h, cx, one, "solo");
         assert_eq!((on_screen(&h, cx), active(&h, cx)), (vec![one], one));
-        assert_eq!(label(&h, cx, one, "solo"), "Back to your 2 squares");
-        push(&h, cx, one, "solo");
+        assert!(at(&h, cx, one, "solo").is_none(), "it is alone now");
+        stage(&h, cx, StageMove::Spread);
         assert_eq!(on_screen(&h, cx).len(), 2);
 
+        assert_eq!(label(&h, cx, one, "dock"), "Put Square in Bar");
         push(&h, cx, one, "dock");
         assert_eq!((on_screen(&h, cx), active(&h, cx)), (vec![two], two));
         stage(&h, cx, StageMove::Spread);
         assert_eq!(on_screen(&h, cx).len(), 2);
     }
+    // One closes the square, and that one alone. The second click of a double click is on what came there.
+    stage(&h, cx, StageMove::Open { beside: None });
+    let row = in_the_bar(&h, cx);
+    let new = *row
+        .iter()
+        .find(|tab| !tabs.contains(tab) && **tab != two)
+        .unwrap();
+    assert!(label(&h, cx, new, "close").starts_with("Close ("));
+    let close = at(&h, cx, new, "close").unwrap().center();
+    double_click_at(&h, cx, close);
+    rest(&h, cx);
+    assert_eq!(on_screen(&h, cx).len(), 2);
+    assert!(!in_the_bar(&h, cx).contains(&new));
+
     // The bar may be at any edge, and the button that goes there stays where it is in the header.
     let dock = |h: &Harness, cx: &mut TestAppContext| {
         let header = at(h, cx, one, "header").unwrap();
@@ -1356,11 +1706,11 @@ async fn a_button_of_a_header_acts_for_its_own_square(cx: &mut TestAppContext) {
     let asked = ["/draft", "/tall"].map(|path| server.requests_to(path));
     assert_eq!(asked, [2, 1]);
     press(&h, cx, "engine-badge");
-    assert!(popover(&h, cx));
     // It says what is known of the page of that square, and is below its header.
-    let popover = h.frame(cx, |w, _| w.find("engine-info").bounds());
+    assert!(popover(&h, cx));
+    let info = h.frame(cx, |w, _| w.find("engine-info").bounds());
     let of_one = at(&h, cx, one, "header").unwrap();
-    assert!(of_one.left() <= popover.left() && popover.left() < of_one.right());
+    assert!(of_one.left() <= info.left() && info.left() < of_one.right());
     h.frame(cx, |w, cx| w.click("engine-info-close", cx));
     drawn(&h, cx);
     press(&h, cx, "solo");
@@ -1368,6 +1718,9 @@ async fn a_button_of_a_header_acts_for_its_own_square(cx: &mut TestAppContext) {
     stage(&h, cx, StageMove::Spread);
     press(&h, cx, "dock");
     assert_eq!(on_screen(&h, cx), [two]);
+    stage(&h, cx, StageMove::Spread);
+    press(&h, cx, "close");
+    assert_eq!(in_the_bar(&h, cx), [two]);
 }
 
 #[gpui_kit::test]
@@ -1633,11 +1986,12 @@ async fn the_bar_goes_to_every_edge(cx: &mut TestAppContext) {
                 assert_eq!(pill.h, 28.);
                 wide.push(pill.w);
             }
-            // One after the other, and as wide as each other in a rail.
+            // One after the other, and as wide as each other.
             let [one, two, _] = all.map(|tab| places.pills[&tab]);
             assert_eq!(one.y == two.y, !is_rail);
             assert_eq!(one.x == two.x, is_rail);
-            assert_eq!(wide.iter().all(|w| *w == wide[0] && *w > 180.), is_rail);
+            assert!(wide.iter().all(|w| (w - wide[0]).abs() < 1.), "{wide:?}");
+            assert!(wide[0] > 150., "{wide:?}");
             // The one square has all that it leaves.
             let edge = match is_rail {
                 true if bar.x > 0. => DockEdge::Right,
@@ -1881,10 +2235,13 @@ async fn a_pill_closes_its_own_tab(cx: &mut TestAppContext) {
         drawn(h, cx);
         h.frame(cx, |w, _| w.find(("pill-close", tab)).visible())
     };
-    // By its button, which shows while the pointer is on the pill, and on that of the active tab.
+    // By its button, which shows while the pointer or the keyboard is on the pill, and on that of the active
+    // tab.
     let close = |h: &Harness, cx: &mut TestAppContext, tab: TabKey| {
         let is_active = active(h, cx) == tab;
-        assert_eq!(shows(h, cx, tab), is_active);
+        let has_keyboard = on_the_pill(h, cx, tab);
+        h.frame(cx, |w, cx| w.hover("stage", cx));
+        assert_eq!(shows(h, cx, tab), is_active || has_keyboard);
         h.frame(cx, |w, cx| w.hover(("pill", tab), cx));
         assert!(shows(h, cx, tab));
         click_on(h, cx, ("pill-close", tab));
@@ -1924,7 +2281,6 @@ async fn a_pill_closes_its_own_tab(cx: &mut TestAppContext) {
     assert_eq!(open(&h, cx), [one, two, docked[3]]);
     assert_eq!(on_screen(&h, cx), [one, two]);
     // A square, by its button.
-    h.frame(cx, |w, cx| w.hover("stage", cx));
     close(&h, cx, one);
     assert_eq!((on_screen(&h, cx), active(&h, cx)), (vec![two], two));
     let places = h.update(cx, |w, _| w.bar_places());
@@ -1974,17 +2330,27 @@ async fn the_bar_takes_the_focus_from_nothing(cx: &mut TestAppContext) {
     let field = field_with_focus(&h, cx);
     let caret = in_field(&h, cx, &field);
     assert_eq!(caret.2, 2..2);
-    let ids: [ElementId; 3] = [("pill", tab).into(), ("desk", 0usize).into(), "bar".into()];
-    for id in ids.clone() {
-        click_on(&h, cx, id);
+    let places = |h: &Harness, cx: &mut TestAppContext| {
+        h.frame(cx, |w, _| {
+            let ids: [ElementId; 2] = [("pill", tab).into(), ("desk", 0usize).into()];
+            let [pill, desk] = ids.map(|id| w.find(id).bounds().center());
+            [
+                pill,
+                desk,
+                w.find("bar").bounds().center() + point(px(200.), px(0.)),
+            ]
+        })
+    };
+    for place in places(&h, cx) {
+        press_at(&h, cx, place);
         assert_eq!(field_with_focus(&h, cx), field);
         assert_eq!(in_field(&h, cx, &field), caret);
     }
     // But an address being typed is left.
-    for id in ids {
+    for place in places(&h, cx) {
         push(&h, cx, tab, "url");
         assert!(is_typing(&h, cx, tab));
-        click_on(&h, cx, id);
+        press_at(&h, cx, place);
         assert!(!is_typing(&h, cx, tab));
     }
 }
@@ -2030,6 +2396,7 @@ async fn what_a_page_waits_for_shows_in_the_bar(cx: &mut TestAppContext) {
     // It waited, and once it is answered nothing says so any more.
     click_on(&h, cx, ("desk", 0usize));
     click_on(&h, cx, ("pill", asks));
+    h.read_prompts(cx);
     push(&h, cx, asks, "prompt-deny");
     stage(&h, cx, StageMove::DockToBar(asks));
     assert_eq!(dot(&h, cx, asks), None);
@@ -2052,6 +2419,11 @@ async fn what_a_page_waits_for_shows_in_the_bar(cx: &mut TestAppContext) {
         matches!(state, LoadState::Ready { .. })
     })
     .await;
+    // Once it came that is said until it was seen.
+    let says = Some("Loaded since you saw it");
+    assert_eq!(dot(&h, cx, other).as_deref(), says);
+    stage(&h, cx, StageMove::Solo(other));
+    stage(&h, cx, StageMove::Solo(asks));
     assert_eq!(dot(&h, cx, other), None);
 }
 
@@ -2080,6 +2452,10 @@ async fn the_title_of_a_page_draws_none_of_the_signs_of_the_bar(cx: &mut TestApp
             assert!(pill.size.width <= px(190.) && pill.size.height == px(28.));
             assert!(title.size.height < px(24.), "on one line");
             assert!(title.right() <= close.left() && close.right() <= pill.right());
+            // Before the title there is what the site chose, and nothing of the browser's.
+            let icon = on_it.find("pill-place").bounds();
+            assert_eq!(icon.size, size(px(16.), px(16.)));
+            assert!(icon.left() >= pill.left() && icon.right() <= title.left());
             let signs = ["pill-lock", "pill-dot"];
             signs.map(|id| {
                 let sign = on_it.try_find(id).map(|sign| sign.bounds())?;
@@ -2314,11 +2690,11 @@ async fn a_pill_in_sight_stays_so_whatever_grows_in_the_row(cx: &mut TestAppCont
         h.frame(cx, |w, _| pill(w, tab).bounds().size.width)
     };
     assert!(shows(&h, cx, last) && !shows(&h, cx, first));
-    // The page of the active tab comes, and that of one before it.
+    // The page of the active tab comes, and that of one before it: how long its title is changes nothing.
     for tab in [last, more[3]] {
-        assert!(wide(&h, cx, tab) < px(120.));
+        assert_eq!(wide(&h, cx, tab), px(90.));
         grow(&h, cx, tab, last);
-        assert_eq!(wide(&h, cx, tab), px(190.));
+        assert_eq!(wide(&h, cx, tab), px(90.));
         assert!(shows(&h, cx, last), "{tab}");
     }
     // Another button comes behind the row, and goes.
@@ -2346,7 +2722,6 @@ async fn a_pill_in_sight_stays_so_whatever_grows_in_the_row(cx: &mut TestAppCont
     assert!(shows(&h, cx, first) && !shows(&h, cx, last));
     stage(&h, cx, StageMove::Solo(last));
     grow(&h, cx, more[6], last);
-    assert_eq!(wide(&h, cx, more[6]), px(190.));
     assert!(shows(&h, cx, first) && !shows(&h, cx, last));
 }
 
@@ -2509,7 +2884,7 @@ async fn no_key_closes_a_tab_that_nobody_sees(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let (h, tabs) = squares(cx, &server, &["/tall", "/draft", "/counter"]).await;
     stage(&h, cx, StageMove::Solo(tabs[2]));
-    push(&h, cx, tabs[2], "dock");
+    stage(&h, cx, StageMove::DockToBar(tabs[2]));
     assert!(on_screen(&h, cx).is_empty());
     h.press(cx, "secondary-w", 2);
     assert_eq!(in_the_bar(&h, cx), tabs);
@@ -2546,6 +2921,7 @@ async fn all_that_is_the_browsers_is_told_to_who_cannot_see_it(cx: &mut TestAppC
     let two = beside(&h, cx, "/tall").await;
     stage(&h, cx, StageMove::Focus(one));
     resize(&h, cx, 1400., 900.);
+    h.read_prompts(cx);
     push(&h, cx, one, "prompt-allow-session");
     let view = h.view.clone();
     h.frame(cx, |w, cx| {
@@ -2654,7 +3030,10 @@ async fn all_that_is_the_browsers_is_told_to_who_cannot_see_it(cx: &mut TestAppC
     h.update(cx, |w, cx| w.reload(cx));
     until_it_failed(&h, cx).await;
     let shown = active(&h, cx);
-    assert!(at(&h, cx, shown, "page-banner").is_some());
+    let strip = in_square(&h, cx, shown, |s, _| s.find("strip"));
+    assert_eq!(strip.role(), Some(Role::Status));
+    let says = "Could not load this page again: the connection to app.test broke, or could not be made. You see it as it was before.";
+    assert_eq!(strip.label(), Some(says));
     assert_eq!(untold(&h, cx), NOTHING);
     let (h, [(one, _), _]) = super::web_views::html_squares(cx).await;
     assert!(at(&h, cx, one, "page-web").is_some());
@@ -2777,6 +3156,33 @@ async fn an_address_half_typed_comes_back_with_its_tab(cx: &mut TestAppContext) 
     assert!(at(&h, cx, two, "url-host").is_some());
 }
 
+/// The menu of its field has the focus while it is open: the address is still being typed.
+#[gpui_kit::test]
+async fn an_address_can_be_pasted_from_the_menu_of_its_field(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    for pages in [&["/tall"][..], &["/tall", "/draft"]] {
+        let (h, tabs) = squares(cx, &server, pages).await;
+        let tab = *tabs.last().unwrap();
+        cx.write_to_clipboard(ClipboardItem::new_string("shop.test/hats".into()));
+        h.press(cx, "secondary-l", 1);
+        h.types(cx, "half");
+        let field = field_with_focus(&h, cx);
+        let place = at(&h, cx, tab, "url-editing").unwrap().center();
+        for down in [true, false] {
+            mouse(&h, cx, place, MouseButton::Right, down);
+        }
+        drawn(&h, cx);
+        assert!(bar_has(&h, cx, "popup-menu") && is_typing(&h, cx, tab));
+        h.press(cx, "down", 1);
+        h.press(cx, "enter", 1);
+        drawn(&h, cx);
+        assert!(!bar_has(&h, cx, "popup-menu") && is_typing(&h, cx, tab));
+        let typed = in_field(&h, cx, &field).0;
+        // It goes where the pointer had put the caret.
+        assert!(typed.contains("shop.test/hats"), "{typed}");
+    }
+}
+
 #[gpui_kit::test]
 async fn a_dialog_has_the_keys_though_a_button_of_the_browsers_had_them(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
@@ -2802,11 +3208,12 @@ async fn a_dialog_has_the_keys_though_a_button_of_the_browsers_had_them(cx: &mut
     ask(&h, cx);
     let on_deny = in_square(&h, cx, tab, |s, _| s.find("prompt-deny").focused());
     assert_eq!(on_deny, Some(true));
+    h.read_prompts(cx);
     h.press(cx, "enter", 1);
     assert!(at(&h, cx, tab, "prompt").is_none());
     close(&h, cx);
     // From another button at once.
-    for (key, id) in [("shift-tab", "dock"), ("shift-tab", "lock")] {
+    for (key, id) in [("shift-tab", "lock"), ("shift-tab", "reload")] {
         tab_to(&h, cx, tab, id);
         ask(&h, cx);
         close(&h, cx);
@@ -2944,6 +3351,8 @@ async fn a_press_beside_the_pages_leaves_the_caret(cx: &mut TestAppContext) {
         // An address being typed is left there.
         push(&h, cx, tab, "url");
         assert!(is_typing(&h, cx, tab));
+        // What Enter does stands below the address now, and moves what is there.
+        let at = place(&h, cx, what);
         press_at(&h, cx, at);
         assert!(!is_typing(&h, cx, tab), "{what}");
         assert_eq!(into_field(&h, cx), field);
@@ -2959,7 +3368,7 @@ async fn a_press_beside_the_pages_leaves_the_caret(cx: &mut TestAppContext) {
 // --- How it looks -------------------------------------------------------------------------------
 
 /// The grounds painted in exactly the place of an element, from below.
-fn grounds(w: &mut gpui_kit::Window, at: Bounds<Pixels>) -> Vec<Hsla> {
+pub(super) fn grounds(w: &mut gpui_kit::Window, at: Bounds<Pixels>) -> Vec<Hsla> {
     let at = at.scale(w.scale_factor());
     let there = w.painted_quads().into_iter().filter(|q| q.bounds == at);
     let grounds = there.filter_map(|q| q.background.as_solid());
@@ -2971,7 +3380,8 @@ async fn the_button_for_the_bar_points_to_it(cx: &mut TestAppContext) {
     let written = Written::default();
     let cx = &mut written.program(cx);
     let server = scripted::Server::default();
-    let (h, _) = squares(cx, &server, &["/draft"]).await;
+    let (h, _) = squares(cx, &server, &["/draft", "/tall"]).await;
+    resize(&h, cx, 1400., 700.);
     for (edge, points) in [
         (DockEdge::Left, "←"),
         (DockEdge::Right, "→"),
@@ -2982,7 +3392,10 @@ async fn the_button_for_the_bar_points_to_it(cx: &mut TestAppContext) {
         stage(&h, cx, StageMove::SetDockEdge(edge));
         let mut arrows = written.new_lines();
         arrows.retain(|line| ["↑", "←", "→", "↓"].contains(&&**line));
-        assert_eq!(arrows, [points], "{edge:?}");
+        assert!(
+            !arrows.is_empty() && arrows.iter().all(|arrow| arrow == points),
+            "{edge:?}"
+        );
     }
 }
 
@@ -3071,7 +3484,7 @@ async fn the_shield_is_filled_while_a_page_is_locked(cx: &mut TestAppContext) {
 
 /// How the corners of a framed square are, and its border, in pixels.
 const RADIUS: f32 = 13.;
-const BORDER: f32 = 1.5;
+const BORDER: f32 = 2.;
 
 fn pull(tab: TabKey) -> StageMove {
     StageMove::PullToStage {
@@ -3470,7 +3883,7 @@ async fn a_page_is_laid_out_once_for_a_move_and_as_large_as_it_will_be(cx: &mut 
             (
                 square.find("page").bounds().size,
                 square.find("header").bounds().size,
-                ["find", "dock", "solo", "url-path", "reload"].map(has),
+                ["close", "dock", "solo", "url-path", "reload"].map(has),
             )
         })
     };
@@ -4487,6 +4900,66 @@ async fn what_is_beside_a_page_on_its_way_is_as_the_page_is(cx: &mut TestAppCont
     }
 }
 
+/// So is what is beside the rows below a conversation, and below them: they stand on the chrome, and end only
+/// where the square does.
+#[gpui_kit::test]
+async fn what_is_beside_the_foot_of_a_square_on_its_way_is_as_that_is(cx: &mut TestAppContext) {
+    use rweb_browser::providers::{ProviderId, ProviderRegistry};
+    let server = scripted::Server::default();
+    let keys = Rc::new(crate::service::NoKeys);
+    let h = super::asking::window_with(cx, &server, ProviderRegistry::default(), keys);
+    fixture::serve(&server, "/tall", "/tall", CapabilityMask::EMPTY);
+    go(&h, cx, "/tall");
+    h.ready(cx).await;
+    let tall = active(&h, cx);
+    let talk = super::asking::talk(&h, cx, ProviderId::Local);
+    for (look, chrome) in [(Look::Dark, 0x1010_13ff), (Look::Light, 0xffff_ffff)] {
+        h.update(cx, |w, cx| w.set_look(look, cx));
+        let mut places = 0;
+        for below in [false, true] {
+            stage(&h, cx, StageMove::Solo(talk));
+            let side = if below {
+                SplitSide::Bottom
+            } else {
+                SplitSide::Right
+            };
+            let (tab, drop, ratio) = (tall, Some((talk, DropAction::Split(side))), None);
+            begin(&h, cx, StageMove::PullToStage { tab, drop, ratio });
+            for ms in [0, 20, 40, 60] {
+                turn(&h, cx, ms);
+                let at = square(&h, cx, talk).unwrap();
+                h.frame(cx, |w, _| {
+                    let quads = w.painted_quads();
+                    let foot = tile(w.within(("square", talk)).find("footer").bounds());
+                    let last = |x: f32, y: f32| *colors_at(w, &quads, (x, y)).last().unwrap();
+                    let (end, below) = (foot.x + foot.w, foot.y + foot.h);
+                    let (right, bottom) = (at.x + at.w - 12., at.y + at.h - 12.);
+                    let case = format!("{look:?} after {ms}: {foot:?} in {at:?}");
+                    for (x, y) in [
+                        (end + 2., foot.y + foot.h / 2.),
+                        (right, foot.y + foot.h / 2.),
+                        (foot.x + foot.w / 2., below + 2.),
+                        (foot.x + foot.w / 2., bottom),
+                    ] {
+                        if x > right || y > bottom || (x <= end && y <= below) {
+                            continue;
+                        }
+                        assert_eq!(last(x, y), rgba(chrome).into(), "{case} at {x}, {y}");
+                        places += 1;
+                    }
+                    // The hairline above it goes on too.
+                    if end + 2. < right {
+                        let line = [foot.x + foot.w / 2., end + 2.].map(|x| last(x, foot.y + 0.5));
+                        assert_eq!(line[0], line[1], "{case}");
+                    }
+                });
+            }
+            rest(&h, cx);
+        }
+        assert!(places > 2, "{places}");
+    }
+}
+
 #[gpui_kit::test]
 async fn a_ground_that_lets_something_through_is_painted_once(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
@@ -5109,44 +5582,28 @@ async fn the_ground_of_the_stage_has_dots_where_no_square_is(cx: &mut TestAppCon
         "{dots:?}"
     );
 
-    // None under a square on its way or near one, and all the others.
-    let one = tabs[0];
-    stage(&h, cx, StageMove::Spread);
-    begin(&h, cx, StageMove::Solo(one));
-    let (mut shown, mut covered, mut beside) = (0, 0, 0);
-    for _ in 0..8 {
-        turn(&h, cx, 20);
-        let (_, quads) = ground(&h, cx);
-        let at = square(&h, cx, one).unwrap();
-        let near = TileRect::new(at.x - 6., at.y - 6., at.w + 12., at.h + 12.);
-        let mut x = stage_at.x + first.0 + 0.5;
-        while x < stage_at.x + stage_at.w - 11. {
-            let mut y = stage_at.y + first.1 + 0.5;
-            while y < stage_at.y + stage_at.h - 11. {
-                let dot = color_at(&quads, x, y).is_some_and(|a| a < 0.2);
-                if near.contains((x, y)) {
-                    assert!(!dot, "{x}, {y} of {at:?}");
-                    covered += 1;
-                    beside += usize::from(!at.contains((x, y)));
-                } else {
-                    shown += usize::from(dot);
-                }
-                y += 20.;
-            }
-            x += 20.;
-        }
-    }
-    assert!(
-        shown > 1000 && covered > 1000 && beside > 50,
-        "{shown}, {covered}, {beside}"
-    );
-    // And none in one that is alone.
+    // None once a square is there, on its way or beside others.
+    let has_dots = |h: &Harness, cx: &mut TestAppContext| {
+        let (stage_at, quads) = ground(h, cx);
+        let is_line = |(at, color): &(TileRect, gpui_kit::Hsla)| {
+            at.h == 1. && at.w == stage_at.w && at.y > stage_at.y + 34. && color.a < 0.2
+        };
+        quads.iter().any(is_line)
+    };
+    assert!(has_dots(&h, cx) && bar_has(&h, cx, "stage-empty"));
+    let says = "No page is open on this desk. Press a tab in the bar to show it.";
+    assert_eq!(label_on(&h, cx, "stage-empty"), says);
+    let said = h.frame(cx, |w, _| w.find("stage-empty").bounds().center());
+    let middle = h.frame(cx, |w, _| w.find("stage").bounds().center());
+    assert!((said.x - middle.x).abs() < px(1.) && (said.y - middle.y).abs() < px(1.));
+    begin(&h, cx, StageMove::Spread);
     rest(&h, cx);
-    let (stage_at, quads) = ground(&h, cx);
-    let dots = quads.iter().filter(|(at, color)| {
-        at.h == 1. && at.w == stage_at.w && at.y > stage_at.y + 34. && color.a < 0.2
-    });
-    assert_eq!(dots.count(), 0);
+    assert!(!has_dots(&h, cx) && !bar_has(&h, cx, "stage-empty"));
+    begin(&h, cx, StageMove::Solo(tabs[0]));
+    while is_moving(&h, cx) {
+        turn(&h, cx, 40);
+        assert!(!has_dots(&h, cx));
+    }
 }
 
 #[gpui_kit::test]
