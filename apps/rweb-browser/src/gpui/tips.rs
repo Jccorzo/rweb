@@ -344,14 +344,14 @@ impl LockSays {
         match tab.and_then(BrowserTab::conversation) {
             None => Self {
                 told: "Nothing new of a locked square goes to a service",
-                locks: "send nothing new of this page to AI services",
-                unlocks: "all of this page may go to AI services",
+                locks: "send nothing new to AI services",
+                unlocks: "all of it may go to AI services",
             },
             // The service it is with gets it with each question, locked or not.
             Some(_) => Self {
                 told: "Nothing new of a locked conversation goes to another conversation",
-                locks: "send nothing new of this to other conversations",
-                unlocks: "all of this may go to other conversations",
+                locks: "send nothing new to other conversations",
+                unlocks: "all of it may go to other conversations",
             },
         }
     }

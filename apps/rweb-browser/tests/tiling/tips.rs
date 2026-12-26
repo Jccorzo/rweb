@@ -721,12 +721,12 @@ async fn a_tip_says_what_a_sign_can_not(cx: &mut TestAppContext) {
     let say = |cx: &mut TestAppContext, tip| says(&h, cx, tip).0;
     assert_eq!(
         say(cx, Tip::Lock(one)),
-        "Lock Square: send nothing new of this page to AI services"
+        "Lock Square: send nothing new to AI services"
     );
     stage(&h, cx, StageMove::ToggleLock(one));
     assert_eq!(
         say(cx, Tip::Lock(one)),
-        "Unlock Square: all of this page may go to AI services"
+        "Unlock Square: all of it may go to AI services"
     );
     assert!(say(cx, Tip::Lock(two)).starts_with("Lock"));
     assert_eq!(say(cx, Tip::Spread), "Show Tabs Side by Side");
@@ -1016,10 +1016,10 @@ async fn a_conversation_has_tips_of_its_own(cx: &mut TestAppContext) {
     assert_eq!((&*words, command.title), ("Ask again", "Reload"));
     // The shield keeps it from others. Its own service gets it also when it is locked, as is seen below.
     let lock = |cx: &mut TestAppContext| says(&h, cx, Tip::Lock(tab)).0;
-    let open = "Lock Square: send nothing new of this to other conversations";
+    let open = "Lock Square: send nothing new to other conversations";
     assert_eq!(lock(cx), open);
     stage(&h, cx, StageMove::ToggleLock(tab));
-    let locked = "Unlock Square: all of this may go to other conversations";
+    let locked = "Unlock Square: all of it may go to other conversations";
     assert_eq!(lock(cx), locked);
     // That asks again, as the button does.
     let _part = service.answers(200);
@@ -1101,11 +1101,11 @@ async fn what_is_said_of_the_lock_of_a_page_is_so(cx: &mut TestAppContext) {
     let (h, page, talk) = page_and_talk(cx, &server, &service).await;
     let told = "Nothing new of a locked square goes to a service";
     let (says, tip) = lock_says(&h, cx, page);
-    let locks = "Lock Square: send nothing new of this page to AI services";
+    let locks = "Lock Square: send nothing new to AI services";
     assert_eq!((&*says, &*tip), (told, locks));
     stage(&h, cx, StageMove::ToggleLock(page));
     let (says, tip) = lock_says(&h, cx, page);
-    let unlocks = "Unlock Square: all of this page may go to AI services";
+    let unlocks = "Unlock Square: all of it may go to AI services";
     assert_eq!((&*says, &*tip), (told, unlocks));
     // The conversation keeps what it was told before, and is told nothing of what the square shows next.
     let next = scripted::Answer::frames(&doc_bytes("/b", "Marlin"));
@@ -1132,11 +1132,11 @@ async fn what_is_said_of_the_lock_is_so(cx: &mut TestAppContext) {
     let (h, _, first) = page_and_talk(cx, &server, &service).await;
     let told = "Nothing new of a locked conversation goes to another conversation";
     let (says, tip) = lock_says(&h, cx, first);
-    let locks = "Lock Square: send nothing new of this to other conversations";
+    let locks = "Lock Square: send nothing new to other conversations";
     assert_eq!((&*says, &*tip), (told, locks));
     stage(&h, cx, StageMove::ToggleLock(first));
     let (says, tip) = lock_says(&h, cx, first);
-    let unlocks = "Unlock Square: all of this may go to other conversations";
+    let unlocks = "Unlock Square: all of it may go to other conversations";
     assert_eq!((&*says, &*tip), (told, unlocks));
     // Its own service has it, and another conversation is told of it only once it is unlocked.
     let sent = sent_with_one_more(&h, cx, &service, "At sea.").await;
@@ -1167,7 +1167,7 @@ async fn the_tip_of_a_shield_promises_nothing_while_another_lock_holds_the_squar
     let (service, server) = (Service::start(), scripted::Server::default());
     let (h, page, first) = page_and_talk(cx, &server, &service).await;
     let tip = |cx: &mut TestAppContext| lock_says(&h, cx, first).1;
-    let locks = "Lock Square: send nothing new of this to other conversations";
+    let locks = "Lock Square: send nothing new to other conversations";
     assert_eq!(tip(cx), locks);
     // The first one was told of the page: whatever its own lock is, nothing of it goes to others now.
     stage(&h, cx, StageMove::ToggleLock(page));
