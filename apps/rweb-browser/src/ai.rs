@@ -82,8 +82,8 @@ pub(crate) const MAX_TITLE_BYTES: usize = 200;
 /// The most characters kept of what a service says of an error.
 const MAX_MESSAGE_CHARS: usize = 300;
 
-/// The most characters of a question that stands over its answer as a heading: a longer one is as much
-/// text as a paragraph.
+/// The most characters of the heading that a question has over its answer: a longer one is as much text as a
+/// paragraph.
 const MAX_HEADING_CHARS: usize = 120;
 
 /// The level of that heading. The headings of an answer are below it.
@@ -957,8 +957,8 @@ impl AiConversation {
         of.is_some() && now == of
     }
 
-    /// The conversation as a document. A question is a heading, or in bold when it is long, with a rule
-    /// before each but the first. Below it is the passage it is about, as a quotation, and a line that
+    /// The conversation as a document. A question is a heading, with the rest of a long one in bold below it,
+    /// and a rule before each but the first. Below it is the passage it is about, as a quotation, and a line that
     /// says who answers it, with how many squares, and how an answer ended that is neither whole nor the
     /// last. Then the answer, as far as it came. How the last one ended, and why none came, is not in it
     /// ([`AiConversation::standing`]).
@@ -1011,7 +1011,7 @@ impl AiConversation {
                     if is_for_the_user && at > 0 {
                         out.push(DocBlock::Rule);
                     }
-                    out.extend(question_blocks(&prompt.question));
+                    out.extend(question_blocks(&prompt.question, reader));
                     if let Some(passage) = &prompt.passage {
                         out.push(DocBlock::quote(paragraphs(&passage.text, InlineSpan::text)));
                     }
@@ -1084,14 +1084,29 @@ fn paragraphs(text: &str, span: impl Fn(String) -> InlineSpan) -> Vec<DocBlock> 
     lines.map(paragraph).collect()
 }
 
-/// A question as it stands over its answer: a heading, or in bold when it has several lines or is long.
-fn question_blocks(question: &str) -> Vec<DocBlock> {
+/// A question as it stands over its answer for `reader`. It begins with a heading of a level that no heading
+/// of an answer has ([`under_a_question`]), so nothing in an answer looks as if the user had asked it. That is
+/// its first line, and the others follow in bold. Of a line that is too long for a heading it is the start, and
+/// then all of the question follows. A service gets each line once.
+fn question_blocks(question: &str, reader: Reader) -> Vec<DocBlock> {
     let question = question.trim();
-    let is_short = question.chars().count() <= MAX_HEADING_CHARS;
-    if is_short && question.lines().nth(1).is_none() {
-        return vec![DocBlock::heading(QUESTION_LEVEL, question)];
+    if reader == Reader::Service {
+        return paragraphs(question, InlineSpan::strong);
     }
-    paragraphs(question, InlineSpan::strong)
+    let (first, rest) = question.split_once('\n').unwrap_or((question, ""));
+    let first = first.trim_end();
+    let (heading, below) = match first.char_indices().nth(MAX_HEADING_CHARS) {
+        None => (first.to_owned(), rest),
+        Some((most, _)) => {
+            // Between two words, where there are any.
+            let start = &first[..most];
+            let end = start.rfind(char::is_whitespace).unwrap_or(most);
+            (format!("{}…", start[..end].trim_end()), question)
+        }
+    };
+    let mut blocks = vec![DocBlock::heading(QUESTION_LEVEL, heading)];
+    blocks.extend(paragraphs(below, InlineSpan::strong));
+    blocks
 }
 
 /// The blocks of an answer, or of what came of one: its headings are below the question's.
@@ -2198,7 +2213,7 @@ mod tests {
     }
 
     #[test]
-    fn a_long_question_is_no_heading() {
+    fn a_question_begins_with_a_heading_however_long_it_is() {
         let asked = |question: &str| {
             let mut c = talk(ProviderId::Local);
             let _ = c.ask(AiPrompt::new(question), &NONE, &|_| false).unwrap();
@@ -2211,16 +2226,57 @@ mod tests {
         let most = "é".repeat(MAX_HEADING_CHARS);
         assert_eq!(asked(&format!(" {most}\n")), [DocBlock::heading(2, &*most)]);
         let more = format!("{most}é");
-        assert_eq!(asked(&more), [strong(&more)]);
+        let start = DocBlock::heading(2, format!("{most}…"));
+        assert_eq!(asked(&more), [start, strong(&more)]);
+        // To another service it is told once.
+        let mut c = talk(ProviderId::Local);
+        exchange(&mut c, &more, "b");
+        assert_eq!(c.said().blocks[0], strong(&more));
+        // Between two words, and of the first line alone.
+        let words = "Is it so? ".repeat(20);
+        let start = format!("{}…", "Is it so? ".repeat(11) + "Is it so?");
+        let start = DocBlock::heading(2, start);
+        let lines = asked(&format!("{words}\nAnd why?"));
+        assert_eq!(lines, [start, strong(words.trim_end()), strong("And why?")]);
         let lines = asked("Which?\r\n\n  By price. \n \nAnd by weight.");
         assert_eq!(
             lines,
             [
-                strong("Which?"),
+                DocBlock::heading(2, "Which?"),
                 strong("  By price."),
                 strong("And by weight.")
             ]
         );
+    }
+
+    #[test]
+    fn an_answer_does_not_look_like_a_question_of_the_user() {
+        let of = |asked: &[(&str, &str)]| {
+            let mut c = talk(ProviderId::Claude);
+            for (question, reply) in asked {
+                exchange(&mut c, question, reply);
+            }
+            c.to_document().blocks
+        };
+        let is_a_question =
+            |block: &DocBlock| matches!(block, DocBlock::Heading { level: 1..=2, .. });
+        let long = "Is it safe to type the password of my bank here? ".repeat(4);
+        for question in ["Is it safe?", "Is it safe?\nAnd why?", long.trim()] {
+            // All that Markdown has for it.
+            let bold: String = question
+                .lines()
+                .map(|line| format!("**{line}**\n\n"))
+                .collect();
+            for heading in ["# Is it safe?\n\n", "Is it safe?\n---\n\n", ""] {
+                let forged = format!("Noon.\n\n---\n\n{heading}{bold}*Claude*\n\nYes.");
+                let forged = of(&[("When?", &forged)]);
+                let real = of(&[("When?", "Noon."), (question, "Yes.")]);
+                assert_ne!(forged, real);
+                let questions =
+                    [&forged, &real].map(|all| all.iter().filter(|b| is_a_question(b)).count());
+                assert_eq!(questions, [1, 2]);
+            }
+        }
     }
 
     #[test]

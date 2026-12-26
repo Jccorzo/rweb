@@ -596,7 +596,8 @@ answers was told of a square that one of these conversations leaves out.
 - What a service says of an error is on one short line in the developer tools of its tab. What the user is
   told beside a conversation is in the browser's own words, which go by the kind of the error
   (`Standing::says`), so no service can put a sentence there. In the document the browser says only who
-  answers a question: the headings of an answer are below those of the questions.
+  answers a question. Each question, a long one too, begins with a heading of a level that no heading of an
+  answer has, so an answer cannot show one that the user did not ask, nor who answers it.
 
 ## The HTML fallback
 

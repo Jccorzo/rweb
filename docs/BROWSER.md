@@ -1077,9 +1077,9 @@ For a program `AiConversation::ask` makes a request (`Ask`), `Ask::send` sends i
 have the same generation, so what still arrives of an older one is dropped.
 
 **Who speaks** is said in the document, and nothing else of the browser's is. The conversation is a document
-(`to_document`), so it is selected, copied and searched as one. A question of one line with at most 120
-characters is a heading of level 2, and a longer one a paragraph in bold for each of its lines. There is a
-rule before each but the first; `last_question_block` is that rule, where the view goes when a question was
+(`to_document`), so it is selected, copied and searched as one. A question is a heading of level 2, which no
+heading of an answer has: its first line, with the others in bold below it, or the start of that where it has
+more than 120 characters, and then all of the question in bold. There is a rule before each but the first; `last_question_block` is that rule, where the view goes when a question was
 asked. Below the question is the passage it is about, as a quotation, then in italics who answers and with
 how many squares ("Claude, with 2 squares", and "Claude, with the start of 1 square" where that was too long to
 go as a whole), and then the answer, whose headings are two levels down. An
