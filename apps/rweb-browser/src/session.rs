@@ -44,8 +44,9 @@
 //! Nothing else is in it: nothing of what a page shows or was given, no answer, no question but the first
 //! and nothing that went with it.
 //!
-//! What is read may be anything. A field that makes no sense is as one that is not there, and what is left
-//! says what it says; fields nobody knows are passed over. A tab of which nothing makes sense is left out,
+//! What is read may be anything. A field that makes no sense is as one that is not there, but for `locked`,
+//! which locks the tab whatever it says except `false`. What is left says what it says; fields nobody knows are
+//! passed over. A tab of which nothing makes sense is left out,
 //! as if it had been closed.
 //!
 //! The text has at most [`MOST_BYTES`]. What does not fit is left out before it is written ([`fitting`]).
@@ -409,24 +410,26 @@ fn cut(holds: Holds, stays: Range<usize>) -> Holds {
     }
 }
 
-/// How many tabs of `described` that hold something the text would not have: there is no room for them, or
-/// where they are cannot be opened again.
-pub fn lost(described: &Described<Holds>) -> usize {
-    lost_in(described, MOST_BYTES)
+/// How many tabs that hold something the text of `described` has. The others have no room there, or where they
+/// are cannot be opened again.
+pub fn kept(described: &Described<Holds>) -> usize {
+    kept_in(described, MOST_BYTES)
 }
 
-fn lost_in(described: &Described<Holds>, most: usize) -> usize {
+fn kept_in(described: &Described<Holds>, most: usize) -> usize {
     let (stays, _) = each_alone(described, &in_order(described), most);
-    let holds_something = |tab: &DescribedTab<Holds>| match &tab.holds {
+    let stay = described.tabs().zip(stays);
+    let stay = stay.filter(|(tab, stays)| stays.is_some() && is_something(&tab.holds));
+    stay.count()
+}
+
+/// Whether the user would miss it ([`crate::tab::BrowserTab::holds_something`]).
+fn is_something(holds: &Holds) -> bool {
+    match holds {
         Holds::Nothing => false,
         Holds::Page { .. } => true,
         Holds::Conversation { question, .. } => question.is_some(),
-    };
-    let left_out = described
-        .tabs()
-        .zip(stays)
-        .filter(|(_, stays)| stays.is_none());
-    left_out.filter(|(tab, _)| holds_something(tab)).count()
+    }
 }
 
 // --- Reading -----------------------------------------------------------------------------------------
@@ -485,7 +488,8 @@ fn whole(said: &Value) -> Option<usize> {
 fn tab(said: &Value) -> DescribedTab<Option<Holds>> {
     DescribedTab {
         holds: holds(said),
-        locked: said.get("locked").and_then(Value::as_bool) == Some(true),
+        // Whoever wrote something there did not mean that anybody may read it.
+        locked: !matches!(said.get("locked"), None | Some(Value::Bool(false))),
         leaves_out: list(said, "leaves_out").iter().filter_map(whole).collect(),
     }
 }
@@ -845,6 +849,16 @@ mod tests {
         })
     }
 
+    /// How many tabs that hold something the text does not have.
+    fn lost(described: &Described<Holds>) -> usize {
+        lost_in(described, MOST_BYTES)
+    }
+
+    fn lost_in(described: &Described<Holds>, most: usize) -> usize {
+        let held = described.tabs().filter(|tab| is_something(&tab.holds));
+        held.count() - kept_in(described, most)
+    }
+
     #[test]
     fn it_is_written_as_the_documentation_says_and_read_as_that() {
         let says: Value = serde_json::from_str(SHOWN).unwrap();
@@ -953,7 +967,7 @@ mod tests {
                 change(&mut tab);
                 Some(tab)
             };
-            let locked = with(&|tab| tab.locked = value == json!(true));
+            let locked = with(&|tab| tab.locked = value != json!(false));
             assert_eq!(first_with("/locked", value.clone()), locked, "{says}");
             let none = with(&|tab| tab.leaves_out.clear());
             assert_eq!(first_with("/leaves_out", value.clone()), none, "{says}");

@@ -465,8 +465,10 @@ tabs. **It tells where the user was**: the addresses of the histories of all ope
 queries. An address can hold what signs somebody in, as a link from a mail does, or what was looked for. It
 has the titles HTML pages gave themselves, which can name the user, and the first question of each
 conversation with an AI service, in clear, as it was typed. A locked tab is in it as any other: the lock
-keeps a square from services, not from this disk. It has no answer of a service, no text of a page or
-passage that was selected, no later question, nothing typed and not sent, no cookie and no key.
+keeps a square from services, not from this disk. A conversation that was told of a locked tab is not in it:
+its question can say what that tab does, and the next start would not know that nothing of it may go to
+another service. The file has no answer of a service, no text of a page or passage that was selected, no
+later question, nothing typed and not sent, no cookie and no key.
 
 - **Who can read it.** On Unix the user alone: the file is made so each time it is written, whatever it was
   before, and so is a new one beside it that a browser left which was stopped as it wrote (removed after a
@@ -482,11 +484,11 @@ passage that was selected, no later question, nothing typed and not sent, no coo
 - **Reading it.** No page can write it, but other programs of the user's can, so it is read as anything may
   stand in it: only a regular file, at most 4 MiB, of a version the browser knows, each number in its range,
   at most nine desks and 1000 tabs, a tree of at most four squares, and an address only if it is one the
-  user could have typed: `https`, or `http` to this computer. What does not fit is left out. Nothing in it
-  runs, names another file or allows a page anything, and a question in it is not sent: it stands in a field
-  until the user presses Enter. At worst the window opens with tabs that whoever wrote the file chose. Each
-  of them shows its address as any does, and its header says that a connection is protected only once its
-  site answered in this run.
+  user could have typed: `https`, or `http` to this computer. What does not fit is left out, and a tab is
+  locked whatever its lock says but `false`. Nothing in it runs, names another file or allows a page
+  anything, and a question in it is not sent: it stands in a field until the user presses Enter. At worst
+  the window opens with tabs that whoever wrote the file chose. Each of them shows its address as any does,
+  and its header says that a connection is protected only once its site answered in this run.
 - **What a start tells.** The sites of the squares on screen are asked for their pages, without the cookies
   of the last time, and no other: a tab in the bar or on another desk is asked for when it is first shown,
   and nothing is connected to ahead for one only an earlier run was at. No AI service is asked anything.

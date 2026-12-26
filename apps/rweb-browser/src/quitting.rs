@@ -1,6 +1,9 @@
-//! What the browser asks before it quits: to quit closes every tab, and one that is lost by a slip of
-//! the hand is not opened again by itself.
+//! What the browser asks before it quits, and what it says becomes of the tabs. To quit closes every one of
+//! them. Where they are kept ([`crate::session_file`]) they open again at the next start, but what ran in them
+//! and was typed there is gone all the same, and so are the answers of conversations.
 
+use crate::ai::AiConversation;
+use crate::tab::BrowserTab;
 use crate::tabs::Tabs;
 
 /// How many tabs hold something, on all desks together ([`crate::tab::BrowserTab::holds_something`]). One in which
@@ -24,6 +27,52 @@ pub fn question(tabs: &Tabs) -> String {
     }
 }
 
+/// What the browser keeps of its tabs when it quits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Keeps {
+    /// Nothing: it was started for one page, or another browser has the tabs that are kept.
+    Nothing,
+    /// It would, but it could not write that when it tried last.
+    Failing,
+    /// So many of the tabs that hold something ([`crate::session::kept`]).
+    Kept(usize),
+}
+
+/// What it says below that: whether the tabs are there again when it starts the next time, and what is lost
+/// of them then. Nothing while no tab holds anything.
+pub fn afterwards(tabs: &Tabs, keeps: Keeps) -> Option<String> {
+    let held = held(tabs);
+    let is_one = held == 1;
+    let again = match keeps {
+        _ if held == 0 => return None,
+        Keeps::Failing => {
+            let what = if is_one { "It" } else { "They" };
+            return Some(format!(
+                "{what} may not open again: what is open could not be saved."
+            ));
+        }
+        Keeps::Nothing | Keeps::Kept(0) => {
+            let what = if is_one { "It is" } else { "They are" };
+            return Some(format!("{what} closed for good."));
+        }
+        Keeps::Kept(_) if is_one => "It opens again".to_owned(),
+        Keeps::Kept(n) if n >= held => "They open again".to_owned(),
+        Keeps::Kept(1) => "Only 1 of them opens again".to_owned(),
+        Keeps::Kept(n) => format!("Only {n} of them open again"),
+    };
+    let pages = tabs.ids().filter_map(|id| tabs.tab(id));
+    let talks = pages.filter_map(BrowserTab::conversation);
+    let answers = match talks
+        .filter(|talk| AiConversation::has_answers(talk))
+        .count()
+    {
+        0 => String::new(),
+        1 => " 1 conversation loses its answers.".to_owned(),
+        n => format!(" {n} conversations lose their answers."),
+    };
+    Some(format!("{again} the next time you start rweb.{answers}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -34,7 +83,17 @@ mod tests {
     use rweb_runtime::{DefaultEmbedder, Fetcher, Runtime, RuntimeLimits};
 
     use crate::address::Address;
+    use crate::ai::{AiError, AiEvent, AiPrompt};
     use crate::desks::StageMove;
+    use crate::providers::{ProviderId, ProviderRegistry, Secret, SecretLookup};
+
+    struct NoKeys;
+
+    impl SecretLookup for NoKeys {
+        fn secret(&self, _: &str) -> Option<Secret> {
+            None
+        }
+    }
 
     struct NoNet;
 
@@ -44,11 +103,86 @@ mod tests {
         }
     }
 
-    #[test]
-    fn it_asks_for_the_tabs_of_every_desk_that_hold_something() {
+    fn blank() -> Tabs {
         let limits = RuntimeLimits::DEFAULT;
         let runtime = Runtime::new(Rc::new(NoNet), Rc::new(DefaultEmbedder), limits);
-        let mut tabs = Tabs::new(Rc::new(runtime));
+        Tabs::new(Rc::new(runtime))
+    }
+
+    #[test]
+    fn it_says_what_becomes_of_the_tabs() {
+        let mut tabs = blank();
+        let says =
+            |tabs: &Tabs, keeps| afterwards(tabs, keeps).expect("a tab that holds something");
+        for keeps in [Keeps::Nothing, Keeps::Failing, Keeps::Kept(0)] {
+            assert_eq!(afterwards(&tabs, keeps), None, "nothing is closed");
+        }
+        // One after the other: a page, and conversations with an answer.
+        let address = Address::parse("http://127.0.0.1:1/a").unwrap();
+        let _ = tabs.active_mut().open(address);
+        for (keeps, words) in [
+            (
+                Keeps::Kept(1),
+                "It opens again the next time you start rweb.",
+            ),
+            (Keeps::Kept(0), "It is closed for good."),
+            (Keeps::Nothing, "It is closed for good."),
+            (
+                Keeps::Failing,
+                "It may not open again: what is open could not be saved.",
+            ),
+        ] {
+            assert_eq!(says(&tabs, keeps), words);
+        }
+        let registry = ProviderRegistry::default();
+        let service = registry
+            .get(ProviderId::Local)
+            .and_then(|s| s.ai())
+            .unwrap();
+        let talk = |tabs: &mut Tabs, comes: &dyn Fn(u64) -> AiEvent| {
+            tabs.new_tab();
+            assert!(tabs.active_mut().begin_conversation(service.clone()));
+            let tab = tabs.desks().current().active().unwrap();
+            let ask = tabs.ask(tab, AiPrompt::new("Who?"), &NoKeys).unwrap();
+            tabs.apply_answer(tab, comes(ask.generation()));
+            Keeps::Kept(held(tabs))
+        };
+        let fails = |generation| AiEvent::Failed {
+            generation,
+            error: AiError::Empty,
+        };
+        let answers = |generation| AiEvent::Text {
+            generation,
+            text: "She did.".to_owned(),
+        };
+        // Its question is there again, and nothing else was said.
+        let all = talk(&mut tabs, &fails);
+        let again = "They open again the next time you start rweb.";
+        assert_eq!(says(&tabs, all), again);
+        let all = talk(&mut tabs, &answers);
+        let one = format!("{again} 1 conversation loses its answers.");
+        assert_eq!(says(&tabs, all), one);
+        let all = talk(&mut tabs, &answers);
+        let two = "2 conversations lose their answers.";
+        assert_eq!(says(&tabs, all), format!("{again} {two}"));
+        for (keeps, words) in [
+            // All but one.
+            (Keeps::Kept(3), "Only 3 of them open again the next time"),
+            (Keeps::Kept(2), "Only 2 of them open again the next time"),
+            (Keeps::Kept(1), "Only 1 of them opens again the next time"),
+        ] {
+            assert_eq!(says(&tabs, keeps), format!("{words} you start rweb. {two}"));
+        }
+        for keeps in [Keeps::Nothing, Keeps::Kept(0)] {
+            assert_eq!(says(&tabs, keeps), "They are closed for good.");
+        }
+        let failing = "They may not open again: what is open could not be saved.";
+        assert_eq!(says(&tabs, Keeps::Failing), failing);
+    }
+
+    #[test]
+    fn it_asks_for_the_tabs_of_every_desk_that_hold_something() {
+        let mut tabs = blank();
         let says = |tabs: &Tabs| (held(tabs), asks(tabs), question(tabs));
         assert_eq!(says(&tabs), (0, false, "Quit rweb?".to_owned()));
         // Blank ones, and what is only typed.

@@ -675,6 +675,14 @@ impl AiConversation {
         self.query().or_else(|| self.earlier_question())
     }
 
+    /// The same as the user said it. Where they only had a passage explained the words are the browser's
+    /// ([`EXPLAIN`]), and mean nothing without it.
+    pub(crate) fn first_words(&self) -> Option<&str> {
+        let is_theirs = |prompt: &AiPrompt| prompt.passage.is_none() || prompt.question != EXPLAIN;
+        self.began_with()
+            .filter(|_| self.first().is_none_or(is_theirs))
+    }
+
     /// Whether anything was said in it after its first question: an answer, all of it or a part, one that is
     /// on its way, or another question. An earlier run of the browser leaves none of that.
     pub fn has_answers(&self) -> bool {

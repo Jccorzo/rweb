@@ -756,7 +756,8 @@ where they went.
   remembers of the stage before, and what is typed in the browser's own fields.
 - **A conversation** comes back as one with the same service in which nothing was asked. Its first question
   is in its field, and nothing is sent before the user presses Enter. The answers are gone, the questions
-  after the first too, and what went with them.
+  after the first too, and what went with them. One that was told of a tab that is locked, or was when it was
+  closed, does not come back: what was asked in it can say what that tab does.
 - **A window with nothing** but an empty tab has [the composer](#the-composer), as on a first start.
 - **With an address**, that one page shows alone, and nothing is kept of that window. What was kept before
   stays as it is, for the next start without one. The same holds of a smoke run.
@@ -914,7 +915,8 @@ asked yet holds nothing. With one tab or none that does, it ends at once.
 Below the question is what becomes of the tabs (`quitting::afterwards`):
 
 - "They open again the next time you start rweb.", as [the next start](#starting) has them, and how many
-  conversations lose their answers: "2 conversations lose their answers.";
+  conversations lose their answers: "2 conversations lose their answers.". Where some cannot be kept it says
+  how many are: "Only 5 of them open again the next time you start rweb.";
 - "They are closed for good." of a window that keeps nothing, because it was started with an address, or
   while another browser had the tabs;
 - "They may not open again: what is open could not be saved." while the file cannot be written.
@@ -1796,7 +1798,8 @@ start](#starting) shows:
   sizes, and the active tab;
 - of each tab the addresses of its history, which of them is the current one, where each page was scrolled
   to, whether it is locked, which tabs it leaves out, and the title that an HTML page gave itself;
-- of a conversation the service and the first question.
+- of a conversation the service and the first question, in the user's words. One that was told of a
+  [locked](#desks-and-the-stage) tab is not there at all.
 
 Nothing else is in it: no answer, no text of a page or passage of one, no other question, nothing that was
 typed and not sent, no cookie, no key. An address is there as it is, with its query, which can hold what
@@ -1814,8 +1817,7 @@ signs somebody in, and a locked tab is there as any other ([`SECURITY.md`](SECUR
   wrote, or that the system did not let it read, is left as it is: the browser starts with an empty window
   then and keeps nothing.
 - **Limits.** 4 MiB, 1000 tabs. Of more the entries of the histories go first that are farthest from the
-  current one, then the tabs at the end, and the question before the browser quits says how many do not open
-  again.
+  current one, then the tabs at the end, and the question before the browser quits says how many open again.
 - **One browser at a time** has the file. It holds a lock on an empty file beside it, `session.lock`, which
   the system lets go when the browser ends, however it does. That file stays.
 - A browser that is started with an address and a smoke run read and write neither of the two.

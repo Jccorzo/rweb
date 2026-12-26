@@ -37,8 +37,8 @@ pub enum Holds {
     Conversation {
         /// The service.
         service: ProviderId,
-        /// Its first question, in the user's words. Nothing of what went with it, of the answers or of the
-        /// questions after it is kept.
+        /// Its first question, in the user's words, if they said any. Nothing of what went with it, of the
+        /// answers or of the questions after it is kept.
         question: Option<String>,
     },
 }
@@ -47,6 +47,10 @@ impl Tabs {
     /// What is worth keeping of the tabs. `now` says which page of its runtime tab a tab shows, and where
     /// that is scrolled to now, if the window has it on a surface that scrolls: the history knows only where
     /// it was when the tab went on from there. It copies no history, so a window can ask on each frame.
+    ///
+    /// A conversation that was told of a tab the user locked is not among them. What is said in it, by the user
+    /// too, can say what that tab does, and another window would not know that it is off limits
+    /// ([`Tabs::is_off_limits`]).
     pub fn described(
         &self,
         now: &dyn Fn(TabKey) -> Option<(PageId, ScrollAnchor)>,
@@ -56,9 +60,13 @@ impl Tabs {
         self.desks.described().pick(|tab| {
             let page = pages.next()?;
             if let Some(conversation) = page.conversation() {
+                let told_of = conversation.squares();
+                if told_of.into_iter().any(|tab| self.desks.is_locked(tab)) {
+                    return None;
+                }
                 return Some(Holds::Conversation {
                     service: conversation.provider(),
-                    question: conversation.began_with().map(str::to_owned),
+                    question: conversation.first_words().map(str::to_owned),
                 });
             }
             if page.address().is_none() {
@@ -129,7 +137,7 @@ mod tests {
     use super::*;
     use crate::address::Address;
     use crate::ahead::{MayGo, NotAhead};
-    use crate::ai::{AiPrompt, AiTurn, PromptSource};
+    use crate::ai::{AiPrompt, AiTurn, EXPLAIN, PromptSource};
     use crate::bsp::BspNode;
     use crate::desks::{DescribedDesk, DescribedTab, StageMove};
     use crate::providers::{Secret, SecretLookup};
@@ -377,6 +385,87 @@ mod tests {
         );
         assert_eq!(tabs.tab(talk).unwrap().title(), "What is open?");
         assert!(net.0.borrow().is_empty());
+    }
+
+    /// Asks `prompt` in the conversation of tab `tab`, whose service has no key: the question stays.
+    fn ask(tabs: &mut Tabs, tab: TabKey, prompt: AiPrompt) {
+        assert!(tabs.ask(tab, prompt, &NoKeys).is_err());
+        let asked = tabs.tab(tab).unwrap().conversation().unwrap();
+        assert_eq!(asked.turns().len(), 1);
+    }
+
+    /// What tab `n` of the desk in front is described as.
+    fn held_by(tabs: &Tabs, n: usize) -> Option<Holds> {
+        let desk = tabs.described(&nowhere).desks.swap_remove(0);
+        desk.tabs.into_iter().nth(n).map(|tab| tab.holds)
+    }
+
+    #[test]
+    fn a_conversation_that_was_told_of_a_locked_tab_is_not_kept() {
+        let net = Net::default();
+        let asks = || Holds::Conversation {
+            service: ProviderId::Claude,
+            question: None,
+        };
+        let history = went(&[("/1", None)]);
+        let mut tabs = net.started(one_desk(vec![asks(), page(history, None), asks()]));
+        let (told, square) = (2, 3);
+        let source = PromptSource {
+            title: "hidden-title".into(),
+            url: "https://hidden.test/".into(),
+            text: "hidden-text".into(),
+            squares: [square].into(),
+            ..PromptSource::default()
+        };
+        let prompt = AiPrompt::new("Who won?").with(vec![source]);
+        let conversation = tabs.tab_mut(told).unwrap().conversation_mut().unwrap();
+        let _ = conversation.ask(prompt, &NoKeys, &|_| false);
+        // Only the question is, and nothing of what went with it.
+        assert_eq!(
+            held_by(&tabs, 0),
+            Some(talk(ProviderId::Claude, "Who won?"))
+        );
+        let all = format!("{:?}", tabs.described(&nowhere));
+        assert!(!all.contains("hidden"), "{all}");
+        assert_eq!(tabs.described(&nowhere).len(), 3);
+
+        tabs.apply(StageMove::ToggleLock(square)).unwrap();
+        let described = tabs.described(&nowhere);
+        assert_eq!(described.len(), 2, "{described:?}");
+        assert!(!format!("{described:?}").contains("Who won?"));
+        // Nor once that tab is closed, for it was locked then. The other conversation knows nothing of it.
+        tabs.apply(StageMove::Close(square)).unwrap();
+        assert_eq!((tabs.len(), tabs.described(&nowhere).len()), (2, 1));
+        assert_eq!(held_by(&tabs, 0), Some(asks()));
+        // One that is only locked itself comes back locked.
+        tabs.apply(StageMove::ToggleLock(4)).unwrap();
+        let desk = tabs.described(&nowhere).desks.swap_remove(0);
+        assert!(desk.tabs.len() == 1 && desk.tabs[0].locked);
+    }
+
+    #[test]
+    fn the_browser_s_own_words_are_no_question_of_the_user_s() {
+        let about = || PromptSource {
+            text: "hidden-text".into(),
+            ..PromptSource::default()
+        };
+        for (prompt, kept) in [
+            (AiPrompt::new(EXPLAIN).about(about()), None),
+            (AiPrompt::new("Why?").about(about()), Some("Why?")),
+            // The user can type these too.
+            (AiPrompt::new(EXPLAIN), Some(EXPLAIN)),
+        ] {
+            let nobody = Holds::Conversation {
+                service: ProviderId::Claude,
+                question: None,
+            };
+            let mut tabs = Net::default().started(one_desk(vec![nobody]));
+            ask(&mut tabs, 2, prompt);
+            let Some(Holds::Conversation { question, .. }) = held_by(&tabs, 0) else {
+                panic!("a conversation");
+            };
+            assert_eq!(question.as_deref(), kept);
+        }
     }
 
     #[test]
