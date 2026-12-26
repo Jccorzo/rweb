@@ -452,18 +452,21 @@ async fn the_square_that_goes_for_a_newcomer_says_so(cx: &mut TestAppContext) {
     for (tab, was) in others.into_iter().zip(were) {
         assert!((strong(&h, cx, tab) - was).abs() < 0.01);
     }
-    // Two things are said then, and the card is over neither.
+    // Two things are said then, and nothing is over either.
     for x in 1..10 {
         for y in 1..10 {
             let to = point(px(100. * x as f32), px(70. * y as f32));
             at_once(&h, cx, &[To(to)]);
             h.frame(cx, |w, _| {
                 let card = w.find("drag-card").bounds();
-                for mark in ["drop-preview", "goes-to-bar"] {
-                    if w.try_find(mark).is_some() {
-                        let said = w.within(mark).find("said").bounds();
-                        assert!(!card.intersects(&said), "{to:?}: {mark}");
-                    }
+                let said = ["drop-preview", "goes-to-bar"].map(|mark| {
+                    w.try_find(mark)?;
+                    let said = w.within(mark).find("said").bounds();
+                    assert!(!card.intersects(&said), "{to:?}: {mark}");
+                    Some(said)
+                });
+                if let [Some(goes), Some(going)] = said {
+                    assert!(!goes.intersects(&going), "{to:?}: {goes:?} {going:?}");
                 }
             });
         }
@@ -493,6 +496,37 @@ async fn the_square_that_goes_for_a_newcomer_says_so(cx: &mut TestAppContext) {
     let from = header(&h, cx, four);
     slowly(&h, cx, &held(from, spot(into, 0.9, 0.5)));
     assert!(try_bounds(&h, cx, "goes-to-bar").is_none());
+    h.press(cx, "escape", 1);
+    slowly(&h, cx, &[Release(from, 1)]);
+}
+
+/// Two by two, a tab can come in the very place that another one leaves for it: each is said all the same.
+#[gpui_kit::test]
+async fn what_comes_and_what_goes_in_one_place_can_both_be_read(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let routes = ["/draft", "/tall", "/counter", "/layers", "/menu"];
+    let (h, tabs) = squares(cx, &server, &routes).await;
+    stage(&h, cx, StageMove::ResetBalancedGrid);
+    let (docked, places) = (tabs[0], [&tabs[1..]].concat());
+    let places: Vec<_> = places.iter().map(|tab| square(&h, cx, *tab)).collect();
+    let from = pill(&h, cx, docked);
+    slowly(&h, cx, &held(from, places[3].center()));
+    let mut in_one_place = 0;
+    for place in places {
+        for (x, y) in [(0.02, 0.5), (0.98, 0.5), (0.5, 0.05), (0.5, 0.95)] {
+            let to = spot(place, x, y);
+            at_once(&h, cx, &[To(to)]);
+            h.frame(cx, |w, _| {
+                let marks = ["drop-preview", "goes-to-bar"];
+                let [comes, goes] = marks.map(|mark| w.find(mark).bounds());
+                let [first, second] = marks.map(|mark| w.within(mark).find("said").bounds());
+                assert!(!first.intersects(&second), "{to:?}: {first:?} {second:?}");
+                assert_eq!(second, second.intersect(&goes), "{to:?}");
+                in_one_place += usize::from(comes == goes);
+            });
+        }
+    }
+    assert!(in_one_place > 0);
     h.press(cx, "escape", 1);
 }
 

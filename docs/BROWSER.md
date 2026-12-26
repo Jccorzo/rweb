@@ -1040,7 +1040,8 @@ closed, web views shown and hidden, timers set, a search result loaded.
   near an edge of a square it goes on that side of it (`Left`, `Right`, `Above`, `Below`), and in the middle
   the two change places (`Swap`), or a tab from the bar has the square's place, which goes to the bar (`Take
   its place`). On an empty stage it has all of it. A square that has to go because the stage is full is
-  faint meanwhile and says so itself: `Goes to the bar`. The card lies over nothing that is said. While a
+  faint meanwhile and says so itself: `Goes to the bar`. Where the tab comes in the very place of that one,
+  the one is said below the other, and the card lies over nothing that is said. While a
   tab comes from the bar, a square alone on the stage has a frame, to show where the tab can go. A square
   whose header is let go of over the bar is docked, and the bar says that. Beside the squares and on a
   gutter the nearest square counts, so a tab thrown to the edge of the window goes there. The gutter between
