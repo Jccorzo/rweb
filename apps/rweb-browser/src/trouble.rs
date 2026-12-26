@@ -43,6 +43,7 @@ use rweb_webview::BlockReason;
 use crate::address::Address;
 use crate::ai::{MAX_TITLE_BYTES, cut, shortened};
 use crate::tab::{LoadState, MAX_CROSS_ORIGIN_REDIRECTS, NotShown, shown};
+use crate::tabs::AsksASearch;
 
 /// The most bytes shown of what a server said of an error.
 pub const MAX_SERVER_SAID_BYTES: usize = 300;
@@ -385,13 +386,27 @@ impl Trouble {
         }
     }
 
-    /// The page at `address` is a search that an earlier run of the browser left on screen. A search is asked
-    /// for what the user asks it for, and not because the browser starts.
-    pub fn waits(address: &Address) -> Self {
-        let sentence = format!("{} is asked again when you load it.", address.host());
+    /// An earlier run of the browser left the page at `address` on screen, and to load it `asks` a search. One is
+    /// asked for what the user asks it for, and not because the browser starts.
+    pub fn waits(address: &Address, asks: Option<AsksASearch>) -> Self {
+        let host = address.host();
+        let (title, sentence) = match asks {
+            Some(AsksASearch::ForResults) => (
+                "This search was not repeated",
+                format!("{host} is asked again when you load it."),
+            ),
+            Some(AsksASearch::ForWhatItLedTo) => (
+                "This page was not loaded",
+                format!("A search led to it. {host} is asked for it when you load it."),
+            ),
+            None => (
+                "This page was not loaded",
+                format!("{host} is asked for it when you load it."),
+            ),
+        };
         Self {
             not_yet: true,
-            ..Self::new("This search was not repeated", sentence)
+            ..Self::new(title, sentence)
         }
     }
 

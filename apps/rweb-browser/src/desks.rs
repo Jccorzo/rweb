@@ -626,6 +626,16 @@ impl StageMove {
             Self::Close(_) | Self::MoveToDesk { .. } | Self::SwitchDesk(_) | Self::AddDesk
         )
     }
+
+    /// The tab that is there already and that the user asks to see with it. What else comes on screen by it
+    /// comes with its desk or its stage, or for one that went.
+    pub fn asks_for(&self) -> Option<TabKey> {
+        match self {
+            Self::Focus(tab) | Self::Solo(tab) | Self::BringBack(tab) => Some(*tab),
+            Self::PullToStage { tab, .. } => Some(*tab),
+            _ => None,
+        }
+    }
 }
 
 /// What a move has the window carry out, in this order.
@@ -1724,7 +1734,7 @@ mod tests {
             desk.tree = desk.tree.take().or(is_only.then_some(leaf(0)));
         }
         let mut again = Desks::new();
-        let was_in = again.have_again(described.clone(), || 0);
+        let (was_in, _) = again.have_again(described.clone(), || 0);
         holds(&again);
         assert_eq!(was_in, keys(desks), "each tab has what was in it");
         let mut same = again.described();

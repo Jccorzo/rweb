@@ -52,7 +52,7 @@ use crate::tab::{BrowserTab, LoadState, Nav, Revision, Slot};
 use crate::web::{TabKey, WebProfile, WebSurfaces};
 use looked_for::{LookedFor, Whose};
 
-pub use asking::{Chip, ChipState, Followed, Has, Launched, NotLaunched, Place};
+pub use asking::{AsksASearch, Chip, ChipState, Followed, Has, Launched, NotLaunched, Place};
 pub use comparing::{Quotable, Quotes, ToCompare};
 pub use described::Holds;
 pub use elsewhere::{Elsewhere, Offer};

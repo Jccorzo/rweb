@@ -113,9 +113,8 @@ impl Tabs {
 
     /// Says of each tab that is `described` what of it has text of which tabs ([`Tabs::is_off_limits`]): the
     /// results for a passage and what they led on to, anywhere in its history, as the user can go back to them,
-    /// and a conversation with its question. `keys` are their keys, and `told_of` is of which tabs a conversation was told. Where
-    /// such a passage is from a tab that is locked and is not described, since it was closed, the tab with
-    /// the results is locked.
+    /// and a conversation with its question. `keys` are their keys, and `told_of` is of which tabs a
+    /// conversation was told. A passage can be from a tab that was closed.
     fn say_whose_text(
         &self,
         described: &mut Described<Holds>,
@@ -123,15 +122,12 @@ impl Tabs {
         keys: &[TabKey],
         told_of: &[Option<Arc<BTreeSet<TabKey>>>],
     ) {
-        whose.look(&self.looked_for, &self.desks, keys);
+        described.closed = whose.look(&self.looked_for, &self.desks, keys);
         let tabs = described.desks.iter_mut().flat_map(|desk| &mut desk.tabs);
         for ((tab, key), told_of) in tabs.zip(keys).zip(told_of) {
             match &tab.holds {
                 Holds::Page { history, .. } => {
-                    let (text_of, is_locked) =
-                        whose.text_in(*key, history, &self.looked_for, &self.desks);
-                    tab.text_of = text_of;
-                    tab.locked |= is_locked;
+                    tab.text_of = whose.text_in(*key, history, &self.looked_for, &self.desks);
                 }
                 Holds::Conversation {
                     question: Some(_), ..
@@ -204,9 +200,11 @@ impl Tabs {
         }
         let mut numbers = 0..;
         let described = described.pick(|page| numbers.next().zip(Some(page)));
-        let there = self.desks.have_again(described, || (usize::MAX, blank()));
+        let first_closed = described.len();
+        let blank_tab = || (usize::MAX, blank());
+        let (there, closed) = self.desks.have_again(described, blank_tab);
         // The key each tab has now, by its number.
-        let mut keys = BTreeMap::new();
+        let mut keys: BTreeMap<usize, TabKey> = (first_closed..).zip(closed).collect();
         let mut number_of = |desk: Vec<(usize, BrowserTab)>, tabs: &Desk| {
             let pages = desk.into_iter().zip(tabs.tabs());
             let pages = pages.map(|((number, page), key)| {
@@ -267,8 +265,7 @@ fn left(history: &History, now: Option<(usize, ScrollAnchor)>) -> History {
     let entries = history.entries().iter().enumerate();
     let pages = entries.map(|(at, entry)| {
         let now = now.filter(|(of, _)| *of == at);
-        let (address, place) = entry.kept(now.map(|(_, anchor)| anchor));
-        (address.clone(), place)
+        entry.as_earlier(now.map(|(_, anchor)| anchor))
     });
     History::earlier(pages, history.cursor().unwrap_or(0))
 }
@@ -293,7 +290,7 @@ mod tests {
     use crate::desks::{DescribedDesk, DescribedTab, StageMove};
     use crate::history::Place;
     use crate::providers::{LaunchTarget, Secret, SecretLookup, vars};
-    use crate::session::{from_text, to_text};
+    use crate::session::{fitting, from_text, to_text};
     use crate::tabs::{ChipState, Elsewhere, Offer};
 
     /// A network where nobody ever answers. It keeps where a request went, or a connection was opened to.
@@ -400,6 +397,7 @@ mod tests {
         Described {
             desks: vec![desk(tabs.into_iter().map(tab).collect(), squares)],
             front: 0,
+            closed: Vec::new(),
         }
     }
 
@@ -433,6 +431,7 @@ mod tests {
                 desk(front, 2),
             ],
             front: 2,
+            closed: Vec::new(),
         };
         let tabs = net.started(described.clone());
         assert_eq!(tabs.described(&nowhere), described);
@@ -673,25 +672,45 @@ mod tests {
     }
 
     #[test]
-    fn the_results_for_a_passage_are_locked_where_nothing_else_would_say_that_they_are_to_be() {
+    fn the_results_for_a_passage_are_off_limits_where_the_tab_it_is_from_is_gone() {
         let registry = ProviderRegistry::default();
         let net = Net::default();
         let a_page = || page(went(&[("/1", None)]), None);
-        let locks = |described: &Described<Holds>| -> Vec<bool> {
-            described.tabs().map(|tab| tab.locked).collect()
+        // Of each tab whether the user locked it, and whether it is off limits.
+        let locks = |tabs: &Tabs| -> Vec<(bool, bool)> {
+            let of = |tab| (tabs.desks().is_locked(tab), tabs.is_off_limits(tab));
+            tabs.ids().map(of).collect()
         };
         let mut tabs = net.started(one_desk(vec![a_page(), a_page()]));
-        look_for(&mut tabs, 2, "the winter offer", &registry);
+        let results = look_for(&mut tabs, 2, "the winter offer", &registry);
         tabs.apply(StageMove::ToggleLock(2)).unwrap();
         let described = tabs.described(&nowhere);
-        assert_eq!(locks(&described), [true, false, false]);
+        let expected = [(true, true), (false, false), (false, true)];
+        assert_eq!(locks(&net.started(described.clone())), expected);
         // The tab it is from has no room in the file, or cannot be opened again.
         let mut first = true;
         let picked = described.pick(|holds| (!std::mem::take(&mut first)).then_some(holds));
-        assert_eq!(locks(&picked), [false, true]);
-        // It was closed.
+        assert_eq!(locks(&net.started(picked)), expected[1..]);
+        // It was closed. That is said of the results, and of nothing else in the tab that has them.
         tabs.apply(StageMove::Close(2)).unwrap();
-        assert_eq!(locks(&tabs.described(&nowhere)), [false, true]);
+        assert_eq!(locks(&tabs), expected[1..]);
+        let _nav = tabs.tab_mut(results).unwrap().open(at("https://a.test/on"));
+        assert_eq!(locks(&tabs), [(false, false); 2]);
+        // From window to window, for as long as somebody can go back to them.
+        for _ in 0..3 {
+            let text = to_text(&fitting(tabs.described(&nowhere)));
+            assert!(text.contains(r#""closed":[{"locked":true}]"#), "{text}");
+            tabs = net.started(from_text(text.as_bytes()).unwrap());
+            assert_eq!(locks(&tabs), [(false, false); 2]);
+            let results = tabs.ids().nth(1).unwrap();
+            let _nav = tabs.tab_mut(results).unwrap().back();
+            assert_eq!(locks(&tabs), expected[1..]);
+            let _nav = tabs.tab_mut(results).unwrap().forward();
+        }
+        let results = tabs.ids().nth(1).unwrap();
+        tabs.apply(StageMove::Close(results)).unwrap();
+        let text = to_text(&fitting(tabs.described(&nowhere)));
+        assert!(!text.contains("closed"), "{text}");
     }
 
     /// The searches of a browser that has one of the user's own beside the others.
@@ -834,7 +853,11 @@ mod tests {
             let mut desks: Vec<_> = (0..3).map(|_| with(vec![Holds::Nothing])).collect();
             let more = [vec![Holds::Nothing], vec![page_tab()], vec![], vec![gone()]];
             desks.extend(more.into_iter().chain([last]).map(with));
-            Net::default().started(Described { desks, front })
+            Net::default().started(Described {
+                desks,
+                front,
+                closed: Vec::new(),
+            })
         };
         let tabs = desks(vec![page_tab()], 7);
         assert_eq!(
@@ -854,7 +877,7 @@ mod tests {
     }
 
     #[test]
-    fn what_has_text_of_a_locked_tab_there_is_no_room_for_is_locked() {
+    fn what_has_text_of_a_locked_tab_there_is_no_room_for_is_off_limits() {
         // The locked tab is on the desk after the last one there can be.
         let mut results = tab(page(went(&[("/1", None)]), None));
         let tabs = Arc::new(vec![1, 2]);
@@ -868,14 +891,19 @@ mod tests {
             desks.extend(is_over.then(|| desk(Vec::new(), 0)));
             desks.push(desk(vec![over.clone()], 0));
             let desks = desks.clone();
-            let tabs = Net::default().started(Described { desks, front: 0 });
+            let tabs = Net::default().started(Described {
+                desks,
+                front: 0,
+                closed: Vec::new(),
+            });
             let described = tabs.described(&nowhere);
-            let results = &described.desks[0].tabs[0];
-            assert_eq!(
-                (results.locked, described.len()),
-                (is_over, 3 - usize::from(is_over))
-            );
-            assert!(tabs.is_off_limits(2));
+            assert!(!described.desks[0].tabs[0].locked);
+            let expected = match is_over {
+                true => (2, vec![true]),
+                false => (3, vec![]),
+            };
+            assert_eq!((described.len(), described.closed), expected);
+            assert!(tabs.is_off_limits(2) && !tabs.is_off_limits(3));
         }
     }
 
@@ -924,6 +952,72 @@ mod tests {
     fn state(tabs: &Tabs, reader: TabKey, of: TabKey) -> ChipState {
         let chips = tabs.chips(reader, &[]);
         chips.iter().find(|chip| chip.tab == of).unwrap().state
+    }
+
+    /// Two conversations beside each other are each told what the other says, and so of themselves.
+    #[test]
+    fn a_locked_conversation_that_was_told_what_it_says_itself_is_kept() {
+        let net = Net::default();
+        let a_page = || page(went(&[("/1", None)]), None);
+        let there = vec![a_page(), talk(ProviderId::Local, "Why?")];
+        let mut tabs = net.started(one_desk(there));
+        let [square, told] = [2, 3];
+        let conversation = |tabs: &mut Tabs| {
+            let page = tabs.tab_mut(told).unwrap();
+            page.conversation_mut().unwrap().was_told_of([square, told]);
+        };
+        conversation(&mut tabs);
+        tabs.apply(StageMove::ToggleLock(told)).unwrap();
+        assert!(!tabs.is_told_of_locked(told) && tabs.is_off_limits(told));
+        for _ in 0..2 {
+            let text = to_text(&fitting(tabs.described(&nowhere)));
+            assert!(text.contains(r#""locked":true"#) && text.contains("Why?"));
+            tabs = net.started(from_text(text.as_bytes()).unwrap());
+            assert!(!tabs.is_told_of_locked(told) && tabs.is_off_limits(told));
+        }
+        // The lock of the page is another matter.
+        tabs.apply(StageMove::ToggleLock(square)).unwrap();
+        assert!(tabs.is_told_of_locked(told));
+        assert_eq!(tabs.described(&nowhere).len(), 1);
+    }
+
+    /// What has text of a square that is left out is left out with it, also once that is closed.
+    #[test]
+    fn what_is_left_out_of_a_conversation_stays_so_when_it_is_closed() {
+        let net = Net::default();
+        let a_page = || page(went(&[("/1", None)]), None);
+        let there = vec![a_page(), talk(ProviderId::Local, "Why?")];
+        let mut tabs = net.started(one_desk(there));
+        let (square, reader) = (2, 3);
+        stage_of_all(&mut tabs);
+        let left_out = StageMove::ToggleContext { reader, square };
+        tabs.apply(left_out).unwrap();
+        let registry = ProviderRegistry::default();
+        let results = look_for(&mut tabs, square, "the winter offer", &registry);
+        stage_of_all(&mut tabs);
+        assert_eq!(state(&tabs, reader, results), ChipState::HoldsMuted);
+        tabs.apply(StageMove::Close(square)).unwrap();
+        assert_eq!(state(&tabs, reader, results), ChipState::HoldsMuted);
+        for _ in 0..3 {
+            let text = to_text(&fitting(tabs.described(&nowhere)));
+            assert!(text.contains(r#""closed":[{}]"#), "{text}");
+            tabs = net.started(from_text(text.as_bytes()).unwrap());
+            stage_of_all(&mut tabs);
+            let ids: Vec<_> = tabs.ids().collect();
+            let [reader, results] = ids[..] else {
+                panic!("{ids:?}")
+            };
+            assert_eq!(state(&tabs, reader, results), ChipState::HoldsMuted);
+            assert!(!tabs.is_off_limits(results), "nobody locked it");
+        }
+    }
+
+    /// Has every tab of the desk in front on its stage.
+    fn stage_of_all(tabs: &mut Tabs) {
+        let docked: Vec<_> = tabs.desks().current().tabs().collect();
+        for tab in docked {
+            let _ = tabs.apply(StageMove::BringBack(tab));
+        }
     }
 
     #[test]
@@ -996,6 +1090,7 @@ mod tests {
         let mut tabs = net.started(Described {
             desks: vec![desk(there, 4)],
             front: 0,
+            closed: Vec::new(),
         });
         let [square, told, other, away] = [2, 3, 4, 5];
         // What its own service is asked goes by what is told now: nothing of a tab that is locked.
@@ -1081,7 +1176,8 @@ mod tests {
             assert_eq!(lists(&tabs).len(), 3);
         }
         tabs.apply(StageMove::Close(ids[1])).unwrap();
-        assert!(lists(&tabs).iter().all(|(_, of)| ***of == [0]));
+        // The first tab leaves it out: it is counted after the others.
+        assert!(lists(&tabs).iter().all(|(_, of)| ***of == [0, 4]));
         tabs.apply(tabs.to_reopen().unwrap()).unwrap();
         assert!(lists(&tabs).iter().all(|(_, of)| ***of == [0, 1]));
         let back = tabs.desks().current().active().unwrap();
@@ -1213,7 +1309,8 @@ mod tests {
                     }
                 }
 
-                let described = tabs.described(&nowhere);
+                // As it is written.
+                let described = fitting(tabs.described(&nowhere));
                 let text = to_text(&described);
                 let before = with;
                 with = any(2);
@@ -1223,7 +1320,11 @@ mod tests {
                 let is_described = |tab: &TabKey| {
                     let page = tabs.tab(*tab).unwrap().conversation();
                     let told_of = page.map(AiConversation::squares).unwrap_or_default();
-                    !told_of.iter().any(|tab| tabs.desks().is_locked(*tab))
+                    // It can have been told what it says itself.
+                    let mut others = told_of
+                        .iter()
+                        .filter(|of| tabs.desks().by_now(**of) != *tab);
+                    !others.any(|of| tabs.desks().is_locked(*of))
                 };
                 let mut now = BTreeMap::new();
                 for (was, is) in tabs.desks().all().iter().zip(again.desks().all()) {
@@ -1233,11 +1334,11 @@ mod tests {
                 let there = again
                     .ids()
                     .filter(|tab| again.tab(*tab).unwrap().holds_something());
-                assert_eq!(
-                    there.count(),
-                    crate::session::kept(&described),
-                    "{seed}: {text}"
-                );
+                let holds_something = |tab: &&TabKey| tabs.tab(**tab).unwrap().holds_something();
+                let kept = now.keys().filter(holds_something).count();
+                // One in which only a passage was explained is there without a question.
+                assert!(there.count() <= kept, "{seed}: {text}");
+                assert_eq!(crate::session::lost(&described), 0, "{seed}: {text}");
                 // Whichever tab is locked next, the same is off limits as before. A search that is there again
                 // knows its other results too, and may say more.
                 let is_there_again = with < before;
@@ -1249,33 +1350,26 @@ mod tests {
                 assert!(was == is || is_there_again, "{seed}: {text}");
                 related += was.len();
                 told += was.iter().filter(|(_, page, _)| page.is_none()).count();
-                // Off limits is what was. More is only what has text of a tab that is locked itself now, since
-                // the user can go back there to text of a locked one that is gone.
-                let is_locked = |tabs: &Tabs, tab: TabKey| tabs.desks().is_locked(tab);
-                let locks = now
-                    .iter()
-                    .filter(|(was, is)| is_locked(&again, **is) && !is_locked(&tabs, **was));
-                let locks: BTreeSet<TabKey> = locks.map(|(_, is)| *is).collect();
+                // Off limits is what was, also for a locked tab that is gone, and no other tab is locked.
                 for (was, here) in &now {
+                    let is_locked = again.desks().is_locked(*here);
+                    assert_eq!(tabs.desks().is_locked(*was), is_locked, "{seed}: {text}");
                     let [was_off, is_off] = [tabs.is_off_limits(*was), again.is_off_limits(*here)];
-                    assert!(!was_off || is_off, "{seed}: {text}");
-                    let of_lock =
-                        |(tab, _, of): &(TabKey, _, TabKey)| tab == here && locks.contains(of);
-                    let is_as_before =
-                        was_off == is_off || locks.contains(here) || is.iter().any(of_lock);
-                    assert!(is_as_before || is_there_again, "{seed}: {text}");
+                    assert!(
+                        was_off == is_off || is_off && is_there_again,
+                        "{seed}: {text}"
+                    );
                     locked += usize::from(was_off);
                 }
                 // The next start is as this one. But where tabs were left out another one is active, or a
-                // blank one is in front, and with a tab that is locked itself now goes a conversation that was
-                // told of it: then soon.
+                // blank one is in front: then soon.
                 let start = |text: &str| {
                     let mut tabs = net.tabs();
                     tabs.have_again(from_text(text.as_bytes()).unwrap(), &services[with]);
-                    to_text(&tabs.described(&nowhere))
+                    to_text(&fitting(tabs.described(&nowhere)))
                 };
-                let there = to_text(&again.described(&nowhere));
-                let is_whole = described.len() == tabs.ids().count() && locks.is_empty();
+                let there = to_text(&fitting(again.described(&nowhere)));
+                let is_whole = described.len() == tabs.ids().count();
                 let mut as_there = described.clone();
                 for desk in &mut as_there.desks {
                     // The only tab of a desk is on its stage at a start.

@@ -815,11 +815,15 @@ impl BrowserTab {
         }
     }
 
-    /// The URL bar's badge: which engine shows the page, or which service the conversation is with.
+    /// The URL bar's badge: which engine shows the page, or which service the conversation is with. A tab that
+    /// waits has the one it has once it loads, which goes to the Rust engine first.
     pub fn badge(&self) -> Option<Badge> {
         match self.conversation() {
             Some(conversation) => Some(Badge::Service(conversation.provider().into())),
-            None => EngineBadge::of(self.engine()).map(Badge::Engine),
+            None => {
+                let engine = self.engine().or(self.waits().then_some(Engine::Rust));
+                EngineBadge::of(engine).map(Badge::Engine)
+            }
         }
     }
 
@@ -996,6 +1000,18 @@ impl BrowserTab {
     /// it, and will be in what the tab shows.
     pub(crate) fn looks_for(&mut self, words: BTreeSet<Piece>) {
         self.words = Some(words);
+    }
+
+    /// The page it is on its way to is asked of a search.
+    pub(crate) fn asks_a_search(&mut self) {
+        self.history.asks_a_search();
+    }
+
+    /// Whether what it shows is what a search was asked for, as far as the tab knows.
+    pub(crate) fn shows_a_search(&self) -> bool {
+        let shown = self.shown_address();
+        let mut entries = self.history.entries().iter();
+        entries.any(|entry| entry.is_search && Some(&entry.address) == shown.as_ref())
     }
 
     /// Page `at` of its history has `words`, as an earlier run of the browser knew.
@@ -4198,7 +4214,8 @@ mod tests {
         let tab = left(Some(" Orders\n of\u{202e} today"));
         assert!(tab.waits() && tab.holds_something() && !tab.is_busy() && !tab.is_reached());
         assert_eq!(tab.load_state(), LoadState::Blank);
-        assert_eq!((tab.engine(), tab.badge()), (None, None));
+        let badge = Badge::Engine(EngineBadge::Rust);
+        assert_eq!((tab.engine(), tab.badge()), (None, Some(badge)));
         assert_eq!(tab.address(), Some(&at("https://a.test/2?q")));
         assert_eq!(tab.title(), "Orders of today");
         assert_eq!(tab.kept_title().as_deref(), Some("Orders of today"));

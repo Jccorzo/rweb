@@ -78,9 +78,8 @@ enum Place {
 pub(super) struct Before {
     on_screen: Vec<TabKey>,
     front: Option<TabKey>,
-    /// The user does not bring what comes on the stage with it: the browser starts, or its window has another
-    /// width.
-    by_itself: bool,
+    /// The tab the user asks to see with the move ([`StageMove::asks_for`]).
+    asked_for: Option<TabKey>,
 }
 
 /// The stage of a frame ([`BrowserWindow::settle_stage`]).
@@ -127,7 +126,7 @@ impl BrowserWindow {
             self.before_leaving(*tab, cx);
         }
         let before = Before {
-            by_itself: matches!(mv, StageMove::Resized(_)),
+            asked_for: mv.asks_for(),
             ..self.before()
         };
         let by_itself = mv.opens_by_itself();
@@ -157,7 +156,7 @@ impl BrowserWindow {
         Before {
             on_screen: self.tabs.desks().on_screen(),
             front: self.front(),
-            by_itself: false,
+            asked_for: None,
         }
     }
 
@@ -169,7 +168,7 @@ impl BrowserWindow {
         let before = Before {
             on_screen: Vec::new(),
             front: None,
-            by_itself: true,
+            asked_for: None,
         };
         self.carry_out(Moved::default(), before, cx);
     }
@@ -217,8 +216,10 @@ impl BrowserWindow {
         let came = on_screen.iter().filter(|t| !before.on_screen.contains(t));
         for tab in came.clone() {
             // One that an earlier run of the browser left loads when it is on screen first, whatever brings
-            // it there. But for a search the user has to ask, or to bring it there themselves.
-            let asks = before.by_itself && self.tabs.asks_a_search(*tab, &self.services.registry);
+            // it there. But a search is asked only when the user asks to see that very tab, or loads it.
+            let registry = &self.services.registry;
+            let is_asked_for = before.asked_for == Some(*tab);
+            let asks = !is_asked_for && self.tabs.asks_a_search(*tab, registry).is_some();
             if !asks && self.tabs.tab(*tab).is_some_and(BrowserTab::waits) {
                 self.navigate_with(*tab, cx, BrowserTab::reopen);
             }

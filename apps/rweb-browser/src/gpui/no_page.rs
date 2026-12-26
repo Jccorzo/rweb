@@ -106,7 +106,10 @@ impl BrowserWindow {
             (PageView::Error(error), Some(address)) => Trouble::failed(address, error),
             (PageView::Crashed(reason), _) => Trouble::crashed(reason),
             (PageView::Blocked { url, reason }, _) => Trouble::blocked(url, reason),
-            (PageView::Blank, Some(address)) if tab.waits() => Trouble::waits(address),
+            (PageView::Blank, Some(address)) if tab.waits() => {
+                let asks = self.tabs.asks_a_search(id, &self.services.registry);
+                Trouble::waits(address, asks)
+            }
             _ => return self.nothing_yet(id, window, cx),
         };
         self.trouble(id, trouble, window, cx)

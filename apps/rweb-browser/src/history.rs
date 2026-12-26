@@ -102,6 +102,30 @@ pub struct Entry {
     /// The passages of other squares that were looked for there: their words are in the address, and in
     /// what the page says.
     pub(crate) words: Arc<BTreeSet<Piece>>,
+    /// Whether a search was asked for it, or it is more of such results: also where that led on to an address
+    /// that does not say so.
+    pub(crate) is_search: bool,
+}
+
+/// A page of the history of a tab that an earlier run of the browser left.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Earlier {
+    /// Where it is.
+    pub address: Address,
+    /// Where it was scrolled to, when that is known.
+    pub place: Option<Place>,
+    /// Whether a search was asked for it ([`Entry::is_search`]).
+    pub is_search: bool,
+}
+
+impl From<(Address, Option<Place>)> for Earlier {
+    fn from((address, place): (Address, Option<Place>)) -> Self {
+        Self {
+            address,
+            place,
+            is_search: false,
+        }
+    }
 }
 
 impl Entry {
@@ -111,6 +135,22 @@ impl Entry {
             shown: Shown::Nothing,
             left: None,
             words,
+            is_search: false,
+        }
+    }
+
+    /// Whether a search was asked for its page, as far as the tab knows.
+    pub fn is_search(&self) -> bool {
+        self.is_search
+    }
+
+    /// What of it is worth keeping, as [`Entry::kept`] says, for the next run of the browser.
+    pub fn as_earlier(&self, now: Option<ScrollAnchor>) -> Earlier {
+        let (address, place) = self.kept(now);
+        Earlier {
+            address: address.clone(),
+            place,
+            is_search: self.is_search,
         }
     }
 
@@ -215,11 +255,13 @@ impl History {
     /// The history of a tab an earlier run of the browser left: its `pages`, oldest first, and where each
     /// was scrolled to. The current one is the one at `cursor`, or the last one when there are not so many.
     /// Of more than [`MAX_ENTRIES`] those around it are kept.
-    pub fn earlier(
-        pages: impl IntoIterator<Item = (Address, Option<Place>)>,
-        cursor: usize,
-    ) -> Self {
-        let entry = |(address, place): (Address, Option<Place>)| {
+    pub fn earlier(pages: impl IntoIterator<Item = impl Into<Earlier>>, cursor: usize) -> Self {
+        let entry = |page: Earlier| {
+            let Earlier {
+                address,
+                place,
+                is_search,
+            } = page;
             let left = address.clone();
             let mut entry = Entry::new(address, Arc::default());
             entry.left = Some(Left {
@@ -227,9 +269,10 @@ impl History {
                 place,
                 title: None,
             });
+            entry.is_search = is_search;
             entry
         };
-        let mut entries: Vec<Entry> = pages.into_iter().map(entry).collect();
+        let mut entries: Vec<Entry> = pages.into_iter().map(|page| entry(page.into())).collect();
         let Some(last) = entries.len().checked_sub(1) else {
             return Self::default();
         };
@@ -289,13 +332,37 @@ impl History {
     /// there goes along while that is on the same site.
     pub fn push(&mut self, address: Address) {
         let words = self.words_at(None, &address);
+        let is_search = self.is_more_results(&address);
         let keep = self.cursor.map_or(0, |c| c + 1);
         let entries = self.entries_mut();
         entries.truncate(keep);
-        entries.push(Entry::new(address, Arc::new(words)));
+        entries.push(Entry {
+            is_search,
+            ..Entry::new(address, Arc::new(words))
+        });
         let excess = entries.len().saturating_sub(MAX_ENTRIES);
         entries.drain(..excess);
         self.cursor = Some(entries.len() - 1);
+    }
+
+    /// Whether `to`, which is gone to from the current entry, is more of the results of the search that was asked
+    /// for that: it is the same page of the same site, asked for something else.
+    fn is_more_results(&self, to: &Address) -> bool {
+        let page = |address: &Address| {
+            let path = address.path.split('?').next();
+            (address.origin.clone(), path.map(str::to_owned))
+        };
+        let from = self.current().filter(|entry| entry.is_search);
+        from.is_some_and(|entry| page(&entry.address) == page(to))
+    }
+
+    /// The page of the current entry is asked of a search ([`Entry::is_search`]).
+    pub(crate) fn asks_a_search(&mut self) {
+        if let Some(c) = self.cursor
+            && !self.entries[c].is_search
+        {
+            self.entries_mut()[c].is_search = true;
+        }
     }
 
     /// Replaces the current entry's address (a redirect, a reload of something else), or adds
@@ -304,7 +371,10 @@ impl History {
         match self.cursor {
             Some(c) => {
                 let entry = &mut self.entries_mut()[c];
-                *entry = Entry::new(address, std::mem::take(&mut entry.words));
+                *entry = Entry {
+                    is_search: entry.is_search,
+                    ..Entry::new(address, std::mem::take(&mut entry.words))
+                };
             }
             None => self.push(address),
         }
@@ -783,6 +853,51 @@ mod tests {
             }
             assert_eq!(of(n, usize::MAX), Some(format!("/{}", n - 1)));
         }
+    }
+
+    #[test]
+    fn a_page_a_search_was_asked_for_is_known_as_that_wherever_it_leads() {
+        let is_search = |h: &History| -> Vec<bool> {
+            let entries = h.entries().iter();
+            entries.map(Entry::is_search).collect()
+        };
+        let mut h = History::new();
+        h.push(a("/"));
+        h.push(a("/find?q=tide"));
+        h.asks_a_search();
+        // The site has its results elsewhere.
+        h.landed(Address::parse("https://www.a.test/?of=tide").unwrap());
+        h.shown_by(TabId(1), PageId(1));
+        assert_eq!(is_search(&h), [false, true]);
+        // More of them are the same page, asked for something else; an article they lead to is none.
+        for (to, is) in [
+            ("https://www.a.test/?of=tide&page=2", true),
+            ("https://www.a.test/", true),
+            ("https://www.a.test/article?of=tide", false),
+            ("https://a.test/?of=tide", false),
+        ] {
+            let mut h = h.clone();
+            h.push(Address::parse(to).unwrap());
+            assert_eq!(is_search(&h), [false, true, is], "{to}");
+        }
+        // Nor is what comes after a page that is no results.
+        let mut other = h.clone();
+        other.go(-1);
+        other.push(a("/?page=2"));
+        assert_eq!(is_search(&other), [false, false]);
+        // The next run knows it, and the one after that, also when the site leads elsewhere again.
+        for _ in 0..2 {
+            let pages = h.entries().iter().map(|e| e.as_earlier(None));
+            h = History::earlier(pages.collect::<Vec<_>>(), 1);
+            assert_eq!(is_search(&h), [false, true]);
+            h.landed(a("/login"));
+            assert_eq!(is_search(&h), [false, true]);
+        }
+        assert_eq!(
+            h.to_load(),
+            Address::parse("https://www.a.test/?of=tide").ok()
+        );
+        assert_eq!(is_search(&h), [false, true]);
     }
 
     #[test]

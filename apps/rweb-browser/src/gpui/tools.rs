@@ -39,6 +39,10 @@ impl BrowserWindow {
                 service.description(),
                 "The browser draws it, and not the service.",
             ),
+            None if tab.waits() => (
+                "No page yet".to_owned(),
+                "It was open before, and is loaded when you ask for it.",
+            ),
             None => ("No page yet".to_owned(), "No page came from this address."),
         };
         let connection = tab.asked().filter(|_| tab.is_reached());

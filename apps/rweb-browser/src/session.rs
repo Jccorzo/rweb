@@ -14,7 +14,10 @@
 //!       {
 //!         "at": 1,
 //!         "pages": [
-//!           {"address": "https://a.test/x", "block": 12, "offset": 640, "text_of": [2]},
+//!           {
+//!             "address": "https://a.test/?q=tide", "search": true,
+//!             "block": 12, "offset": 640, "text_of": [2, 3]
+//!           },
 //!           {"address": "https://b.test/", "x": 0.0, "y": 812.5}
 //!         ],
 //!         "title": "The B",
@@ -24,7 +27,8 @@
 //!       {"service": "claude", "question": "When is high tide?", "text_of": [0, 2]},
 //!       {}
 //!     ]
-//!   }]
+//!   }],
+//!   "closed": [{"locked": true}]
 //! }
 //! ```
 //!
@@ -34,8 +38,9 @@
 //!   has, whose halves are the same again. A desk with an empty stage has none.
 //! - Of a tab with pages: where it was, oldest first, and which of them it is `at`. Each has the place it
 //!   was scrolled to, where that is known: `block` and `offset`, in sixty-fourths of a pixel
-//!   ([`ScrollAnchor`]), or `x` and `y`, in pixels, of an HTML page ([`Scroll`]). The `title` is what the page it
-//!   is at calls itself ([`crate::title`]).
+//!   ([`ScrollAnchor`]), or `x` and `y`, in pixels, of an HTML page ([`Scroll`]). One that a search was asked
+//!   for is a `search`, whatever its address is. The `title` is what the page it is at calls itself
+//!   ([`crate::title`]).
 //! - Of a conversation: the `service`, and its first `question`.
 //! - A tab with neither was nowhere yet.
 //! - Of any tab: whether it is `locked`, and which tabs it `leaves_out`, by their numbers through all desks
@@ -43,6 +48,9 @@
 //! - Of a page that is the results for a passage, and of a conversation: the tabs it has text of (`text_of`),
 //!   by their numbers too ([`crate::desks::TextOf`]). Of a page that such results led on to these are the tabs
 //!   it comes from (`led_from`).
+//! - `closed` are tabs that are not there any more and that something here has text of: nothing is said of one
+//!   but whether it was `locked`. Their numbers go on after those of the others
+//!   ([`crate::desks::Described::closed`]).
 //!
 //! Nothing else is in it: nothing else of what a page shows or was given, no answer, no question but the first
 //! and nothing that went with it. What was looked for is in the address of its results.
@@ -67,7 +75,7 @@ use crate::address::Address;
 use crate::ai::MAX_TURN_BYTES;
 use crate::bsp::{BspNode, MAX_STAGE_TILES, SplitAxis};
 use crate::desks::{Described, DescribedDesk, DescribedTab, MAX_DESCRIBED, MAX_DESKS, TextOf};
-use crate::history::{Entry, History, Place};
+use crate::history::{Earlier, Entry, History, Place};
 use crate::providers::ProviderId;
 use crate::tab::shown_title;
 use crate::tabs::Holds;
@@ -177,7 +185,15 @@ fn current(history: &History) -> Option<usize> {
 /// The text that says `described`. Of a page it says where that is scrolled to now.
 pub fn to_text(described: &Described<Holds>) -> String {
     let desks: Vec<Value> = described.desks.iter().map(desk_says).collect();
-    json!({ "version": VERSION, "front": described.front, "desks": desks }).to_string()
+    let mut says = json!({ "version": VERSION, "front": described.front, "desks": desks });
+    if !described.closed.is_empty() {
+        let closed = described.closed.iter().map(|was_locked| match was_locked {
+            true => json!({ "locked": true }),
+            false => json!({}),
+        });
+        says["closed"] = closed.collect();
+    }
+    says.to_string()
 }
 
 fn desk_says(desk: &DescribedDesk<Holds>) -> Value {
@@ -227,7 +243,7 @@ fn tab_says(tab: &DescribedTab<Holds>) -> Value {
                 let now = now.filter(|(of, _)| *of == n);
                 let (address, place) = entry.kept(now.map(|(_, anchor)| anchor));
                 if comes_back(address) {
-                    let mut page = page_says(address, place);
+                    let mut page = page_says(address, place, entry.is_search());
                     say_text_of(&mut page, tab, n);
                     pages.push(page.into());
                 }
@@ -273,10 +289,13 @@ fn say_text_of(says: &mut Map<String, Value>, tab: &DescribedTab<Holds>, page: u
     }
 }
 
-fn page_says(address: &Address, place: Option<Place>) -> Map<String, Value> {
+fn page_says(address: &Address, place: Option<Place>, is_search: bool) -> Map<String, Value> {
     let mut says = Map::new();
     let mut say = |name: &str, value: Value| says.insert(name.to_owned(), value);
     say("address", address.url().into());
+    if is_search {
+        say("search", true.into());
+    }
     match place.filter(is_place) {
         None => {}
         Some(Place::Document(ScrollAnchor { block, offset })) => {
@@ -296,12 +315,16 @@ fn page_says(address: &Address, place: Option<Place>) -> Map<String, Value> {
 
 // --- What there is room for --------------------------------------------------------------------------
 
-/// No less than the bytes that stand around the address of a page: its place, and the names of all that.
-const PAGE_BYTES: usize = 106;
+/// No less than the bytes that stand around the address of a page: its place, that it is a search, and the
+/// names of all that.
+const PAGE_BYTES: usize = 120;
 
 /// No less than the bytes that stand around what is counted of a tab, of a desk and of the whole, and than
 /// those of a square with its split.
 const FRAME_BYTES: usize = 120;
+
+/// The bytes of a closed tab: all that were locked are one, and those of that are counted with the whole.
+const CLOSED_BYTES: usize = 3;
 
 /// The bytes of `text` in the text.
 fn bytes_of(text: &str) -> usize {
@@ -319,10 +342,12 @@ fn page_bytes(entry: &Entry) -> usize {
     PAGE_BYTES + bytes_of(&address.origin) + bytes_of(&address.path)
 }
 
-/// No less than the bytes that these numbers of tabs take.
+/// No less than the bytes that these numbers of tabs take, also when one of the tabs is left out and counts
+/// among those that are closed.
 fn bytes_of_numbers(numbers: impl Iterator<Item = usize>) -> usize {
     let digits = |n: usize| n.checked_ilog10().unwrap_or(0) as usize + 1;
-    numbers.map(|n| digits(n) + 1).sum()
+    let most = digits(2 * MAX_DESCRIBED);
+    numbers.map(|n| digits(n).max(most) + 1).sum()
 }
 
 /// What stays of a tab: these entries of its history, or none where it has no history. `None` when the tab
@@ -371,7 +396,9 @@ fn each_alone(described: &Described<Holds>, order: &[usize], most: usize) -> (Ve
     let squares = |desk: &DescribedDesk<Holds>| desk.tree.as_ref().map_or(0, |t| t.leaves().len());
     let desks = described.desks.iter().map(|desk| 1 + squares(desk));
     let around = FRAME_BYTES * (1 + desks.sum::<usize>());
-    let mut left = most.saturating_sub(around);
+    // Each that has no room can be a closed one.
+    let closed = CLOSED_BYTES * (described.closed.len() + described.len());
+    let mut left = most.saturating_sub(around + closed);
     let tabs: Vec<_> = described.tabs().collect();
     let mut stays = vec![None; tabs.len()];
     for n in order {
@@ -438,10 +465,7 @@ fn cut(mut tab: DescribedTab<Holds>, stays: Range<usize>) -> DescribedTab<Holds>
     let at = current(history).unwrap_or(stays.start);
     *title = title_at(history, title.as_deref());
     let pages = history.entries()[stays.clone()].iter();
-    let pages = pages.map(|entry| {
-        let (address, place) = entry.kept(None);
-        (address.clone(), place)
-    });
+    let pages = pages.map(|entry| entry.as_earlier(None));
     *history = History::earlier(pages, at - stays.start);
     let page = |before: usize| stays.contains(&before).then(|| before - stays.start);
     *now = now.and_then(|(of, anchor)| Some((page(of)?, anchor)));
@@ -454,17 +478,17 @@ fn cut(mut tab: DescribedTab<Holds>, stays: Range<usize>) -> DescribedTab<Holds>
     tab
 }
 
-/// How many tabs that hold something the text of `described` has. The others have no room there, or where they
-/// are cannot be opened again.
-pub fn kept(described: &Described<Holds>) -> usize {
-    kept_in(described, MOST_BYTES)
+/// How many tabs that hold something the text of `described` does not have: there is no room for them, or where
+/// they are cannot be opened again.
+pub fn lost(described: &Described<Holds>) -> usize {
+    lost_in(described, MOST_BYTES)
 }
 
-fn kept_in(described: &Described<Holds>, most: usize) -> usize {
+fn lost_in(described: &Described<Holds>, most: usize) -> usize {
     let (stays, _) = each_alone(described, &in_order(described), most);
-    let stay = described.tabs().zip(stays);
-    let stay = stay.filter(|(tab, stays)| stays.is_some() && is_something(&tab.holds));
-    stay.count()
+    let lost = described.tabs().zip(stays);
+    let lost = lost.filter(|(tab, stays)| stays.is_none() && is_something(&tab.holds));
+    lost.count()
 }
 
 /// Whether the user would miss it ([`crate::tab::BrowserTab::holds_something`]).
@@ -509,6 +533,11 @@ pub fn from_text(text: &[u8]) -> Result<Described<Holds>, Unread> {
     let described = Described {
         desks: desks.collect(),
         front: number(&said, "front").unwrap_or(0),
+        closed: list(&said, "closed")
+            .iter()
+            .take(MAX_DESCRIBED)
+            .map(is_locked)
+            .collect(),
     };
     Ok(described.pick_tabs(|tab| tab.with(|holds| holds)))
 }
@@ -528,11 +557,17 @@ fn whole(said: &Value) -> Option<usize> {
     said.as_u64().and_then(|n| usize::try_from(n).ok())
 }
 
+/// Whether the tab that `said` says something of is locked. Whoever wrote something there did not mean that
+/// anybody may read it.
+fn is_locked(said: &Value) -> bool {
+    !matches!(said.get("locked"), None | Some(Value::Bool(false)))
+}
+
 /// The numbers of tabs that `said` lists in its field `name`: each once, in their order, and none that no tab
 /// has.
 fn numbers(said: &Value, name: &str) -> Vec<usize> {
     let numbers = list(said, name).iter().filter_map(whole);
-    let numbers: BTreeSet<usize> = numbers.filter(|n| *n < MAX_DESCRIBED).collect();
+    let numbers: BTreeSet<usize> = numbers.filter(|n| *n < 2 * MAX_DESCRIBED).collect();
     numbers.into_iter().collect()
 }
 
@@ -551,8 +586,7 @@ fn tab(said: &Value) -> DescribedTab<Option<Holds>> {
     let (holds, text_of) = holds(said).unzip();
     DescribedTab {
         holds,
-        // Whoever wrote something there did not mean that anybody may read it.
-        locked: !matches!(said.get("locked"), None | Some(Value::Bool(false))),
+        locked: is_locked(said),
         leaves_out: Arc::new(numbers(said, "leaves_out")),
         text_of: text_of.unwrap_or_default(),
     }
@@ -598,9 +632,13 @@ fn holds(said: &Value) -> Option<(Holds, Vec<TextOf>)> {
     Some((holds, text_of))
 }
 
-fn page(said: &Value) -> Option<(Address, Option<Place>)> {
+fn page(said: &Value) -> Option<Earlier> {
     let address = said.get("address").and_then(Value::as_str)?;
-    Some((Address::parse(address).ok()?, place(said)))
+    Some(Earlier {
+        address: Address::parse(address).ok()?,
+        place: place(said),
+        is_search: said.get("search") == Some(&Value::Bool(true)),
+    })
 }
 
 fn place(said: &Value) -> Option<Place> {
@@ -675,7 +713,10 @@ mod tests {
                 {
                     "at": 1,
                     "pages": [
-                        {"address": "https://a.test/x", "block": 12, "offset": 640, "text_of": [2]},
+                        {
+                            "address": "https://a.test/?q=tide", "search": true,
+                            "block": 12, "offset": 640, "text_of": [2, 3]
+                        },
                         {"address": "https://b.test/", "x": 0.0, "y": 812.5}
                     ],
                     "title": "The B",
@@ -685,7 +726,8 @@ mod tests {
                 {"service": "claude", "question": "When is high tide?", "text_of": [0, 2]},
                 {}
             ]
-        }]
+        }],
+        "closed": [{"locked": true}]
     }"#;
 
     fn address(url: &str) -> Address {
@@ -710,8 +752,13 @@ mod tests {
         }
     }
 
+    /// A tab with these `pages`, of which those that say `?q=` are searches.
     fn page_tab(pages: &[(&str, Option<Place>)], cursor: usize) -> Holds {
-        let pages = pages.iter().map(|(url, place)| (address(url), *place));
+        let pages = pages.iter().map(|(url, place)| Earlier {
+            address: address(url),
+            place: *place,
+            is_search: url.contains("?q="),
+        });
         Holds::Page {
             history: History::earlier(pages, cursor),
             now: None,
@@ -746,13 +793,14 @@ mod tests {
                 active: None,
             }],
             front: 0,
+            closed: Vec::new(),
         }
     }
 
     /// What [`SHOWN`] says.
     fn shown() -> Described<Holds> {
         let pages = [
-            ("https://a.test/x", Some(at_block(12, 640))),
+            ("https://a.test/?q=tide", Some(at_block(12, 640))),
             ("https://b.test/", Some(at_px(0.0, 812.5))),
         ];
         let mut first = tab_with(page_tab(&pages, 1));
@@ -760,7 +808,7 @@ mod tests {
             *title = Some("The B".to_owned());
         }
         first.locked = true;
-        (first.leaves_out, first.text_of) = (vec![1].into(), vec![of(0, [2])]);
+        (first.leaves_out, first.text_of) = (vec![1].into(), vec![of(0, [2, 3])]);
         let asked = Holds::Conversation {
             service: ProviderId::Claude,
             question: Some("When is high tide?".to_owned()),
@@ -775,6 +823,7 @@ mod tests {
                 active: Some(1),
             }],
             front: 0,
+            closed: vec![true],
         }
     }
 
@@ -835,6 +884,9 @@ mod tests {
                 let host = ["a.test", "b.test:8443", "[::1]", "127.0.0.1:3000"][self.below(4)];
                 let path = ["", "/", "/x?a=\"b\"&c", "/é/%20", "?q=1"][self.below(5)];
                 history.push(address(&format!("{host}{path}")));
+                if self.is(4) {
+                    history.asks_a_search();
+                }
                 match self.below(3) {
                     0 => {}
                     1 => {
@@ -909,8 +961,14 @@ mod tests {
                 });
             }
             let front = self.below(desks.len());
-            let mut described = Described { desks, front };
-            let all = described.len();
+            let closed = (0..self.below(4)).map(|_| self.is(2)).collect();
+            let mut described = Described {
+                desks,
+                front,
+                closed,
+            };
+            // Some numbers are of no tab.
+            let all = described.len() + described.closed.len() + 1;
             for tab in described.desks.iter_mut().flat_map(|desk| &mut desk.tabs) {
                 tab.locked = self.is(3);
                 tab.leaves_out = Arc::new((0..all).filter(|_| self.is(9)).collect());
@@ -926,7 +984,8 @@ mod tests {
                 tab.text_of = (0..pages * kinds).map(of_tabs).collect();
                 tab.text_of.retain(|of| !of.tabs.is_empty());
             }
-            described
+            // As it is written, without what refers to nothing.
+            described.pick(Some)
         }
     }
 
@@ -947,23 +1006,17 @@ mod tests {
                 _ => entry.place(),
             };
             let pages = history.entries().iter().enumerate();
-            let pages = pages.map(|entry| (entry.1.address.clone(), place(entry)));
+            let pages = pages.map(|entry| Earlier {
+                address: entry.1.address.clone(),
+                place: place(entry),
+                is_search: entry.1.is_search(),
+            });
             Some(Holds::Page {
                 history: History::earlier(pages, history.cursor().unwrap()),
                 now: None,
                 title,
             })
         })
-    }
-
-    /// How many tabs that hold something the text does not have.
-    fn lost(described: &Described<Holds>) -> usize {
-        lost_in(described, MOST_BYTES)
-    }
-
-    fn lost_in(described: &Described<Holds>, most: usize) -> usize {
-        let held = described.tabs().filter(|tab| is_something(&tab.holds));
-        held.count() - kept_in(described, most)
     }
 
     #[test]
@@ -1109,7 +1162,7 @@ mod tests {
                     }
                 })
             };
-            let (a, b) = ("https://a.test/x", "https://b.test/");
+            let (a, b) = ("https://a.test/?q=tide", "https://b.test/");
             let (in_a, in_b) = (Some(at_block(12, 640)), Some(at_px(0.0, 812.5)));
             for path in ["/pages/0/block", "/pages/0/offset"] {
                 let read = first_with(path, value.clone());
@@ -1168,7 +1221,7 @@ mod tests {
         let mut left = shown();
         let desk = &mut left.desks[0];
         desk.tabs.remove(1);
-        (desk.tabs[0].leaves_out, desk.tabs[0].text_of) = (Arc::default(), vec![of(0, [1])]);
+        (desk.tabs[0].leaves_out, desk.tabs[0].text_of) = (Arc::default(), vec![of(0, [1, 2])]);
         (desk.tree, desk.active) = (Some(BspNode::Leaf(0)), None);
         left
     }
@@ -1326,7 +1379,9 @@ mod tests {
     #[test]
     fn the_numbers_of_tabs_are_read_in_order_and_each_once() {
         let last = MAX_DESCRIBED - 1;
-        let many = [5, 0, 5, 3, last, MAX_DESCRIBED, 0, usize::MAX];
+        // The first of these has none, and the others are of closed tabs, of which there is one.
+        let gone = [usize::MAX, 2 * MAX_DESCRIBED, MAX_DESCRIBED + 1];
+        let many = [&[5, 0, 5, 3, last, MAX_DESCRIBED, 0], &gone[..]].concat();
         let mut said: Value = serde_json::from_str(SHOWN).unwrap();
         let tabs = said.pointer_mut("/desks/0/tabs").unwrap();
         for _ in 3..MAX_DESCRIBED {
@@ -1337,15 +1392,17 @@ mod tests {
         tabs[0]["pages"][1]["led_from"] = json!([3, 1, 1]);
         tabs[1]["text_of"] = json!(many);
         tabs[1]["led_from"] = json!(many);
+        said["closed"] = json!([{}]);
         let read = read(&said.to_string());
-        let there = [0, 3, 5, last];
-        assert_eq!(numbers(&json!({ "of": many }), "of"), there);
+        let there = [0, 3, 5, last, MAX_DESCRIBED];
+        let with_gone = [&there[..], &[MAX_DESCRIBED + 1]].concat();
+        assert_eq!(numbers(&json!({ "of": many }), "of"), with_gone);
         let [first, second] = &read.desks[0].tabs[..2] else {
             panic!("two tabs");
         };
         assert_eq!(*first.leaves_out, there);
         let led = led_from(1, [1, 3]);
-        assert_eq!(first.text_of, [of(0, [2]), of(1, there), led]);
+        assert_eq!(first.text_of, [of(0, [2, 3]), of(1, there), led]);
         assert!(to_text(&read).contains(r#""led_from":[1,3]"#));
         // Nothing leads on to a conversation.
         assert_eq!(second.text_of, [of(0, there)]);
@@ -1375,7 +1432,7 @@ mod tests {
         // Room for each tab as it is, and for some more pages.
         let alone = |described: &Described<Holds>| -> usize {
             let tabs = described.tabs().map(|tab| alone(tab).unwrap().1);
-            2 * FRAME_BYTES + tabs.sum::<usize>()
+            2 * FRAME_BYTES + CLOSED_BYTES * described.len() + tabs.sum::<usize>()
         };
         let most = alone(&described) + 1000;
         let fit = fitting_in(described.clone(), most);
@@ -1508,7 +1565,7 @@ mod tests {
             assert_eq!(read(&text), desk([page_tab(&urls, at)]));
             assert_eq!(lost(&described), 0);
             // Also where there is no room for more than one of them.
-            let cut = fitting_in(described, 500);
+            let cut = fitting_in(described, 600);
             let one = page_tab(&urls[at..at + 1], 0);
             assert_eq!(read(&to_text(&cut)), desk([one]));
         }
@@ -1725,9 +1782,11 @@ mod tests {
         let stage =
             |of: &str| ["first", "ratio", "second", "split"].map(|name| format!("{of}.{name}"));
         let mut expected: std::collections::BTreeSet<String> = [
+            ".closed",
             ".desks",
             ".front",
             ".version",
+            "closed.locked",
             "desks.active",
             "desks.stage",
             "desks.tabs",
@@ -1735,6 +1794,7 @@ mod tests {
             "pages.block",
             "pages.led_from",
             "pages.offset",
+            "pages.search",
             "pages.text_of",
             "pages.x",
             "pages.y",
@@ -1823,7 +1883,7 @@ mod tests {
             let entry = &history.entries()[0];
             let (address, place) = entry.kept(None);
             for others in [vec![], vec![0], vec![9, 10, 99, 100, 999, usize::MAX]] {
-                let mut says = page_says(address, place);
+                let mut says = page_says(address, place, true);
                 let mut tab = tab_with(page_tab(&[("https://a.test/", None)], 0));
                 tab.text_of = vec![of(0, others.clone()), led_from(0, others.clone())];
                 say_text_of(&mut says, &tab, 0);
@@ -1926,6 +1986,7 @@ mod tests {
         let mut described = Described {
             desks: (0..3).map(of_desk).collect(),
             front: 1,
+            closed: Vec::new(),
         };
         for (n, tab) in described
             .desks
@@ -1941,7 +2002,7 @@ mod tests {
             Holds::Page { history, .. } => page_bytes(&history.entries()[0]),
             _ => 0,
         };
-        let frame = FRAME_BYTES * (1 + 3 * 3);
+        let frame = FRAME_BYTES * (1 + 3 * 3) + CLOSED_BYTES * described.len();
         // Room for three: the squares, and the first tab of all.
         let fit = fitting_in(described.clone(), frame + 3 * one + more - 1);
         assert_eq!(

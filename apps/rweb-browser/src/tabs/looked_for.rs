@@ -26,11 +26,19 @@ use crate::web::TabKey;
 /// Which of the passages it is, by when it was looked for first.
 type Number = usize;
 
+/// What a passage is of.
+#[derive(Debug, Default)]
+struct Passage {
+    of: BTreeSet<Piece>,
+    /// The squares of these.
+    squares: BTreeSet<TabKey>,
+}
+
 /// The passages that were looked for, each with what it is of, in the squares whose text can be in it.
 #[derive(Debug, Default)]
 pub(super) struct LookedFor {
     /// What each is of.
-    of: Vec<BTreeSet<Piece>>,
+    of: Vec<Passage>,
     /// The passages.
     passages: HashMap<String, Number>,
     /// The addresses of the results of those of which the passage is not known.
@@ -78,10 +86,12 @@ impl LookedFor {
 
     /// Passage `number` is of `words`, beside what it is known to be of.
     fn is_of(&mut self, number: Number, words: BTreeSet<Piece>) {
-        match self.of.get_mut(number) {
-            Some(of) => of.extend(words),
-            None => self.of.push(words),
+        if number == self.of.len() {
+            self.of.push(Passage::default());
         }
+        let passage = &mut self.of[number];
+        passage.squares.extend(words.iter().map(Piece::square));
+        passage.of.extend(words);
         self.changes += 1;
     }
 
@@ -118,7 +128,7 @@ impl LookedFor {
     /// The passages whose results are at `address`.
     pub(super) fn words(&self, address: &Address) -> impl Iterator<Item = Piece> + '_ {
         let passages = self.passages_at(address);
-        passages.flat_map(|number| self.of[number].iter().cloned())
+        passages.flat_map(|number| self.of[number].of.iter().cloned())
     }
 
     /// What of page `entry` says whose text it has: the passages it is the results for, and the words the tab
@@ -127,7 +137,7 @@ impl LookedFor {
         let passages: Vec<Number> = self.passages_at(entry.kept(None).0).collect();
         let is_known = |piece: &Piece| {
             let mut of = passages.iter().map(|passage| &self.of[*passage]);
-            of.any(|of| of.iter().any(|known| known.square() == piece.square()))
+            of.any(|of| of.squares.contains(&piece.square()))
         };
         let more = Some(&entry.words).filter(|words| !words.iter().all(is_known));
         let words = more.map(|words| Source::Words(words.clone()));
@@ -155,8 +165,6 @@ type Key = (u8, usize);
 struct Says {
     /// The numbers of the tabs whose text it has.
     tabs: Arc<Vec<usize>>,
-    /// Whether it has text of a locked tab that has none.
-    of_locked: bool,
     /// The source, so that no other one gets its key meanwhile.
     _source: Source,
 }
@@ -196,10 +204,12 @@ pub(super) struct Whose {
     locks: Vec<(TabKey, bool)>,
     /// By any key a tab had: the one it has by now, and whether it is locked.
     known: HashMap<TabKey, (TabKey, bool)>,
-    /// Those that were described, in the order of their numbers.
-    described: Vec<TabKey>,
-    /// The number of each of these.
+    /// Those that were described, in the order of their numbers. `None` once these say something else.
+    described: Option<Vec<TabKey>>,
+    /// The number of each of these, and of those that are closed and matter ([`Desks::count_closed`]).
     numbers: BTreeMap<TabKey, usize>,
+    /// Whether each of the closed ones was locked.
+    closed: Vec<bool>,
     /// What follows from each of these.
     of: HashMap<Key, Says>,
 }
@@ -223,22 +233,33 @@ impl Whose {
         }
         if is_other || has_other_locks {
             self.of.clear();
+            // Who is counted after those that are described is another one too.
+            self.described = None;
         }
     }
 
-    /// The same for `described`, those of them that are described, in this order.
-    pub(super) fn look(&mut self, looked_for: &LookedFor, desks: &Desks, described: &[TabKey]) {
+    /// The same for `described`, those of them that are described, in this order. Returns of those that are closed
+    /// and matter whether each was locked ([`crate::desks::Described::closed`]).
+    pub(super) fn look(
+        &mut self,
+        looked_for: &LookedFor,
+        desks: &Desks,
+        described: &[TabKey],
+    ) -> Vec<bool> {
         self.look_at(looked_for, desks);
-        if self.described != described {
-            self.described = described.to_vec();
+        if self.described.as_deref() != Some(described) {
+            self.described = Some(described.to_vec());
             self.numbers = described.iter().copied().zip(0..).collect();
             self.pages.retain(|tab, _| self.numbers.contains_key(tab));
+            self.closed = desks.count_closed(&mut self.numbers);
             self.of.clear();
         }
+        self.closed.clone()
     }
 
     /// The tabs that `conversation` was told of, the one of `tab`, which had changed `changes` times; and
-    /// whether the user locked one of them.
+    /// whether the user locked one of them. It can have been told what it says itself, by a conversation or
+    /// results beside it: its own lock keeps nothing from it.
     pub(super) fn told_of(
         &mut self,
         tab: TabKey,
@@ -257,12 +278,15 @@ impl Whose {
         }
         let of_locked = *talk.of_locked.get_or_insert_with(|| {
             let mut told_of = talk.told_of.iter();
-            told_of.any(|square| by_now(*square, &mut self.known, desks).1)
+            told_of.any(|square| {
+                let (now, is_locked) = by_now(*square, &mut self.known, desks);
+                is_locked && now != tab
+            })
         });
         (talk.told_of.clone(), of_locked)
     }
 
-    /// The numbers of those of `tabs` that are described.
+    /// The numbers of those of `tabs` that have one.
     pub(super) fn numbers_of(
         &mut self,
         tabs: &Arc<BTreeSet<TabKey>>,
@@ -284,15 +308,14 @@ impl Whose {
         says.tabs.clone()
     }
 
-    /// Which pages of `tab`, which has this `history`, have text of which tabs; and whether one has text of a
-    /// locked tab that is not described.
+    /// Which pages of `tab`, which has this `history`, have text of which tabs.
     pub(super) fn text_in(
         &mut self,
         tab: TabKey,
         history: &History,
         looked_for: &LookedFor,
         desks: &Desks,
-    ) -> (Vec<TextOf>, bool) {
+    ) -> Vec<TextOf> {
         let Self {
             pages,
             numbers,
@@ -313,18 +336,15 @@ impl Whose {
             *known = work_out();
         }
         let mut text_of = Vec::new();
-        let mut is_locked = false;
         for (page, source) in &known.1 {
             let says = of.entry(source.key()).or_insert_with(|| {
-                let words = match source {
-                    Source::Passage(passage) => Some(&looked_for.of[*passage]),
-                    Source::Words(words) => Some(&**words),
-                    Source::Told(_) => None,
+                let squares = match source {
+                    Source::Passage(passage) => looked_for.of[*passage].squares.clone(),
+                    Source::Words(words) => words.iter().map(Piece::square).collect(),
+                    Source::Told(tabs) => BTreeSet::clone(tabs),
                 };
-                let squares = words.into_iter().flatten().map(Piece::square);
                 Says::of(source.clone(), squares, numbers, tabs, desks)
             });
-            is_locked |= says.of_locked;
             if !says.tabs.is_empty() {
                 text_of.push(TextOf {
                     page: *page,
@@ -333,13 +353,13 @@ impl Whose {
                 });
             }
         }
-        (text_of, is_locked)
+        text_of
     }
 }
 
 impl Says {
-    /// What `source` says, which has text of `squares`: of those that have one of `numbers` which that is, by
-    /// the key each tab has by now.
+    /// What `source` says, which has text of `squares`: which of `numbers` these have, by the key each tab has by
+    /// now.
     fn of(
         source: Source,
         squares: impl IntoIterator<Item = TabKey>,
@@ -347,17 +367,11 @@ impl Says {
         known: &mut HashMap<TabKey, (TabKey, bool)>,
         desks: &Desks,
     ) -> Self {
-        let mut there = BTreeSet::new();
-        let mut of_locked = false;
-        for square in squares {
-            let (now, is_locked) = by_now(square, known, desks);
-            let number = numbers.get(&now);
-            of_locked |= number.is_none() && is_locked;
-            there.extend(number);
-        }
+        let squares = squares.into_iter();
+        let there = squares.filter_map(|square| numbers.get(&by_now(square, known, desks).0));
+        let there: BTreeSet<usize> = there.copied().collect();
         Self {
             tabs: Arc::new(there.into_iter().collect()),
-            of_locked,
             _source: source,
         }
     }
@@ -464,13 +478,13 @@ mod tests {
             whose.look(looked_for, desks, described);
             let mut says = Vec::new();
             for (tab, history) in [3, 4].into_iter().zip(histories) {
-                let (text_of, is_locked) = whose.text_in(tab, history, looked_for, desks);
+                let text_of = whose.text_in(tab, history, looked_for, desks);
                 let pages = text_of.iter().map(|of| (of.page, of.tabs.to_vec()));
                 let worked_out = (
                     whose.pages[&tab].1.as_ptr() as usize,
                     text_of.first().map(|of| of.tabs.clone()),
                 );
-                says.push((pages.collect::<Vec<_>>(), is_locked, worked_out));
+                says.push((pages.collect::<Vec<_>>(), worked_out));
             }
             says
         };
@@ -485,40 +499,38 @@ mod tests {
         let all = [1, 2, 3, 4];
         let first = look(&looked_for, &desks, &all, &histories);
         let both = vec![0, 1];
-        assert_eq!((&first[0].0, first[0].1), (&vec![(0, both.clone())], false));
+        assert_eq!(first[0].0, [(0, both.clone())]);
         assert_eq!(first[1].0, [(1, both.clone()), (2, both.clone())]);
         assert!(Arc::ptr_eq(
-            first[0].2.1.as_ref().unwrap(),
-            first[1].2.1.as_ref().unwrap()
+            first[0].1.1.as_ref().unwrap(),
+            first[1].1.1.as_ref().unwrap()
         ));
         // Another frame, and one after the tab went back.
         histories[1].go(-1);
         for _ in 0..2 {
             let again = look(&looked_for, &desks, &all, &histories);
             for (first, again) in first.iter().zip(&again) {
-                assert_eq!((&first.0, first.1), (&again.0, again.1));
-                assert_eq!(is_same(&first.2, &again.2), (true, true));
+                assert_eq!(first.0, again.0);
+                assert_eq!(is_same(&first.1, &again.1), (true, true));
             }
         }
         // One tab goes on: only what is in its history is looked at.
         histories[0].push(results(&services, "tide"));
         let on = look(&looked_for, &desks, &all, &histories);
         assert_eq!(on[0].0, [(0, both.clone()), (2, both.clone())]);
-        assert_eq!(is_same(&first[0].2, &on[0].2), (false, true));
-        assert_eq!(is_same(&first[1].2, &on[1].2), (true, true));
+        assert_eq!(is_same(&first[0].1, &on[0].1), (false, true));
+        assert_eq!(is_same(&first[1].1, &on[1].1), (true, true));
 
         // Other tabs, or in another order: other numbers, of the same pages.
         let fewer = look(&looked_for, &desks, &[2, 4, 3], &histories);
-        assert_eq!(
-            (&fewer[1].0, fewer[1].1),
-            (&vec![(1, vec![0]), (2, vec![0])], false)
-        );
-        assert_eq!(is_same(&first[1].2, &fewer[1].2), (true, false));
-        // One that is not described is locked, or is not any more.
-        for is_locked in [true, false] {
+        assert_eq!(fewer[1].0, [(1, vec![0]), (2, vec![0])]);
+        assert_eq!(is_same(&first[1].1, &fewer[1].1), (true, false));
+        // One that is not described is locked, and counted after the others then, or is not any more.
+        for of in [vec![0, 3], vec![0]] {
             desks.apply(StageMove::ToggleLock(1)).unwrap();
             let locked = look(&looked_for, &desks, &[2, 4, 3], &histories);
-            assert_eq!((locked[0].1, locked[1].1), (is_locked, is_locked));
+            assert_eq!(locked[0].0[0], (0, of.clone()));
+            assert_eq!(locked[1].0[0], (1, of));
         }
         // It was closed, and is there again with another key.
         desks.apply(StageMove::Close(1)).unwrap();

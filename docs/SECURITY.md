@@ -511,7 +511,9 @@ sent it.
   address, without the cookies of the last time. (But an HTML page that a web view shows on macOS is asked
   for with those the web view kept, unless `--web-ephemeral` is given.) That is so too of an address that is
   good once or does something when it is asked for. A square that was left at a search, or at what the
-  results for a passage led on to, waits until the user loads it. No other site is asked: a tab in the bar
+  results for a passage led on to, waits until the user loads it or chooses that very tab, whatever else
+  brings it on screen. It is known as a search by what was asked for, also where its site led to another address
+  with that. No other site is asked: a tab in the bar
   or on another desk is asked for when it is first shown, and nothing is connected to ahead for one only an
   earlier run was at. No AI service is asked anything.
 - **What was to go to nobody.** The lock of a tab is in the file, and so is what has text of which tabs:
@@ -519,8 +521,10 @@ sent it.
   conversation. The next start keeps these from services as this one did, with the tabs that are locked, and
   with one that the user locks later. What else was looked for in the same tab is not tied to them. Where
   the browser does not have the search any more, its results are known by their address and in the tab they
-  are in, and in another tab the next page of them is not. A tab with results whose own tab was closed while
-  it was locked is locked itself: nothing else would say so.
+  are in, and in another tab the next page of them is not. A tab that is closed counts as before where its
+  text is in one of these: what has text of one that was locked stays off limits, and what a conversation
+  left out goes on being left out of it. What is in no history any more is forgotten: a passage whose results
+  were closed is not known by the next start, and to look for the same words again is to look for one's own.
 - **Two browsers.** The one that has the lock on `session.lock` beside it is the only one that reads or
   writes it. The lock is on that file and not on its name, so where it was removed a browser takes the lock of
   the one that is there before it writes, and writes nothing while another browser has that.

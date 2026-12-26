@@ -577,6 +577,12 @@ pub(crate) fn seen(text: &str) -> String {
     told
 }
 
+/// `text` with each of its lines ended by the one character that a text field ends one by, whatever ended it.
+fn in_lines(text: &str) -> String {
+    let ends = ['\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'];
+    text.replace("\r\n", "\n").replace(ends, "\n")
+}
+
 /// Whether `c` joins the characters on both sides of it, or keeps them apart.
 pub(crate) fn is_joiner(c: char) -> bool {
     matches!(c, '\u{200c}' | '\u{200d}')
@@ -703,11 +709,12 @@ impl AiConversation {
     }
 
     /// The same begun again with the first `question` of one an earlier run of the browser had. Nothing is
-    /// asked by that ([`AiConversation::earlier_question`]). A question that cannot be asked is none.
+    /// asked by that ([`AiConversation::earlier_question`]). A question that cannot be asked is none. Whatever
+    /// ends a line of it is the end that a field shows as one, or words after it might be asked that nobody saw.
     #[must_use]
     pub fn begun_with(mut self, question: Option<String>) -> Self {
         let can_be = |q: &String| !seen(q).trim().is_empty() && q.len() <= MAX_TURN_BYTES;
-        self.earlier = question.filter(can_be);
+        self.earlier = question.map(|q| in_lines(&q)).filter(can_be);
         self
     }
 
@@ -1541,6 +1548,18 @@ mod tests {
             (&AiExchange::Idle, Standing::Settled)
         );
         assert!(!c.can_retry() && !c.can_reload() && !c.has_answers());
+        // Whatever ended a line there does so in the field too, and hides nothing after it.
+        for end in [
+            "\r\n", "\r", "\u{b}", "\u{c}", "\u{85}", "\u{2028}", "\u{2029}",
+        ] {
+            let c = left(&format!("One.{end}{end}Two.\tThree. "));
+            assert_eq!(
+                c.earlier_question(),
+                Some("One.\n\nTwo.\tThree. "),
+                "{end:?}"
+            );
+        }
+        assert_eq!(left("\r\u{2028}").earlier_question(), None);
         assert_eq!(c.retry(&NONE, &|_| false).unwrap_err(), AskRefused::Nothing);
         assert_eq!(
             (c.to_document(), c.said()),

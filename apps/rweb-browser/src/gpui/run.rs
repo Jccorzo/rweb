@@ -262,6 +262,7 @@ impl BrowserWindow {
 
     pub(super) fn run_nav(&mut self, id: u64, mut nav: Nav, cx: &mut Context<Self>) {
         self.send_departures(cx);
+        self.tabs.note_search(id, &self.services.registry);
         let generation = nav.generation;
         let mut future = std::mem::replace(&mut nav.future, Box::pin(async { Ok(()) }));
         let task = cx.spawn(async move |this, cx| {

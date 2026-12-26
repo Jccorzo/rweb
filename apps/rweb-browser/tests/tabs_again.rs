@@ -11,10 +11,10 @@ use rweb_browser::address::Address;
 use rweb_browser::ahead::{MayGo, NotAhead};
 use rweb_browser::desks::StageMove;
 use rweb_browser::history::{Entry, Place};
-use rweb_browser::providers::{ProviderId, ProviderRegistry};
+use rweb_browser::providers::{ProviderId, ProviderRegistry, vars};
 use rweb_browser::session::{from_text, to_text};
-use rweb_browser::tab::{BrowserTab, LoadState, PageOutput, PageView};
-use rweb_browser::tabs::{Holds, Tabs};
+use rweb_browser::tab::{BrowserTab, Finished, LoadState, PageOutput, PageView};
+use rweb_browser::tabs::{AsksASearch, Holds, Tabs};
 use rweb_flow::fenwick::ScrollAnchor;
 use rweb_flow::units::Lu;
 use rweb_runtime::transport::{FetchError, Fetcher, LocalFuture, Request, Response};
@@ -291,6 +291,52 @@ fn a_page_that_comes_as_the_next_one_after_all_is_there_once() {
     visit(tabs.active_mut(), |t| t.submit(&site.url("/1")));
     let there = ["/login", "/login", "/1"].map(one).join(",");
     assert_eq!(says(&tabs), called(&left_at(&there), "/1"));
+}
+
+/// A search is known by what it was asked, wherever its site has the results: no start asks it again by itself,
+/// also when the browser has another search by then, and nothing is done ahead for what the results link to.
+#[test]
+fn a_search_that_led_elsewhere_is_one_after_any_start() {
+    let (site, www) = (site(), Site::start("localhost"));
+    let own = |url: String| {
+        let of = move |name: &str| (name == vars::SEARCH_URL).then(|| url.clone());
+        ProviderRegistry::configured(&of).unwrap()
+    };
+    let search = own(site.url("/find?q={q}"));
+    let results = || Reply::frames(sites::document("/landed", "Found", &["/1"]));
+    site.answer("/landed", results());
+    www.answer("/find", results());
+    for to in [site.url("/landed?for=tide"), www.url("/find?q=tide")] {
+        site.answer("/find", Reply::redirect(302, &to));
+        let browser = Browser::scripted(&ScriptedFactory::new());
+        let mut tabs = browser.tabs();
+        let tab = tabs.ids().next().unwrap();
+        // The window notes it as the load begins.
+        let mut nav = tabs.active_mut().submit(&site.url("/find?q=tide"));
+        while let Some(on) = nav.take() {
+            tabs.note_search(tab, &search);
+            let result = block_on(on.future);
+            nav = match tabs.active_mut().finished(on.generation, result) {
+                Finished::Continue(next) => Some(next),
+                _ => None,
+            };
+        }
+        assert_eq!(tabs.active().address().unwrap().url(), to);
+        assert_eq!(shows(tabs.active_mut()).1, "Found");
+        let href = "/1";
+        let to_link = MayGo::InView { tab, href };
+        let ahead = tabs.may_go_with(to_link, &search).map(|_| ());
+        assert_eq!(ahead, Err(NotAhead::OfResults));
+        for registry in [&search, &ProviderRegistry::default(), &search] {
+            let text = says(&tabs);
+            assert!(text.contains(r#""search":true"#), "{text}");
+            tabs = browser.tabs();
+            tabs.have_again(from_text(text.as_bytes()).unwrap(), registry);
+            let tab = tabs.ids().next().unwrap();
+            let asks = tabs.asks_a_search(tab, registry);
+            assert_eq!(asks, Some(AsksASearch::ForResults), "{to}");
+        }
+    }
 }
 
 /// `left` with a tab that was called `name`.

@@ -26,7 +26,7 @@ use super::asking::{
     ask, click_row, conversation, field_with_focus as question_field, label, launch, said,
     sees_the_caret, shows,
 };
-use super::bar::{click_on, resize};
+use super::bar::{click_on, push, resize};
 use super::closed::place_of;
 use super::commands::{act, called};
 use super::focus::{down, read_on};
@@ -1050,6 +1050,126 @@ async fn a_search_is_not_asked_again_by_a_start(test: &mut TestAppContext) {
     assert!(kept.contains("/gone?of=tide") && kept.contains(r#""text_of":[0]"#));
 }
 
+/// It is asked when the user asks to see that very tab, and not when it only comes back with its desk or its
+/// stage, or for a tab that went.
+#[gpui_kit::test]
+async fn a_search_waits_until_the_user_asks_for_it(test: &mut TestAppContext) {
+    let search = |name: &str| match name {
+        vars::SEARCH_URL => Some(format!("{SITE}/find?q={{q}}")),
+        _ => None,
+    };
+    // An article that the results for a passage of the first tab led on to, and a search whose site has its
+    // results elsewhere.
+    let article = tab_at("/article", 7).replace(r#""offset""#, r#""led_from":[0],"offset""#);
+    let landed = tab_at("/landed", 7).replace(r#""offset""#, r#""search":true,"offset""#);
+    let tabs = [
+        tab_at("/read", 0),
+        tab_at("/find?q=tide", 0),
+        article,
+        landed,
+    ];
+    let left = one_desk(&tabs, 3);
+    let on = Computer {
+        services: ProviderRegistry::configured(&search).unwrap(),
+        ..Computer::new(Folder::new("asks").with(&left))
+    };
+    on.has_long("/read");
+    let (mut now, h) = on.run(test);
+    let cx = &mut now;
+    let [read, results, article, landed] = all_tabs(&h, cx)[..] else {
+        panic!()
+    };
+    comes(&h, cx, read).await;
+    assert_eq!(on.asked(), ["/read"]);
+    let says = |cx: &mut TestAppContext, tab| label(&h, cx, tab, "page-error").unwrap();
+    assert!(says(cx, results).starts_with("This search was not repeated. "));
+    let of_article = "This page was not loaded. A search led to it. localhost:4000 is asked for it when \
+                      you load it.";
+    assert_eq!(says(cx, article), of_article);
+    // Its header has a badge as any other, and what opens with that does not say that it was asked for.
+    push(&h, cx, results, "engine-badge");
+    let about = "No page yet\nIt was open before, and is loaded when you ask for it.";
+    assert_eq!(super::bar::about(&h, cx).0, about);
+    h.press(cx, "escape", 1);
+
+    // To another desk and back, one alone and then all of them, and the page beside them closed.
+    for mv in [
+        StageMove::SwitchDesk(1),
+        StageMove::SwitchDesk(0),
+        StageMove::Solo(read),
+        StageMove::Spread,
+        StageMove::Resized(500.),
+        StageMove::Resized(1400.),
+        StageMove::Close(read),
+    ] {
+        stage(&h, cx, mv);
+        settle(&h, cx);
+    }
+    assert!(desks(&h, cx).is_on_screen(results) && desks(&h, cx).is_on_screen(article));
+    // With the last square goes what was on the stage, and the next in the bar has it.
+    on.has_long("/landed");
+    stage(&h, cx, StageMove::Solo(landed));
+    comes(&h, cx, landed).await;
+    assert_eq!(on.asked(), ["/landed"], "that one the user asked for");
+    stage(&h, cx, StageMove::Close(landed));
+    settle(&h, cx);
+    assert_eq!(on.asked(), [""; 0]);
+    for tab in [results, article] {
+        assert!(waits(&h, cx, tab));
+    }
+    // One that is asked for is loaded, by whatever that is.
+    stage(&h, cx, StageMove::DockToBar(results));
+    on.has_long("/find?q=tide");
+    let drop = StageMove::PullToStage {
+        tab: results,
+        drop: None,
+        ratio: None,
+    };
+    stage(&h, cx, drop);
+    comes(&h, cx, results).await;
+    assert_eq!(on.asked(), ["/find?q=tide"]);
+    quit(now, h);
+}
+
+/// What the user searched for is not asked again by a start, though the site led to another address with it.
+#[gpui_kit::test]
+async fn a_search_that_led_elsewhere_waits_too(test: &mut TestAppContext) {
+    let search = |name: &str| match name {
+        vars::SEARCH_URL => Some(format!("{SITE}/find?q={{q}}")),
+        _ => None,
+    };
+    let on = Computer {
+        services: ProviderRegistry::configured(&search).unwrap(),
+        ..Computer::new(Folder::new("led"))
+    };
+    let there = "http://localhost:4001/landed?for=tide";
+    let moved = scripted::Answer::full(302, "text/plain", b"");
+    on.answers("/find?q=tide", moved.header("location", there));
+    let page = scripted::Answer::frames(&long_document("/landed?for=tide"));
+    on.server.answer_url(there, page);
+    let (mut now, h) = on.run(test);
+    let cx = &mut now;
+    h.update(cx, |w, cx| w.submit(&format!("{SITE}/find?q=tide"), cx));
+    let tab = active(&h, cx);
+    comes(&h, cx, tab).await;
+    h.until(cx, "the address it led to", |w, _| {
+        w.active()
+            .address()
+            .is_some_and(|at| at.path == "/landed?for=tide")
+    })
+    .await;
+    let asked = || std::mem::take(&mut *on.server.requests.borrow_mut()).len();
+    assert_eq!(asked(), 2);
+    quit(now, h);
+
+    let (mut now, h) = on.run(test);
+    let cx = &mut now;
+    let tab = active(&h, cx);
+    assert!(waits(&h, cx, tab) && desks(&h, cx).is_on_screen(tab));
+    assert_eq!(asked(), 0);
+    quit(now, h);
+}
+
 /// What says below a conversation which squares go with a question calls them as the bar does.
 #[gpui_kit::test]
 async fn a_page_that_does_not_come_is_called_the_same_below_a_conversation(
@@ -1363,7 +1483,8 @@ async fn the_field_shows_what_would_be_asked_with_the_caret_in_sight(test: &mut 
     let service = Service::start();
     let talk = |question: &str| format!(r#"{{"service":"local","question":"{question}"}}"#);
     // One that turns its words round, and one that is longer than its field.
-    let turned = r"Is it safe to \u202eton\u202c open\nthis file?";
+    // And after a lone return a field would not show what is sent.
+    let turned = r"Is it safe to \u202eton\u202c open\nthis file?\rAnd that one?";
     let long = "Where is it that the parcel went? ".repeat(20);
     let left = one_desk(&[talk(turned), talk(&long)], 2);
     let on = Computer::asking(Folder::new("shown").with(&left), &service);
@@ -1373,7 +1494,7 @@ async fn the_field_shows_what_would_be_asked_with_the_caret_in_sight(test: &mut 
         panic!()
     };
     let field = question_field(&h, cx);
-    let shown = "Is it safe to ton open\nthis file?";
+    let shown = "Is it safe to ton open\nthis file?\nAnd that one?";
     assert_eq!(in_field(&h, cx, &field).0, shown);
     let answer = service.answers(200);
     h.press(cx, "enter", 1);

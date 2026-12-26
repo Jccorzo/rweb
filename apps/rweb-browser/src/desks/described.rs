@@ -8,6 +8,10 @@
 //! come from anywhere, and what it says is never trusted: the desks made of it are such as moves could have
 //! made, whatever it is.
 //!
+//! A tab that is closed matters all the same while something has text of it: that is off limits when it was
+//! locked, and what one is left out of leaves that text out too. So it is counted after those there are
+//! ([`Described::closed`]), and nothing else is said of it.
+//!
 //! What a desk remembers of the stage it had before is not in it, nor which square the results of a search
 //! open in.
 
@@ -28,6 +32,9 @@ pub struct Described<T> {
     pub desks: Vec<DescribedDesk<T>>,
     /// The index of the one in front.
     pub front: usize,
+    /// The tabs that are not there any more and are left out or have text here all the same: whether each was
+    /// locked. Their numbers go on after those of the tabs of all desks.
+    pub closed: Vec<bool>,
 }
 
 /// One of the desks.
@@ -49,7 +56,7 @@ pub struct DescribedTab<T> {
     /// Whether it is locked.
     pub locked: bool,
     /// The tabs it leaves out ([`crate::desks::TabMeta::muted_context`]), by their number: the tabs of
-    /// all desks are counted through, from 0, those of the first desk first.
+    /// all desks are counted through, from 0, those of the first desk first, and then those that are closed.
     pub leaves_out: Arc<Vec<usize>>,
     /// What of it has text of other tabs. It is off limits with each of these
     /// ([`crate::tabs::Tabs::is_off_limits`]), of which the desks themselves know nothing.
@@ -112,8 +119,9 @@ impl<T> Described<T> {
 
     /// The same desks with what `f` makes of each tab, asked in the order of their numbers. A tab
     /// of which it makes nothing is left out, as if it had been closed: its square goes to the one beside
-    /// it, and nothing refers to it any more. What refers to no tab goes too. A tab that has text of a locked
-    /// one that is left out is locked itself, for nobody could tell any more why it is to be.
+    /// it, and what refers to it is of a closed one from then on. Of those only what matters stays: a locked
+    /// one that something has text of, all of these as one, and one that something has text of and that is
+    /// left out somewhere. What refers to no other goes too.
     ///
     /// What `f` says of other tabs is by the numbers they had, and of the pages that have text of them by the
     /// history it gives the tab.
@@ -146,27 +154,48 @@ impl<T> Described<T> {
             }
         });
         let mut desks: Vec<_> = desks.collect();
+        numbers.resize(numbers.len() + self.closed.len(), None);
+        locked.extend(self.closed);
+        let is_gone = |before: &&usize| numbers.get(**before) == Some(&None);
+        let tabs = || desks.iter().flat_map(|desk| &desk.tabs);
+        let left_out = tabs().flat_map(|tab| tab.leaves_out.iter());
+        let left_out: BTreeSet<usize> = left_out.filter(is_gone).copied().collect();
+        let of = tabs().flat_map(|tab| &tab.text_of);
+        let of = of.flat_map(|of| of.tabs.iter()).filter(is_gone);
+        let of: BTreeSet<usize> = of.copied().collect();
+        let (of_locked, of_others): (Vec<usize>, Vec<usize>) =
+            of.into_iter().partition(|before| locked[*before]);
+        let mut closed = vec![true; of_locked.len().min(1)];
+        for before in of_locked {
+            numbers[before] = Some(count);
+        }
+        let of_others = of_others.into_iter().filter(|of| left_out.contains(of));
+        for before in of_others.take(MAX_DESCRIBED - closed.len()) {
+            numbers[before] = Some(count + closed.len());
+            closed.push(false);
+        }
+
         let number = |before: usize| numbers.get(before).copied().flatten();
         let is_as_before = |before: &usize| number(*before) == Some(*before);
-        let is_gone = |before: &&usize| number(**before).is_none();
-        let is_locked = |before: &usize| locked.get(*before) == Some(&true);
+        let count_anew = |tabs: &mut Arc<Vec<usize>>| {
+            if !tabs.iter().all(is_as_before) {
+                // Several that were closed can be one now.
+                let now = tabs.iter().filter_map(|before| number(*before));
+                let now: BTreeSet<usize> = now.collect();
+                *tabs = Arc::new(now.into_iter().collect());
+            }
+        };
         for tab in desks.iter_mut().flat_map(|desk| &mut desk.tabs) {
-            if !tab.leaves_out.iter().all(is_as_before) {
-                let now = tab.leaves_out.iter().filter_map(|before| number(*before));
-                tab.leaves_out = Arc::new(now.collect());
-            }
-            for of in &mut tab.text_of {
-                if !of.tabs.iter().all(is_as_before) {
-                    tab.locked |= of.tabs.iter().filter(is_gone).any(is_locked);
-                    let now = of.tabs.iter().filter_map(|before| number(*before));
-                    of.tabs = Arc::new(now.collect());
-                }
-            }
+            count_anew(&mut tab.leaves_out);
+            tab.text_of
+                .iter_mut()
+                .for_each(|of| count_anew(&mut of.tabs));
             tab.text_of.retain(|of| !of.tabs.is_empty());
         }
         Described {
             desks,
             front: self.front,
+            closed,
         }
     }
 }
@@ -179,12 +208,12 @@ impl Desks {
     }
 
     /// What they are, with the key of each tab for what is in it. Of more than [`MAX_DESCRIBED`] tabs those
-    /// after them are left out ([`Described::pick`]). A tab that was closed is not among those another one
-    /// leaves out: it has no number.
+    /// after them are left out ([`Described::pick`]), and count as closed.
     pub fn described(&self) -> Described<TabKey> {
         let keys = self.desks.iter().flat_map(Desk::tabs);
-        let numbers: BTreeMap<TabKey, usize> = keys.zip(0..).take(MAX_DESCRIBED).collect();
+        let mut numbers = keys.zip(0..).take(MAX_DESCRIBED).collect();
         let mut described = self.outlined();
+        described.closed = self.count_closed(&mut numbers);
         let tabs = described.desks.iter_mut().flat_map(|desk| &mut desk.tabs);
         for (tab, left_out) in tabs.zip(self.left_out()) {
             // One that was closed and had again can be there by both keys.
@@ -197,13 +226,40 @@ impl Desks {
         described
     }
 
+    /// Has `numbers`, those of the tabs that are described, say as well by which number others are counted that
+    /// were closed, or are not described: the locked ones, all by the same, for each keeps what has text of it
+    /// off limits, and those that a tab leaves out. Returns what [`Described::closed`] says of these.
+    pub(crate) fn count_closed(&self, numbers: &mut BTreeMap<TabKey, usize>) -> Vec<bool> {
+        let next = numbers.len();
+        let by_now = |tab: &TabKey| self.by_now(*tab);
+        let there = self.locks().filter(|(_, is_locked)| *is_locked);
+        let closed = self.closed_locked.iter().filter(|tab| by_now(tab) == **tab);
+        let locked = there.map(|(tab, _)| tab).chain(closed.copied());
+        let locked: Vec<TabKey> = locked.filter(|tab| !numbers.contains_key(tab)).collect();
+        let mut closed = vec![true; locked.len().min(1)];
+        numbers.extend(locked.into_iter().map(|tab| (tab, next)));
+
+        let left_out = self.left_out().flat_map(|left_out| left_out.iter());
+        let left_out = left_out
+            .map(by_now)
+            .filter(|tab| !numbers.contains_key(tab));
+        let left_out: BTreeSet<TabKey> = left_out.collect();
+        // Those that were closed last.
+        let over = (closed.len() + left_out.len()).saturating_sub(MAX_DESCRIBED);
+        for tab in left_out.into_iter().skip(over) {
+            numbers.insert(tab, next + closed.len());
+            closed.push(false);
+        }
+        closed
+    }
+
     /// Of every tab there is, in their order, those it leaves out ([`TabMeta::muted_context`]).
     pub(crate) fn left_out(&self) -> impl Iterator<Item = &Arc<BTreeSet<TabKey>>> {
         let tabs = self.desks.iter().flat_map(|desk| &desk.tabs);
         tabs.map(|(_, meta)| &meta.muted_context)
     }
 
-    /// What [`Desks::described`] says, but for what the tabs leave out.
+    /// What [`Desks::described`] says, but for what the tabs leave out and which are closed.
     pub(crate) fn outlined(&self) -> Described<TabKey> {
         let tab = |(key, meta): &(TabKey, TabMeta)| DescribedTab {
             holds: *key,
@@ -222,6 +278,7 @@ impl Desks {
         let described = Described {
             desks: desks.collect(),
             front: self.current,
+            closed: Vec::new(),
         };
         if described.len() <= MAX_DESCRIBED {
             return described;
@@ -234,14 +291,14 @@ impl Desks {
     }
 
     /// Has the desks that are `described` in the place of these, and gives back what is in each tab, by desk
-    /// and place in its bar. They are other tabs, with keys no other has had. When the desk in front would
-    /// have none it gets one with `blank` in it.
+    /// and place in its bar, and the key each of the closed ones has. They are other tabs, with keys no other
+    /// has had. When the desk in front would have none it gets one with `blank` in it.
     ///
     /// What the documentation of [`crate::desks`] says always holds does, whatever is described. What makes
-    /// no sense is left out: desks after the first [`MAX_DESKS`], tabs after the first [`MAX_DESCRIBED`], a
-    /// square that is no tab of its desk or is there twice, the active tab where it is none of the squares,
-    /// and what a tab leaves out where that is no other tab. Of more than [`MAX_STAGE_TILES`] squares those
-    /// after them are docked. The only tab of a desk is on its stage.
+    /// no sense is left out: desks after the first [`MAX_DESKS`], tabs after the first [`MAX_DESCRIBED`], and
+    /// closed ones after as many, a square that is no tab of its desk or is there twice, the active tab where
+    /// it is none of the squares, and what a tab leaves out where that is no other tab. Of more than
+    /// [`MAX_STAGE_TILES`] squares those after them are docked. The only tab of a desk is on its stage.
     ///
     /// The bar stays at its edge, and the window as wide as it is. A tab that was locked and goes counts as
     /// closed: what was read of it can still be held ([`Desks::is_locked`]).
@@ -249,20 +306,34 @@ impl Desks {
         &mut self,
         described: Described<T>,
         blank: impl FnOnce() -> T,
-    ) -> Vec<Vec<T>> {
+    ) -> (Vec<Vec<T>>, Vec<TabKey>) {
         let gone = self.desks.iter().flat_map(|desk| &desk.tabs);
         let locked = gone.filter(|(_, meta)| meta.locked).map(|(key, _)| *key);
         self.closed_locked.extend(locked);
 
-        let Described { mut desks, front } = described;
+        let first_closed = described.len();
+        let Described {
+            mut desks,
+            front,
+            mut closed,
+        } = described;
         desks.truncate(MAX_DESKS);
+        closed.truncate(MAX_DESCRIBED);
         let front = if front < desks.len() { front } else { 0 };
         let count: usize = desks.iter().map(|desk| desk.tabs.len()).sum();
         let count = count.min(MAX_DESCRIBED);
         // The keys follow each other as the numbers do.
         let next_key = self.last_key + 1;
-        let key_of = |number: usize| (number < count).then(|| next_key + number as TabKey);
-        self.last_key += count as TabKey;
+        let closed_key = next_key + count as TabKey;
+        let key_of = |number: usize| match number.checked_sub(first_closed) {
+            None => (number < count).then(|| next_key + number as TabKey),
+            Some(closed_at) => (closed_at < closed.len()).then(|| closed_key + closed_at as TabKey),
+        };
+        self.last_key += (count + closed.len()) as TabKey;
+        let closed_keys: Vec<TabKey> = (closed_key..=self.last_key).collect();
+        let locked = closed_keys.iter().zip(&closed);
+        let locked = locked.filter(|(_, was_locked)| **was_locked);
+        self.closed_locked.extend(locked.map(|(key, _)| *key));
 
         let mut numbers = 0..count;
         let mut holds = Vec::with_capacity(desks.len());
@@ -295,7 +366,7 @@ impl Desks {
             holds[front].push(blank());
         }
         self.note_first();
-        holds
+        (holds, closed_keys)
     }
 }
 
@@ -399,6 +470,7 @@ mod tests {
         Described {
             desks: vec![desk(names.into_iter().take(n).map(tab).collect(), tree)],
             front: 0,
+            closed: Vec::new(),
         }
     }
 
@@ -421,7 +493,7 @@ mod tests {
     /// The desks made of `described`, and what is in each tab. They hold together.
     fn made(described: Described<&'static str>) -> (Desks, Vec<Vec<&'static str>>) {
         let mut desks = Desks::new();
-        let was_in = desks.have_again(described, || "blank");
+        let (was_in, _) = desks.have_again(described, || "blank");
         holds(&desks);
         let in_each: Vec<_> = was_in.iter().map(Vec::len).collect();
         let there: Vec<_> = desks.all().iter().map(Desk::len).collect();
@@ -470,6 +542,7 @@ mod tests {
         let described = Described {
             desks: vec![first, desk(Vec::new(), None), last],
             front: 2,
+            closed: Vec::new(),
         };
         assert_eq!(desks.described(), described);
         are_had_again(&desks);
@@ -479,7 +552,7 @@ mod tests {
         go(&mut others, StageMove::ToggleLock(2));
         go(&mut others, StageMove::SetDockEdge(DockEdge::Bottom));
         go(&mut others, StageMove::Resized(1000.0));
-        let was_in = others.have_again(described.clone(), || 0);
+        let (was_in, _) = others.have_again(described.clone(), || 0);
         holds(&others);
         assert_eq!(was_in, [vec![2, 3, 4], vec![], vec![5]]);
         assert_eq!(keys(&others), [vec![5, 6, 7], vec![], vec![8]]);
@@ -494,7 +567,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_that_was_closed_is_not_said_to_be_left_out() {
+    fn a_tab_that_is_closed_is_counted_after_the_others_while_it_matters() {
         let mut desks = with_squares(4);
         for square in [2, 3, 4] {
             let reader = 1;
@@ -502,8 +575,71 @@ mod tests {
         }
         go(&mut desks, StageMove::Close(3));
         let described = desks.described();
-        assert_eq!(*described.desks[0].tabs[0].leaves_out, [1, 2]);
+        assert_eq!(*described.desks[0].tabs[0].leaves_out, [1, 2, 3]);
+        assert_eq!(described.closed, [false]);
         are_had_again(&desks);
+        // The locked ones are one, whoever leaves them out, and come first.
+        for tab in [2, 4] {
+            go(&mut desks, StageMove::ToggleLock(tab));
+            go(&mut desks, StageMove::Close(tab));
+        }
+        let described = desks.described();
+        assert_eq!(*described.desks[0].tabs[0].leaves_out, [1, 2]);
+        assert_eq!(described.closed, [true, false]);
+        are_had_again(&desks);
+        // In another window they have keys as the tabs do, and one that was locked stays so.
+        let mut again = Desks::new();
+        let (_, closed) = again.have_again(described, || 0);
+        assert_eq!(
+            (keys(&again)[0].clone(), &closed[..]),
+            (vec![2], &[3, 4][..])
+        );
+        assert!(again.is_locked(3) && !again.is_locked(4));
+        assert!(again.leaves_out(2, 3) && again.leaves_out(2, 4));
+        let opened = go(&mut again, StageMove::Open { beside: None });
+        assert_eq!(opened[0], StageEffect::Opened(5));
+        // One that is had again is no closed one any more.
+        go(&mut desks, reopen(3, 0, 0, false));
+        let described = desks.described();
+        assert_eq!(*described.desks[0].tabs[1].leaves_out, [0, 2]);
+        assert_eq!(described.closed, [true]);
+    }
+
+    /// A page that has text of a closed tab, and what leaves that out.
+    #[test]
+    fn of_the_closed_tabs_those_stay_that_something_has_text_of() {
+        let of = |page, tabs: &[usize]| TextOf {
+            page,
+            tabs: Arc::new(tabs.to_vec()),
+            is_led_to: false,
+        };
+        let mut described = one_desk(2, None);
+        described.closed = vec![false, true, false, true, false];
+        let tabs = &mut described.desks[0].tabs;
+        // Of these 2 is only left out, 3 and 5 were locked, and 6 is not left out.
+        tabs[0].leaves_out = vec![1, 2, 3, 4].into();
+        tabs[0].text_of = vec![of(0, &[3, 4, 5]), of(1, &[6]), of(2, &[7])];
+        tabs[1].text_of = vec![of(0, &[0, 5])];
+        let picked = described.pick(Some);
+        assert_eq!(picked.closed, [true, false]);
+        let tabs: Vec<_> = picked.tabs().collect();
+        assert_eq!(*tabs[0].leaves_out, [1, 2, 3]);
+        assert_eq!(tabs[0].text_of, [of(0, &[2, 3])]);
+        assert_eq!(tabs[1].text_of, [of(0, &[0, 2])]);
+        // So it is with one that is left out here: what it was to the others is not lost.
+        let picked = picked.pick(|name| (name == "a").then_some(name));
+        assert_eq!(picked.closed, [true, false]);
+        let mut described = one_desk(3, None);
+        let tabs = &mut described.desks[0].tabs;
+        tabs[1].leaves_out = vec![0].into();
+        tabs[2].text_of = vec![of(0, &[0])];
+        let picked = described.pick(|name| (name != "a").then_some(name));
+        assert_eq!(picked.closed, [false]);
+        let tabs: Vec<_> = picked.tabs().collect();
+        assert_eq!(
+            (&tabs[0].leaves_out[..], &tabs[1].text_of[..]),
+            (&[2][..], &[of(0, &[2])][..])
+        );
     }
 
     #[test]
@@ -615,6 +751,7 @@ mod tests {
         let nothing = Described {
             desks: Vec::new(),
             front: 0,
+            closed: Vec::new(),
         };
         let (desks, was_in) = made(nothing);
         assert_eq!(was_in, [vec!["blank"], vec![], vec![]]);
@@ -627,7 +764,13 @@ mod tests {
         let of = |n: usize, front| {
             let desks = (0..n).map(|_| desk(vec![tab("a")], None));
             let desks = desks.collect();
-            made(Described { desks, front }).0
+            let closed = Vec::new();
+            made(Described {
+                desks,
+                front,
+                closed,
+            })
+            .0
         };
         for (n, front, there, in_front) in [
             (1, 0, 3, 0),
@@ -651,7 +794,11 @@ mod tests {
             active: Some(0),
         };
         let desks = vec![desk(vec![tab("a")], None), empty.clone(), empty];
-        let (desks, was_in) = made(Described { desks, front: 1 });
+        let (desks, was_in) = made(Described {
+            desks,
+            front: 1,
+            closed: Vec::new(),
+        });
         assert_eq!(was_in, [vec!["a"], vec!["blank"], vec![]]);
         assert_eq!(desks.current().squares(), [3]);
         assert_eq!(desks.all()[2], Desk::default());
@@ -665,7 +812,11 @@ mod tests {
         tabs[0].leaves_out = vec![last, MAX_DESCRIBED].into();
         let tree = Some(deep([MAX_DESCRIBED as TabKey, last as TabKey]));
         let desks = vec![desk(tabs, tree), desk(many(2), None)];
-        let (mut desks, was_in) = made(Described { desks, front: 1 });
+        let (mut desks, was_in) = made(Described {
+            desks,
+            front: 1,
+            closed: Vec::new(),
+        });
         assert_eq!(was_in[0].len(), MAX_DESCRIBED);
         // The desk in front has none of its own any more, and one tab more is there for that.
         assert_eq!(was_in[1], ["blank"]);
@@ -735,8 +886,14 @@ mod tests {
             });
             let desks = desks.collect();
             let front = any(12) as usize;
+            let closed: Vec<bool> = (0..any(5)).map(|_| any(2) == 0).collect();
+            let described = Described {
+                desks,
+                front,
+                closed,
+            };
             let mut made = Desks::new();
-            let was_in = made.have_again(Described { desks, front }, || ());
+            let (was_in, _) = made.have_again(described, || ());
             holds(&made);
             assert!(
                 was_in
@@ -749,7 +906,7 @@ mod tests {
     }
 
     #[test]
-    fn what_has_text_of_a_tab_that_is_left_out_is_locked_if_that_was() {
+    fn what_has_text_of_a_locked_tab_that_is_left_out_has_it_of_a_closed_one() {
         let of = |page, tabs: &[usize]| {
             let tabs = Arc::new(tabs.to_vec());
             TextOf {
@@ -769,8 +926,8 @@ mod tests {
                 .clone()
                 .pick(|name| (!names.contains(&name)).then_some(name));
             let tabs = picked.tabs();
-            tabs.map(|tab| (tab.holds, tab.locked, tab.text_of.clone()))
-                .collect::<Vec<_>>()
+            let tabs = tabs.map(|tab| (tab.holds, tab.locked, tab.text_of.clone()));
+            (tabs.collect::<Vec<_>>(), picked.closed.clone())
         };
         // What refers to no tab goes, and what has text of none.
         let first = vec![of(0, &[4]), of(2, &[2, 3, 4])];
@@ -781,18 +938,20 @@ mod tests {
             ("d", true, vec![]),
             ("e", false, vec![of(0, &[0]), of(1, &[2])]),
         ];
-        assert_eq!(without(&[]), all);
+        assert_eq!(without(&[]), (all.to_vec(), vec![]));
+        let two = [
+            ("a", false, vec![of(0, &[2]), of(2, &[2, 3])]),
+            ("b", true, vec![]),
+            ("e", false, vec![of(0, &[0])]),
+        ];
+        assert_eq!(without(&["c", "d"]), (two.to_vec(), vec![true]));
+        let (tabs, closed) = without(&["a", "b", "e"]);
         assert_eq!(
-            without(&["c", "d"]),
-            [
-                ("a", true, vec![of(0, &[2]), of(2, &[2])]),
-                ("b", true, vec![]),
-                ("e", false, vec![of(0, &[0])]),
-            ]
+            (&tabs[0], &closed[..]),
+            (&("c", false, vec![of(1, &[0, 2])]), &[true][..])
         );
-        assert_eq!(without(&["a", "b", "e"])[0], ("c", true, vec![of(1, &[0])]));
 
-        // What is said of a tab instead counts, by the numbers there were. A page that is gone locks nothing.
+        // What is said of a tab instead counts, by the numbers there were. A page that is gone needs no tab.
         let picked = described.clone().pick_tabs(|mut tab| {
             tab.text_of.retain(|of| of.page != 2);
             tab.leaves_out = vec![4].into();
@@ -800,6 +959,7 @@ mod tests {
         });
         let tabs: Vec<_> = picked.tabs().collect();
         assert_eq!((tabs[0].holds, tabs[0].locked), (1, false));
+        assert!(picked.closed.is_empty());
         assert_eq!(tabs[0].text_of, [of(0, &[3])]);
         assert!(tabs.iter().all(|tab| *tab.leaves_out == [3]));
         // What many pages have in common stays one.
@@ -833,6 +993,7 @@ mod tests {
         let described = Described {
             desks: vec![first, second, desk(vec![tab("g")], Some(deep([0])))],
             front: 1,
+            closed: Vec::new(),
         };
         let mut asked = Vec::new();
         let picked = described.clone().pick(|name| {
@@ -865,6 +1026,7 @@ mod tests {
         let expected = Described {
             desks: vec![first, second, desk(Vec::new(), None)],
             front: 1,
+            closed: Vec::new(),
         };
         assert_eq!(picked, expected);
         assert_eq!((picked.len(), picked.is_empty()), (4, false));

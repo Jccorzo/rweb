@@ -1015,12 +1015,12 @@ Nothing is on crates.io; every crate has `publish = false`.
   - it has its desks and tabs again at the next start, unless that is with an address (`docs/BROWSER.md`,
     "Starting" and "Storage"; `docs/SECURITY.md`, "What was open"): the squares with their sizes, the
     histories with the place in each page, the locks, and what has text of which tab. What shows loads at
-    once, but for a search, which is not asked again before the user loads it (`trouble::Trouble::waits`),
-    and every other tab when it is first shown. Where its site leads elsewhere by then, as to a page to sign
-    in at, the page a tab was left at stays kept (`history::Left`). A conversation has its first question in
-    its field, and none is sent. `session.json` holds it (`session`, `session_file`), for one browser at a
-    time; `Tabs::described` and `Tabs::have_again` give it and take it, `BrowserWindow::with_session` has a
-    window keep it;
+    once, but for a search, which is not asked again before the user loads it or chooses its tab
+    (`trouble::Trouble::waits`, `StageMove::asks_for`), and every other tab when it is first shown. Where its
+    site leads elsewhere by then, as to a page to sign in at, the page a tab was left at stays kept
+    (`history::Left`). A conversation has its first question in its field, and none is sent. `session.json`
+    holds it (`session`, `session_file`), for one browser at a time; `Tabs::described` and `Tabs::have_again`
+    give it and take it, `BrowserWindow::with_session` has a window keep it;
   - it asks before it quits while more than one tab holds something, by its command and by the frame around
     the window, and says what becomes of the tabs (`docs/BROWSER.md`, "Quitting").
 - `apps/rweb-browser`: the icon of a site stands before the title in the pills of its tabs

@@ -139,6 +139,15 @@ impl From<ContextRefused> for NotLaunched {
     }
 }
 
+/// What a search is asked for when the page of a tab is loaded ([`Tabs::asks_a_search`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AsksASearch {
+    /// Its results.
+    ForResults,
+    /// A page on its site that its results led on to.
+    ForWhatItLedTo,
+}
+
 /// Where a link opens.
 #[derive(Debug)]
 pub enum Followed {
@@ -1040,20 +1049,40 @@ impl Tabs {
         registry: &ProviderRegistry,
     ) -> Result<Ahead, NotAhead> {
         if let MayGo::Link { tab, .. } | MayGo::InView { tab, .. } = &to
-            && let Some(shown) = self.tab(*tab).and_then(BrowserTab::shown_address)
-            && registry.search_of(&shown).is_some()
+            && let Some(page) = self.tab(*tab)
+            && let Some(shown) = page.shown_address()
+            && (page.shows_a_search() || registry.search_of(&shown).is_some())
         {
             return Err(NotAhead::OfResults);
         }
         self.may_go(to)
     }
 
-    /// Whether to load what tab `tab` is at asks a search something: it is results of one of `registry`, or
-    /// has the words of a passage that was looked for, whatever became of that search.
-    pub fn asks_a_search(&self, tab: TabKey, registry: &ProviderRegistry) -> bool {
-        let entry = self.tab(tab).and_then(|page| page.history().current());
-        let is_results = entry.is_some_and(|e| registry.search_of(e.kept(None).0).is_some());
-        is_results || !self.looked_for_in(tab).is_empty()
+    /// Whether to load what tab `tab` is at asks a search something: whatever became of that search, and
+    /// wherever it led.
+    pub fn asks_a_search(&self, tab: TabKey, registry: &ProviderRegistry) -> Option<AsksASearch> {
+        let entry = self.tab(tab)?.history().current()?;
+        let address = entry.kept(None).0;
+        let is_results = entry.is_search()
+            || registry.search_of(address).is_some()
+            || self.looked_for.words(address).next().is_some();
+        match is_results {
+            true => Some(AsksASearch::ForResults),
+            // It has the words of a passage that was looked for.
+            false => (!self.looked_for_in(tab).is_empty()).then_some(AsksASearch::ForWhatItLedTo),
+        }
+    }
+
+    /// Tab `tab` is on its way to the address it is at. If that is results of one of `registry`, the tab knows
+    /// from now on that a search was asked, wherever that leads.
+    pub fn note_search(&mut self, tab: TabKey, registry: &ProviderRegistry) {
+        let Some(page) = self.tab_mut(tab) else {
+            return;
+        };
+        let address = page.address();
+        if address.is_some_and(|address| registry.search_of(address).is_some()) {
+            page.asks_a_search();
+        }
     }
 
     /// Follows link `href` of what square `tab` shows. `split`: the user wants it in a square of its own.

@@ -414,6 +414,7 @@ mod tests {
                 active: Some(0),
             }],
             front: 0,
+            closed: Vec::new(),
         }
     }
 
@@ -966,7 +967,7 @@ mod tests {
         assert_eq!(file.write(), None);
         drop(file);
         let left = folder.left().unwrap();
-        assert_eq!(left.len(), crate::session::kept(&many));
+        assert_eq!(many.len() - left.len(), crate::session::lost(&many));
         assert!(left.len() > 1 && left.tabs().eq(many.tabs().take(left.len())));
     }
 }

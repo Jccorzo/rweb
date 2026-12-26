@@ -799,9 +799,12 @@ nothing on it, unless it was in front.
   [called itself](#titles), or by where that is, until the page is there, also while it loads and when it does
   not come. A locked tab is locked before anything of it loads.
 - **A search is not asked again** by a start: it is a service, and is asked for what the user asks it for. A
-  square that was left at the results of one, or at what the results for a passage led on to, says "This search
-  was not repeated" and has a button to load it (`Trouble::waits`), as `secondary-r` does. One that the user
-  brings on screen loads as any other.
+  square that was left at the results of one says "This search was not repeated", and one at a page that the
+  results for a passage led on to on their site "This page was not loaded". Both have a button to load them
+  (`Trouble::waits`), as `secondary-r` does, and load as well when the user chooses that very tab in the bar or
+  brings it on the stage. When it only comes back with its desk or its stage, or in the place of a square that
+  went, it goes on waiting. A search is known by the address that was asked for (`history::Entry::is_search`),
+  also where its site led on from there, and where the browser has another search by then.
 - **Where a site leads elsewhere**, as to the page to sign in at, the tab shows that page from its top, and
   its header and pill say what is there. The page it was left at is not lost by that: with its place and its
   title it is what is kept for the next start, however many there are, what is loaded again (`secondary-r`),
@@ -812,18 +815,24 @@ nothing on it, unless it was in front.
   it was allowed. Cookies are [in memory only](#cookies), so a page behind a sign-in asks for that again (a
   web view on macOS [keeps its own](#storage)). Nor do the [closed tabs](#closed-tabs), what a desk
   remembers of the stage before, and what is typed in the browser's own fields.
-- **A conversation** comes back as one with the same service in which nothing was asked. Its first question
-  is in [its field](#reading-a-conversation-and-asking-on), and nothing is sent before the user presses
-  Enter. The answers are gone, the questions after the first too, and what went with them. One that was told
-  of a tab that is locked, or was when it was closed, does not come back: what was asked in it can say what
-  that tab does. For the same reason one that does is off limits with the tabs it was told of, as before:
-  when the user locks one of them now, nothing of it goes to another service, and it does not come back the
-  next time.
+- **A conversation** comes back as one with the same service in which nothing was asked. Its first question is
+  in [its field](#reading-a-conversation-and-asking-on), and nothing is sent before the user presses Enter.
+  Where the user only had a passage explained the field is empty, for these words are the browser's and mean
+  nothing without the passage. The answers are gone, the questions after the first too, and what went with
+  them. One that was told of a tab that is locked, or was when it was closed, does not come back: what was
+  asked in it can say what that tab does. For the same reason one that does is off limits with the tabs it was
+  told of, as before: when the user locks one of them now, nothing of it goes to another service, and it does
+  not come back the next time.
 - **The results of a search** for a passage that was selected in a tab are off limits with that tab, as
   before, also when it is locked only now. What they are for is in their address, so that goes for them
   wherever they are. Where the search is one of the user's own that is not there any more, it goes for the
   pages at those very addresses, until it is there again. What the results led on to on their site is off
   limits with that tab too, in the tab where they did, and so is what that leads on to.
+- **A tab that was closed** is not there again, and what it was to the others is: the results for a passage of
+  one that was locked when it was closed stay off limits, and what a conversation left out it goes on leaving
+  out, with the results for a passage of that. (`desks::Described::closed` counts such tabs, and says nothing
+  else of them.) But only what is in the history of an open tab is known as such results. Once no tab has them
+  the next start knows nothing of that passage, and the same words looked for again are the user's own.
 - **A window with nothing** but an empty tab has [the composer](#the-composer), as on a first start.
 - **With an address**, that one page shows alone, and nothing is kept of what is open in that window. What was
   kept before stays as it is, for the next start without one. The same holds of a smoke run.
@@ -2129,9 +2138,10 @@ start](#starting) shows:
   sizes, and the active tab;
 - of each tab the addresses of its history, which of them is the current one, where each page was scrolled
   to, whether it is locked, which tabs it leaves out, and what its page [calls itself](#titles), if it does;
+- of a page that a search was asked for, that it is one;
 - of a page that is the results of a search for a passage, and of what these led on to on their site, of which
-  tabs that passage is. If one of them was closed while it was locked, nobody could say so any more, and the
-  tab with the results is locked itself;
+  tabs that passage is. One of them can be closed: of such a tab it has whether it was locked, and nothing
+  else;
 - of a conversation the service, the first question, in the user's words, and of which tabs it was told. One
   that was told of a [locked](#desks-and-the-stage) tab is not there at all.
 
