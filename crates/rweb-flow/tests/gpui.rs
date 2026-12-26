@@ -10,7 +10,7 @@ use gpui_kit::{
     Pixels, Point, Render, ScrollDelta, ScrollEvent, Styled as _, TestAppContext, TouchPhase,
     Window, WindowBounds, WindowHandle, WindowOptions, canvas, div, point, px, size,
 };
-use rweb::doc::{DocBlock, Document, InlineSpan};
+use rweb::doc::{DocBlock, Document, InlineSpan, TableBlock};
 use rweb_flow::find::FindOptions;
 use rweb_flow::flow::{BlockHeight, FindSummary, Painter};
 use rweb_flow::gpui::{
@@ -1889,14 +1889,49 @@ fn all_of_a_text_is_as_large_as_the_text_around_it(cx: &mut TestAppContext) {
         // Boxes are drawn at whole pixels of the display, and a line is never thinner than one of the page.
         let share = |of: f32| of * size as f32 / 64.;
         assert!((y - share(below)).abs() <= 0.5, "{y} at {size}");
-        let expected = share(thick).max(1.);
-        assert!((line - expected).abs() <= 0.25, "{line} at {size}");
+        assert_eq!(line, share(thick).round().max(1.), "at {size}");
     }
     // As a share of the text's size it is what the toolkit's own texts make of that, a whole number. The
     // theme has it in whole percents of the size.
     let (parts, ..) = draw(cx, 15., gpui_kit::relative(1.7));
     let off = parts[2].h - Lu::whole_px(26) * 2;
     assert!(off.0.abs() <= 10, "{off:?}");
+}
+
+/// Where a line falls between the pixels of the display makes none thicker than the others.
+#[gpui_kit::test]
+fn the_lines_of_a_document_are_equally_thick_at_every_size(cx: &mut TestAppContext) {
+    let mut table = TableBlock::new(["One", "Another"]);
+    for _ in 0..5 {
+        table = table.row(["its row", "its other cell"]);
+    }
+    let mut doc = Document::new().block(DocBlock::Table(table));
+    for _ in 0..5 {
+        doc = doc.block(DocBlock::Rule).block(link_line("/a"));
+    }
+    let (h, view) = open(cx, doc);
+    let colors = Theme::default().colors;
+    let colors = [colors.rule, colors.link].map(|c| gpui_kit::Hsla::from(gpui_kit::rgba(c.0)));
+    for percent in [100, 110, 125, 150, 175, 200, 67] {
+        let theme = Theme::default().scaled(percent, 100);
+        view.update(cx, |v, cx| v.set_theme(theme, cx));
+        frame(cx, h);
+        let thick = cx.update_window(any(h), |_, w, _| {
+            let scale = w.scale_factor();
+            let quads = w.painted_quads().into_iter();
+            let lines =
+                quads.filter(|q| q.background.as_solid().is_some_and(|c| colors.contains(&c)));
+            let thick = lines.map(|q| q.bounds.size.width.0.min(q.bounds.size.height.0) / scale);
+            thick.collect::<Vec<_>>()
+        });
+        let thick = thick.unwrap();
+        assert!(thick.len() > 10, "{percent}: {thick:?}");
+        let expected = (percent as f32 / 100.).round().max(1.);
+        assert!(
+            thick.iter().all(|line| *line == expected),
+            "{percent}: {thick:?}"
+        );
+    }
 }
 
 /// Where a text is, and how high its lines are together.

@@ -67,10 +67,11 @@ laid out that is not in view then.
 `Theme::scaled(num, den)` is a theme at another size: every length of it times `num / den`, the width of
 the column with the rest, so a page in it is the same one, larger or smaller, where the view has the room.
 A line that is there (a rule, the border of a table, the bar of a quotation, the line under a link, the ring
-around one) never gets thinner than a pixel, or than it was if that was less. Scale the theme of the normal
-size each time and not the one shown, and a size that comes back is the one it was. What is no length of the
-theme stays as it is: an image has its own size, up to the width of the column, and the scrollbar is the
-view's.
+around one) never gets thinner than a pixel, or than it was if that was less, and one that is a whole number
+of pixels thick stays that, the nearest: else some lines of a table would be drawn thicker than others. Scale
+the theme of the normal size each time and not the one shown, and a size that comes back is the one it was.
+What is no length of the theme stays as it is: an image has its own size, up to the width of the column, and
+the scrollbar is the view's.
 
 `Flow::set_theme` shows the document in another theme. It lays all text out anew: every block gets a new
 estimate, and what is in view is laid out. The reader stays where they are:

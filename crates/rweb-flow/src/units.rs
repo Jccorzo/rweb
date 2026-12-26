@@ -51,6 +51,17 @@ impl Lu {
         Lu((self.0 + Self::PER_PX - 1).div_euclid(Self::PER_PX) * Self::PER_PX)
     }
 
+    /// The nearest whole number of pixels, the greater one of two that are as near.
+    #[must_use]
+    pub const fn round_px(self) -> Lu {
+        Lu((self.0 + Self::PER_PX / 2).div_euclid(Self::PER_PX) * Self::PER_PX)
+    }
+
+    /// Whether it is a whole number of pixels.
+    pub const fn is_whole_px(self) -> bool {
+        self.0 % Self::PER_PX == 0
+    }
+
     /// The larger of the two.
     #[must_use]
     pub fn max(self, other: Lu) -> Lu {

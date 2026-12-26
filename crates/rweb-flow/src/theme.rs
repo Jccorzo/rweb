@@ -210,11 +210,19 @@ impl Theme {
 
     /// This theme at another size: every length times `num / den`, the width of the column with the rest,
     /// so 5 / 4 is the same page a quarter larger. A line that is there never gets thinner than a pixel, or
-    /// than it was if that was less: one that vanished would take what it says with it.
+    /// than it was if that was less: one that vanished would take what it says with it. One that is a whole
+    /// number of pixels thick stays that, or some of the lines of a table would be drawn thicker than others,
+    /// as they fall between the pixels of the display.
     #[must_use]
     pub fn scaled(&self, num: i64, den: i64) -> Theme {
         let by = |length: Lu| length.scale(num, den);
-        let line = |width: Lu| by(width).max(width.min(Lu::whole_px(1)));
+        let line = |width: Lu| {
+            let thick = match width.is_whole_px() {
+                true => by(width).round_px(),
+                false => by(width),
+            };
+            thick.max(width.min(Lu::whole_px(1)))
+        };
         // Every field by its name: who adds a length to the theme has to say here what becomes of it.
         let Theme {
             body_font,
@@ -296,7 +304,11 @@ mod tests {
 
     #[test]
     fn every_length_of_a_theme_is_at_the_other_size() {
-        let theme = Theme::default();
+        // No other length of it is as long as a line is thick.
+        let theme = Theme {
+            underline_offset: Lu::whole_px(5),
+            ..Theme::default()
+        };
         let (at_100, rest) = lengths(&theme);
         // They are read: the first and the last that is written there, and the column that may be none.
         let column = theme.max_content_width.expect("a column");
@@ -305,12 +317,23 @@ mod tests {
         }
         for (num, den) in [(2, 1), (5, 4), (67, 100), (1, 2), (1, 1)] {
             let (there, other) = lengths(&theme.scaled(num, den));
-            // No length of this theme but that of a line comes to less than a pixel.
-            let expected = at_100
-                .iter()
-                .map(|at| (at * num / den).max(Lu::PER_PX))
-                .collect::<Vec<i64>>();
-            assert_eq!(there, expected, "times {num} / {den}");
+            // Its lines are a whole number of pixels thick, and one at the least.
+            let lines = [
+                theme.rule_width,
+                theme.underline_width,
+                theme.quote_bar_width,
+                theme.link_ring_width,
+            ];
+            let thick = at_100.iter().filter(|at| lines.contains(&Lu(**at)));
+            assert_eq!(thick.count(), lines.len());
+            let expected = at_100.iter().map(|at| {
+                let is = Lu(at * num / den);
+                match lines.contains(&Lu(*at)) {
+                    true => is.round_px().max(Lu::whole_px(1)).0,
+                    false => is.0,
+                }
+            });
+            assert_eq!(there, expected.collect::<Vec<i64>>(), "times {num} / {den}");
             // Nothing else is another one: what is a share of a length follows it by itself.
             assert_eq!(other, rest);
         }
@@ -336,5 +359,10 @@ mod tests {
         assert_eq!(of(&small), [Lu::ZERO, Lu::px(0.5), one, one]);
         let large = [Lu::ZERO, one, Lu::whole_px(6), Lu::whole_px(4)];
         assert_eq!(of(&theme.scaled(2, 1)), large);
+        // As many whole pixels as are nearest, of a line that was so many.
+        let thick = |percent| of(&Theme::default().scaled(percent, 100)).map(Lu::floor_px);
+        assert_eq!(thick(125), [1, 1, 4, 3]);
+        assert_eq!(thick(150), [2, 2, 5, 3]);
+        assert_eq!(theme.scaled(3, 1).underline_width, Lu::px(1.5));
     }
 }
