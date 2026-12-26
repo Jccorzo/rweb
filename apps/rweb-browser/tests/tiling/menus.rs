@@ -805,7 +805,7 @@ async fn a_menu_goes_with_whatever_its_page_gives_way_to(cx: &mut TestAppContext
     on_page(&h, cx, tab);
     assert!(is_open(&h, cx));
     fail(cx, "a failure over the last good page").await;
-    assert!(is_drawn(&h, cx, "page-banner"));
+    assert!(is_drawn(&h, cx, "strip"));
     assert!(!is_open(&h, cx));
 
     // Another failure, when it was tried again.

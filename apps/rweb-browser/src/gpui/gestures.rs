@@ -111,7 +111,13 @@ pub(super) struct Pointer {
 }
 
 impl Pointer {
-    /// Whether the press before the one under way was on a button that closes a tab.
+    /// Whether the press before the one under way was on `on`.
+    fn was_before(&self, on: Twice) -> bool {
+        self.last
+            .is_some_and(|(what, press)| what == on && press + 1 == self.presses)
+    }
+
+    /// Whether it was on a button that closes a tab.
     fn closed_before(&self) -> bool {
         self.last
             .is_some_and(|(on, press)| matches!(on, Twice::Close(_)) && press + 1 == self.presses)
@@ -370,10 +376,12 @@ impl BrowserWindow {
         self.pointer.stray = self.pointer.clicks(Twice::Close(id), count) < count && !goes_on;
     }
 
-    /// The button that locks square `id` was pressed. Only a square that closes brings one under the pointer.
+    /// The button that locks square `id` was pressed. What the press before was on may have gone and left it
+    /// under the pointer: a square, a menu, the row of find. A single one on the header beside it moves nothing.
     pub(super) fn lock_pressed(&mut self, id: TabKey, event: &MouseDownEvent) {
-        let (count, closed) = (event.click_count, self.pointer.closed_before());
-        self.pointer.stray = self.pointer.clicks(Twice::Lock(id), count) < count && closed;
+        let count = event.click_count;
+        let beside = count == 2 && self.pointer.was_before(Twice::Header(id));
+        self.pointer.stray = self.pointer.clicks(Twice::Lock(id), count) < count && !beside;
     }
 
     /// The chip of `square` below the conversation of tab `reader` was pressed.

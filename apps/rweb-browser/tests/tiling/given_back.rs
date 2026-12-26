@@ -262,6 +262,26 @@ async fn a_web_view_has_the_keyboard_after_a_notice_is_taken_away(cx: &mut TestA
         assert!(!is_drawn(&h, cx, "notice-dismiss"));
         assert!(view.take_calls().contains(&Call::Focus), "{key}");
     }
+    // An address that is half typed has it before that.
+    h.update(cx, |w, cx| {
+        w.active_mut().set_notice("It did not open.".into());
+        cx.notify();
+    });
+    h.press(cx, "secondary-l", 1);
+    h.types(cx, "x");
+    while ring(&h, cx) != "notice-dismiss" {
+        h.press(cx, "tab", 1);
+    }
+    let typed = |h: &Harness, cx: &mut TestAppContext| {
+        h.update(cx, |w, _| w.active().typing().text().map(str::to_owned))
+    };
+    if typed(&h, cx).is_some() {
+        view.take_calls();
+        h.press(cx, "enter", 1);
+        assert!(!view.take_calls().contains(&Call::Focus));
+        assert_eq!(ring(&h, cx), "url-field");
+        assert_eq!(typed(&h, cx).as_deref(), Some("x"));
+    }
 }
 
 /// Its page is an HTML one, and the overlay takes the keyboard from its web view.

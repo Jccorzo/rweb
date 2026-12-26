@@ -10,6 +10,7 @@ use rweb_browser::gpui::{COMMANDS, OnStage};
 use rweb_flow::gpui::DragState;
 use rweb_webview::scripted::Call;
 
+use super::asking::click_with;
 use super::commands::{act, called};
 use super::gestures::{finds, in_overlay};
 use super::keyboard::ring_on_pill;
@@ -1845,6 +1846,59 @@ async fn a_double_click_that_closes_a_square_locks_none(cx: &mut TestAppContext)
         ];
         slowly(&h, cx, &twice);
         assert_eq!(desks(&h, cx).is_locked(one), locked);
+    }
+}
+
+/// Nor is it when the first click was on a menu, or on a row that went with it.
+#[gpui_kit::test]
+async fn a_double_click_on_what_goes_locks_no_square_behind_it(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall", "/draft"]).await;
+    let [one, two] = tabs[..] else { panic!() };
+    let lock = |h: &Harness, cx: &mut TestAppContext, tab| {
+        in_square(h, cx, tab, |s, _| s.find("lock").bounds())
+    };
+    let is_locked = |h: &Harness, cx: &mut TestAppContext, tab| desks(h, cx).is_locked(tab);
+    let twice = |h: &Harness, cx: &mut TestAppContext, at| {
+        let twice = [Press(at, 1), Release(at, 1), Press(at, 2), Release(at, 2)];
+        slowly(h, cx, &twice);
+    };
+    // One below the other: the menu of the upper page hangs over the header of the lower one.
+    stage(&h, cx, StageMove::DockToBar(two));
+    let drop = Some((one, DropAction::Split(SplitSide::Bottom)));
+    let (tab, ratio) = (two, None);
+    stage(&h, cx, StageMove::PullToStage { tab, drop, ratio });
+    let at = lock(&h, cx, two).center();
+    let menu = |h: &Harness, cx: &mut TestAppContext, from| {
+        click_with(h, cx, from, MouseButton::Right, Modifiers::none());
+        bounds(h, cx, "about-reload")
+    };
+    let from = at - point(px(110.), px(120.));
+    let row = menu(&h, cx, from);
+    h.press(cx, "escape", 1);
+    let from = from + point(px(0.), at.y - row.center().y);
+    for locked in [false, true] {
+        let row = menu(&h, cx, from);
+        assert!(
+            row.contains(&at),
+            "{locked}: {row:?} from {from:?}, not over {at:?}"
+        );
+        twice(&h, cx, at);
+        assert!(!in_overlay(&h, cx));
+        assert_eq!(is_locked(&h, cx, two), locked, "a menu");
+        stage(&h, cx, StageMove::ToggleLock(two));
+    }
+    // The row of find is above a square that is alone.
+    stage(&h, cx, StageMove::Solo(one));
+    for locked in [false, true] {
+        h.press(cx, "secondary-f", 1);
+        rest(&h, cx);
+        let at = bounds(&h, cx, "find-close").center();
+        twice(&h, cx, at);
+        let lock = lock(&h, cx, one);
+        assert!(lock.contains(&at), "{lock:?} came to {at:?}");
+        assert_eq!(is_locked(&h, cx, one), locked, "find");
+        stage(&h, cx, StageMove::ToggleLock(one));
     }
 }
 

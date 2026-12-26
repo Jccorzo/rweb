@@ -1835,7 +1835,7 @@ fn on_pill(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) 
     })
 }
 
-fn tile(bounds: Bounds<Pixels>) -> TileRect {
+pub(super) fn tile(bounds: Bounds<Pixels>) -> TileRect {
     let (at, size) = (bounds.origin, bounds.size);
     TileRect::new(
         at.x.into(),

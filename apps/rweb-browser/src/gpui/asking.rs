@@ -60,8 +60,8 @@ use rweb_flow::units::{Lu, Rect};
 use rweb_runtime::tab::yield_now;
 
 use super::theme::{
-    Colors, INK, Icon, chrome_button, goes_on, has_the_keyboard_go_to, icon, of_chrome, told,
-    word_button,
+    Colors, INK, Icon, chrome_button, does, fades, goes_on, has_the_keyboard_go_to, icon,
+    is_by_key, of_chrome, told, word_button,
 };
 use super::tile::{TRY_AGAIN, strip};
 use super::topbar::ring;
@@ -92,8 +92,10 @@ const CHIP_WIDE_PX: f32 = 260.0;
 /// How wide it is at most when it says something of its square beside the title, or has a passage in it.
 const CHIP_SAYS_PX: f32 = 340.0;
 
-/// How narrow it gets where several have little room, before they scroll.
+/// How narrow it gets where several have little room, before they scroll. One that says what tells it from
+/// another has the room for that besides.
 const CHIP_NARROW_PX: f32 = 144.0;
+const CHIP_APART_PX: f32 = 208.0;
 
 /// How wide the host in it is at most, and what is left of the title before the host gives way too.
 const HOST_WIDE_PX: f32 = 120.0;
@@ -359,7 +361,7 @@ impl BrowserWindow {
         cx: &mut Context<Self>,
     ) {
         let question = self.ui.get(&id).and_then(|ui| ui.question.as_ref());
-        if let (ClickEvent::Keyboard(_), Some(question)) = (event, question) {
+        if let Some(question) = question.filter(|_| is_by_key(event)) {
             let field = question.field.focus_handle(cx);
             self.take_focus(&field, window, cx);
         }
@@ -684,20 +686,25 @@ impl BrowserWindow {
             question.held.take();
         }
         let with_it = (!with_it.is_empty()).then(|| {
+            let row = div()
+                .id("chips")
+                .test_support()
+                .w_full()
+                .overflow_x_scroll()
+                .track_scroll(&question.scroll)
+                .flex()
+                .flex_row()
+                .gap(px(4.))
+                .children(with_it);
             // The room below them goes with them.
             whole().child(
                 div()
-                    .id("chips")
-                    .test_support()
+                    .relative()
                     .flex_none()
                     .w_full()
                     .mb(px(GAP_PX))
-                    .overflow_x_scroll()
-                    .track_scroll(&question.scroll)
-                    .flex()
-                    .flex_row()
-                    .gap(px(4.))
-                    .children(with_it),
+                    .child(row)
+                    .child(fades(question.scroll.clone(), colors.chrome, px(1.))),
             )
         });
         // What there is instead of a whole answer looks as what there is instead of a whole page does.
@@ -1350,10 +1357,8 @@ fn render_chip(
         .children(is_off.then_some("+"))
         .children((chip.state == ChipState::Locked).then(shield))
         // What else is on it has its room before the next chip has any: the row is scrolled.
-        .when(
-            chip.service.is_some() || state.is_some() || chip.apart.is_some(),
-            |d| d.flex_none(),
-        )
+        .when(chip.service.is_some() || state.is_some(), |d| d.flex_none())
+        .when(chip.apart.is_some(), |d| d.min_w(px(CHIP_APART_PX)))
         // Several of these can have one title, so this is not cut.
         .children(service.map(|service| part("chip-service", service).flex_none()))
         .children(is_named.then(|| {
@@ -1375,17 +1380,18 @@ fn render_chip(
     }
     let element = element.role(Role::CheckBox).aria_toggled(goes.into());
     let colors = look.colors;
-    of_chrome(element, colors)
+    let element = of_chrome(element, colors)
         .track_focus(&focus)
         .focus_visible(move |s| s.border_color(colors.text).shadow(ring(colors)))
         .when(is_off, |chip| chip.hover(move |s| s.bg(colors.line)))
         .on_any_mouse_down(
             cx.listener(move |this, event, _, _| this.chip_held(square, reader, event)),
-        )
-        .on_click(
-            cx.listener(move |this, click, _, cx| this.chip_pressed(reader, &pressed, click, cx)),
-        )
-        .into_any_element()
+        );
+    does(
+        element,
+        cx.listener(move |this, click, _, cx| this.chip_pressed(reader, &pressed, click, cx)),
+    )
+    .into_any_element()
 }
 
 /// The chip of `passage`, which waits below the conversation of tab `id` and stands as `state` says. A press
@@ -1430,15 +1436,14 @@ fn render_passage(
         true => element,
         false => look.dead(element),
     };
-    of_chrome(element, colors)
+    let element = of_chrome(element, colors)
         .track_focus(&focus)
-        .focus_visible(move |s| s.border_color(colors.text).shadow(ring(colors)))
-        .on_click(
-            cx.listener(move |this, event, window, cx| {
-                this.take_passage_out(id, event, window, cx)
-            }),
-        )
-        .into_any_element()
+        .focus_visible(move |s| s.border_color(colors.text).shadow(ring(colors)));
+    does(
+        element,
+        cx.listener(move |this, event, window, cx| this.take_passage_out(id, event, window, cx)),
+    )
+    .into_any_element()
 }
 
 // --- Over a selection ----------------------------------------------------------------------------

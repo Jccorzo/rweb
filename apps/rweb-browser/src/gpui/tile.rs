@@ -22,7 +22,7 @@ use super::gestures::{Handle, grabs};
 use super::no_page::{heading, said_on_paper};
 use super::theme::{
     Colors, HEADER_PX, Icon, ROW_INSET_PX, ROW_TEXT_PX, WORD_BUTTON_PX, chrome_button, does,
-    goes_on, has_the_keyboard_go_to, icon, of_chrome, on_paper, plain_sign, sign_button,
+    goes_on, has_the_keyboard_go_to, icon, is_by_key, of_chrome, on_paper, plain_sign, sign_button,
     word_button,
 };
 use super::{BrowserWindow, TabModels, images, page, scroll};
@@ -957,9 +957,12 @@ impl BrowserWindow {
     /// The button of this `click` goes with it: who pressed it with a key, and so had the focus on it, goes on
     /// where they were in the page.
     fn goes_with(&mut self, click: &ClickEvent) {
-        if matches!(click, ClickEvent::Keyboard(_)) {
+        if is_by_key(click) {
             self.refocus = true;
-            self.hand_to_web_view();
+            // An address that is half typed has it before the page.
+            if !self.active().typing().is_text() {
+                self.hand_to_web_view();
+            }
         }
     }
 

@@ -170,9 +170,9 @@ pub enum ChipState {
 /// The most letters of the last part of a path that tell a page from another in a chip.
 const MAX_APART: usize = 8;
 
-/// So many letters at the beginning of a title, and at the end of a host, are taken to be in sight. What is alike
-/// in these looks alike in a chip.
-const TITLE_SEEN: usize = 12;
+/// So many letters at the beginning of a title, and at the end of a host, are in sight in a chip however little
+/// room it has. What is alike in these can look alike there.
+const TITLE_SEEN: usize = 3;
 const HOST_SEEN: usize = 10;
 
 /// A square beside a conversation, as the conversation's footer names it.

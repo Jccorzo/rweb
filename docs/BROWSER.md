@@ -657,7 +657,7 @@ the devtools drawer are the window's.
    the area names the page's title and address.
 10. **Devtools drawer**, while open. It takes at most half of what the bar leaves of the window, and less
     where the rows above the page of a square that is alone need more. Its first row says which page it is
-    about; below that are three columns, or one where the window is narrow.
+    about; below that are three columns, or one where there is no room for them.
 
 Plain HTTP is refused off loopback, in the URL bar and in links and `Navigator.go`.
 
@@ -1415,8 +1415,8 @@ part of their paths where that is short ("Order /42"), or by a number behind a d
 squares. The chip of a conversation says before its title which service it is with, by the name and number
 that a [comparison](#several-answers) gives it ("ChatGPT 2: When is high tide?"): several that were asked the
 same have one title. Of one that began with a passage it says how that starts too, for the browser's own
-question about one is always the same. Where the chips have no room side by side the row scrolls: what says
-whose one is, and why it does not go, is there before its title.
+question about one is always the same. Where the chips have no room side by side the row scrolls, and an end
+of it that hides something fades: what says whose one is, and why it does not go, is there before its title.
 
 - **For a service on this computer** the squares go from the start, and a press leaves one out.
 - **Over the internet** none does before the user pressed its chip. That is said by the address the request
@@ -1596,7 +1596,8 @@ query, its square or its page is gone counts for nothing.
 ## Devtools
 
 `secondary-alt-i` opens the drawer for the active tab. It shows only what the tab already has
-and grants the page nothing. Its lists are in three columns, or below each other in a narrow window:
+and grants the page nothing. Its lists are in three columns, or below each other where there is no room for
+that beside the bar:
 
 - **Page and resources.** What produces the page: `page: drawn from the server's data (no
   code)`, `page: guest module <hash> (running; module in the stream)` (or how far it came, and

@@ -1967,6 +1967,14 @@ fn pages_of_one_name_have_chips_of_their_own() {
     // What differs only where a chip may not show it is told apart too. The end of a path does that where it
     // is short, for the site has the say in it.
     assert_eq!(
+        names(&["/orders-of-may", "/orders-of-june", "/hats"]),
+        of([
+            ("orders-of-may", "· 1"),
+            ("orders-of-june", "· 2"),
+            ("hats", "")
+        ])
+    );
+    assert_eq!(
         names(&["/a-very-long-way/1", "/a-very-long-way/2", "/hats"]),
         of([
             ("a-very-long-way/1", "/1"),
