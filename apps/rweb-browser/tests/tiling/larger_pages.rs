@@ -1408,6 +1408,14 @@ async fn the_wheel_goes_through_a_field_that_is_off(cx: &mut TestAppContext) {
     assert_eq!((down(cx), page(&h, cx)), (end, at_top));
     wheel(&h, cx, tab, Some("long"), -9000.);
     assert_eq!(down(cx), px(0.));
+    // From where it is, also when something else had it go back there.
+    wheel(&h, cx, tab, Some("long"), 40.);
+    long.update(cx, |f, cx| f.set_scroll_offset(point(px(0.), px(0.)), cx));
+    drawn(&h, cx);
+    wheel(&h, cx, tab, Some("long"), 10.);
+    assert_eq!(down(cx), px(-10.));
+    wheel(&h, cx, tab, Some("long"), -90.);
+    assert_eq!(down(cx), px(0.));
 
     let wide = node(&h, cx, "wide");
     let wide = h.update(cx, |w, _| w.text_line(wide)).expect("its field");

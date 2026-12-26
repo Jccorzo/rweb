@@ -131,9 +131,8 @@ struct Held {
     node: Rc<Cell<NodeId>>,
     /// The caret was in view when the text got another size, and is to be once the field is laid out at that.
     follows: bool,
-    /// Where its text was when it was drawn, and where the wheel has it since: of one that is off
-    /// ([`Held::turn`]).
-    turned: Option<(Pixels, Pixels)>,
+    /// Where the wheel has the text of one that is off since it was drawn ([`Held::turn`]).
+    turned: Option<Pixels>,
     _events: Subscription,
 }
 
@@ -173,10 +172,8 @@ impl Held {
             return false;
         }
         // It goes there with the next frame, and the wheel can be turned on before that.
-        let since = self.turned.filter(|(was, _)| *was == at);
-        let from = since.map_or(at, |(_, to)| to);
-        let to = (from + by).clamp(view - long, px(0.));
-        self.turned = Some((at, to));
+        let to = (self.turned.unwrap_or(at) + by).clamp(view - long, px(0.));
+        self.turned = Some(to);
         match &self.field {
             Field::Line(s) => s.update(cx, |s, cx| s.set_scroll_offset(point(to, px(0.)), cx)),
             Field::Lines(s) => s.update(cx, |s, cx| s.set_scroll_offset(point(px(0.), to), cx)),
@@ -358,6 +355,8 @@ impl PageInputs {
                 false => size,
             };
             let by = size.factor() / was.factor();
+            // What the wheel did is in this frame.
+            held.turned = None;
             match &held.field {
                 Field::Line(s) => {
                     s.update(cx, |s, cx| {
