@@ -1080,13 +1080,14 @@ have the same generation, so what still arrives of an older one is dropped.
 **Who speaks** is said in the document, and nothing else of the browser's is. The conversation is a document
 (`to_document`), so it is selected, copied and searched as one. A question is a heading of level 2, which no
 heading of an answer has: its first line, with the others in bold below it, or the start of that where it has
-more than 120 characters, and then all of the question in bold. There is a rule before each but the first; `last_question_block` is that rule, where the view goes when a question was
-asked. Below the question is the passage it is about, as a quotation, then in italics who answers and with
-how many squares ("Claude, with 2 squares", and "Claude, with the start of 1 square" where that was too long to
-go as a whole), and then the answer, whose headings are two levels down. An
-answer that is not the last one and is not whole says so there: "Claude, stopped by you", "Claude, cut at
-its longest answer", "Claude, broke off", or "Claude, no answer". No title of a page is in the document. While an answer grows
-only the blocks at its end change, so the view keeps the layouts of the others, the place and the selection.
+more than 120 characters, and then all of the question in bold. There is a rule before each but the first;
+`last_question_block` is that rule, where the view goes when a question was asked. Below the question is the
+passage it is about, as a quotation, then in italics who answers and with how many squares ("Claude, with 2
+squares", and "Claude, with the start of 1 square" where that was too long to go as a whole), and then the
+answer, whose headings are two levels down. An answer that is not the last one and is not whole says so there:
+"Claude, stopped by you", "Claude, cut at its longest answer", "Claude, broke off", or "Claude, no answer". No
+title of a page is in the document. While an answer grows only the blocks at its end change, so the view keeps
+the layouts of the others, the place and the selection.
 
 **An answer** is read as Markdown: headings, lists, tables, code, quotations and links to addresses the
 browser opens. HTML in it is text, and an image is a link, never loaded.
@@ -1123,9 +1124,9 @@ conversation, and goes with `retry` or with the next one once there is a key.
 `secondary-r`, its command and the button in the header ask it again too, where the strip has "Try again"
 (`Tabs::can_reload`). They do not when the answer was cut at the longest, and the button is not there then.
 That is a long text which does not come back, and a reload is a habit. "Try again" beside the words that say
-so drops it. Without a key, or while a square is kept back, nothing offers it: it would change nothing. The buttons come to
-the place of those that stop an answer, so a press just as that ended, or the second one of a double click on
-Stop, asks nothing.
+so drops it. Without a key, or while a square is kept back, nothing offers it: it would change nothing. The
+buttons come to the place of those that stop an answer, so a press just as that ended, or the second one of a
+double click on Stop, asks nothing.
 
 "Start another" (`Tabs::start_another`) opens an empty conversation with the same service beside this one.
 It is told nothing of this one unless the user has that go along, leaves out what this one leaves out, and
@@ -1133,12 +1134,13 @@ begins with nothing picked. What is typed goes over to it, and a passage that wa
 
 ### Reading a conversation and asking on
 
-**What is read keeps its place.** A new question goes to the top of the view as soon as there is enough
-below it, unless the user scrolls meanwhile. Once its answer is over it stays where it came to. Nothing else moves the text: not an answer that comes, and not
-what comes and goes below the conversation. When the strip goes, its room stays empty for who reads the end,
-until they scroll or the square changes its size. While an answer comes a mark stands behind its last word.
-It is drawn over the document and is not in its text, so nobody copies it; it does not blink, and the window
-draws nothing while nothing comes, but for the seconds of a long wait.
+**What is read keeps its place.** A new question goes to the top of the view as soon as there is enough below
+it, unless the user scrolls meanwhile. Once its answer is over it stays where it came to. Nothing else moves
+the text: not an answer that comes, and not what comes and goes below the conversation. When the strip goes,
+its room stays empty for who reads the end, until they scroll or the square changes its size. While an answer
+comes a mark stands behind its last word. It is drawn over the document and is not in its text, so nobody
+copies it; it does not blink, and the window draws nothing while nothing comes, but for the seconds of a long
+wait.
 
 **The field of the next question** has the focus when the conversation opens. It grows with what is typed,
 up to six lines, or fewer in a low square. `shift-enter` makes a line, and pasted text keeps its lines.
@@ -1149,10 +1151,10 @@ goes on in the field, and so does who leaves the address field with nothing open
 
 **In a low square** the conversation gives way to what is below it, and then the rows of that go, one after
 the other (`rweb_browser::footer`): first what the service has from before, then who gets what, which is then
-said in a few words beside the field ("to Claude, with 2 squares"), then why a question was not taken, then how it stands, where the user can do nothing about that, then the chips, and
-last how it stands with the button for it. The field is always there. No row is drawn in part, and the
-keyboard comes to nothing in one that is not drawn. Of how it stands as many lines are there as there is
-room for beside the others.
+said in a few words beside the field ("to Claude, with 2 squares"), then why a question was not taken, then
+how it stands, where the user can do nothing about that, then the chips, and last how it stands with the
+button for it. The field is always there. No row is drawn in part, and the keyboard comes to nothing in one
+that is not drawn. Of how it stands as many lines are there as there is room for beside the others.
 
 ### What goes with a question
 
@@ -1187,16 +1189,16 @@ it.
 Taking a square out holds for a question that waits with its text, for a key or after a failure: neither
 that question nor a later one is asked then, until the square goes again or another conversation is started.
 
-**What is read** (`collect_screen_context`) is what the page draws: the text of a document, of an
-interactive page, or what was said in a conversation, without what the browser says there. It is not what a
-closed disclosure, dialog or menu hides, what stands for an image, or what is in a text field; nor text that is
-too small for anybody to read, or in a box that is lower than a line. It is not only what is on screen: of a
-long page it is the text from its beginning, up to 16 KB of a square and 64 KB of all of them, whatever part of
-it shows. Where there is more it ends with an ellipsis, and the line under the question says that only the start
-went. A 3D page and a page in a web view have no text the browser reads. With the text goes the address of the page without its
-query, and for a title its host and path, or the first question of a conversation: never what a page calls
-itself. While another page is on its way to a square, it is the one still there that is read, and it is told
-with its own address.
+**What is read** (`collect_screen_context`) is what the page draws: the text of a document, of an interactive
+page, or what was said in a conversation, without what the browser says there. It is not what a closed
+disclosure, dialog or menu hides, what stands for an image, or what is in a text field; nor text that is too
+small for anybody to read, or in a box that is lower than a line. It is not only what is on screen: of a long
+page it is the text from its beginning, up to 16 KB of a square and 64 KB of all of them, whatever part of it
+shows. Where there is more it ends with an ellipsis, and the line under the question says that only the start
+went. A 3D page and a page in a web view have no text the browser reads. With the text goes the address of the
+page without its query, and for a title its host and path, or the first question of a conversation: never what
+a page calls itself. While another page is on its way to a square, it is the one still there that is read, and
+it is told with its own address.
 
 **A line below the field** says who gets what: "Goes to Claude, over the internet: your question, this
 conversation and the text of 2 squares." It is made of one count (`Tabs::goes`) of what the request is made
@@ -1255,21 +1257,21 @@ whatever the square shows. So it does with `secondary-enter` where the keyboard 
 interactive page has that key for itself. Then the user goes on in the square they read, which stays the
 active one. In a window so narrow that it shows one square, the new one is a tab in the bar for them.
 
-**The results of a search** open one after the other in one square, the search's companion, whose history
-goes back to the result before, and the search stays the active square. It is by the address that the
-browser knows which page has results, and of what (`ProviderRegistry::search_of`), so it does not matter how
-the user came there. The links of an HTML page are not the browser's to open: [there](#not-built) a result
-opens in the search's own square. Nothing is [fetched](#fetching-ahead) or [connected](#connecting-ahead) ahead for a link of theirs,
-as the search would be asked for more, or told of a choice, that nobody made.
+**The results of a search** open one after the other in one square, the search's companion, whose history goes
+back to the result before, and the search stays the active square. It is by the address that the browser knows
+which page has results, and of what (`ProviderRegistry::search_of`), so it does not matter how the user came
+there. The links of an HTML page are not the browser's to open: [there](#not-built) a result opens in the
+search's own square. Nothing is [fetched](#fetching-ahead) or [connected](#connecting-ahead) ahead for a link
+of theirs, as the search would be asked for more, or told of a choice, that nobody made.
 
 **A link of an answer** leads only to a whole address that the browser opens; any other is the text it has.
-Where it leads stands in the place of the line on who gets what, while the pointer is on it or the keyboard
-is at it: its address, whatever the answer calls it. Of the two it is the one the user moved last, and while
-they type it is neither: then the line says who gets what, wherever the pointer lies. A link is followed only
-when that was said before the press, for the text can change or go on under a pointer that lies still. Else it
-is said then, as for a tap, and the next press follows it. It opens as a link of a site nobody knows, in a square
-that is the active one then, and nothing is [fetched](#fetching-ahead) or [connected](#connecting-ahead)
-ahead for it.
+Where it leads stands in the place of the line on who gets what, while the pointer is on it or the keyboard is
+at it: its address, whatever the answer calls it. Of the two it is the one the user moved last, and while they
+type it is neither: then the line says who gets what, wherever the pointer lies. A link is followed only when
+that was said before the press, for the text can change or go on under a pointer that lies still. Else it is
+said then, as for a tap, and the next press follows it. It opens as a link of a site nobody knows, in a square
+that is the active one then, and nothing is [fetched](#fetching-ahead) or [connected](#connecting-ahead) ahead
+for it.
 
 Another square that a link of a locked one opens in is locked too, before anything loads there. A link that
 leads nowhere, or out of the browser, says so on the notice line of its own square.
@@ -1307,9 +1309,10 @@ names up to three pages, by host and path, or conversations, and how many more t
 on as many lines as it takes, and the press sends what it says or nothing. A press as soon as it is there
 sends nothing either, and the button is not where the one was that opened the panel.
 
-Two answers of one service are told apart by a number, in the order of their squares: "Local 1" and
-"Local 2" (`Answerer`), on the badges of these squares and on their chips, in what is shown of them, in the line on what goes and to the service that compares
-them. The numbers are of all that were asked the same, so they stay when another one answers.
+Two answers of one service are told apart by a number, in the order of their squares: "Local 1" and "Local 2"
+(`Answerer`), on the badges of these squares and on their chips, in what is shown of them, in the line on what
+goes and to the service that compares them. The numbers are of all that were asked the same, so they stay when
+another one answers.
 
 The panel takes its room from the squares and lies over none of them: at most two fifths of what the bar and
 the find row leave. In a low window the developer tools give way to it. `up`, `down`, `pageup`, `pagedown`,

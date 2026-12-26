@@ -476,11 +476,11 @@ module or web view takes part.
   place are for what that was on, and do nothing to what came there, as with a double click. And a button that
   asks an AI service again, or has one compare answers, takes no press before it was there for half a second,
   with what is said of it (`rweb_browser::press`).
-- What is typed in the composer or in the address field goes to nobody before Enter: no suggestions are
-  asked for, and a connection is made ahead only for what is an address in the address field, never for a
-  word that is looked for. The results of a search ask it for nothing more by themselves either: nothing is
-  fetched ahead for a link in them (`Tabs::may_go_with`). Text that begins with a scheme goes to no search unless the user says so, for the
-  rest of a URL can hold what signs the user in.
+- What is typed in the composer or in the address field goes to nobody before Enter: no suggestions are asked
+  for, and a connection is made ahead only for what is an address in the address field, never for a word that
+  is looked for. The results of a search ask it for nothing more by themselves either: nothing is fetched
+  ahead for a link in them (`Tabs::may_go_with`). Text that begins with a scheme goes to no search unless the
+  user says so, for the rest of a URL can hold what signs the user in.
 - Who gets what stands there before each of these, and of an AI service whether that is over the internet or
   on this computer: that goes by the address it is asked at. What goes with a question is said from the same
   count as the request is made of.
@@ -527,13 +527,14 @@ module or web view takes part.
   goes with it. Only a lock keeps it back.
 - A service that is told of a page gets its host and path as its title, never what the page calls itself,
   and its address without the query and the fragment: they can hold what signs the user in.
-- A page can have text that the user does not see and that tells the service something. What the page does
-  not draw (what is closed, what stands for an image) is not read, nor text of no size, or in a box of none. The characters that show nothing (such as
-  those that turn a text round or fill the place of a letter) and control characters that are no white space
-  are taken out of what a service is told: a page's text, its address, a passage, the user's own question,
-  which they may have pasted, the answers that are compared, and what goes to a web search, also from the
-  address of the results of another. A joiner stays between two characters of a script that is written with
-  them, or of a sign made of several, and nowhere else. What a page draws where the user does not look, or in the colour of what is behind it, is read.
+- A page can have text that the user does not see and that tells the service something. What the page does not
+  draw (what is closed, what stands for an image) is not read, nor text of no size, or in a box of none. The
+  characters that show nothing (such as those that turn a text round or fill the place of a letter) and
+  control characters that are no white space are taken out of what a service is told: a page's text, its
+  address, a passage, the user's own question, which they may have pasted, the answers that are compared, and
+  what goes to a web search, also from the address of the results of another. A joiner stays between two
+  characters of a script that is written with them, or of a sign made of several, and nowhere else. What a
+  page draws where the user does not look, or in the colour of what is behind it, is read.
 - What went to a service is with that service: no lock, no chip and no closed square takes it back. It stays
   in the conversation, which sends it again with each question. A line below the field says so, with the
   page, when nothing of that goes along any more. A new conversation has none of it. The browser writes
@@ -590,11 +591,11 @@ answers was told of a square that one of these conversations leaves out.
   ever text: nothing the browser does is started by one.
 - An image in an answer is not loaded, as its URL could tell another site what the service was told: it is a
   link the user can follow. HTML is text.
-- A link leads only to an absolute address the browser opens. Even the name of its host can say something,
-  so nothing is fetched or connected ahead for it (`Tabs::may_go`), and the window shows where it leads,
-  whatever the answer calls it, before the user follows it. A press on one whose address did not show opens
-  nothing and has it shown, also when the service changed it under the pointer. It opens in a square of its own, as a link on
-  another site's page does: without `SameSite=Strict` cookies.
+- A link leads only to an absolute address the browser opens. Even the name of its host can say something, so
+  nothing is fetched or connected ahead for it (`Tabs::may_go`), and the window shows where it leads, whatever
+  the answer calls it, before the user follows it. A press on one whose address did not show opens nothing and
+  has it shown, also when the service changed it under the pointer. It opens in a square of its own, as a link
+  on another site's page does: without `SameSite=Strict` cookies.
 - An answer is read within bounds: one event, one answer, how deep its Markdown nests.
 - What a service says of an error is on one short line in the developer tools of its tab. What the user is
   told beside a conversation is in the browser's own words, which go by the kind of the error
