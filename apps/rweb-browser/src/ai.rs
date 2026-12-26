@@ -505,7 +505,7 @@ pub(crate) fn cut(text: &str, max: usize) -> &str {
 /// U+FFFB, which it leaves out of that set for a program that does not know them to show. Not among them are
 ///
 /// - U+200C and U+200D, the joiners that some scripts and many signs are written with: without them it is
-///   another text that the user sees;
+///   another text that the user sees. Where they join nothing nobody sees them either ([`seen`]);
 /// - the format characters that are drawn, such as the signs around the numbers of some scripts
 ///   (U+0600 to U+0605, U+06DD), or that say how hieroglyphs stand together (U+13430 to U+1343F);
 /// - U+FFFC and U+FFFD, which show that something is missing there.
@@ -531,12 +531,48 @@ pub(crate) fn is_unseen(c: char) -> bool {
         | '\u{e0000}'..='\u{e0fff}')
 }
 
-/// `text` as a service is told it: what the user sees of it, without the characters nobody does
-/// ([`is_unseen`]) and without control characters but those that are white space. A page, or whoever
-/// wrote what the user pasted, could say something to a service with them that the user does not know of.
+/// `text` as a service is told it, an AI service as well as a search: what the user sees of it, without the
+/// characters nobody does ([`is_unseen`]) and without control characters but those that are white space. A
+/// page, or whoever wrote what the user pasted, could say something to a service with them that the user does
+/// not know of. For that a joiner stays only between two characters that it can join ([`can_be_joined`]),
+/// and of several there the first.
 pub(crate) fn seen(text: &str) -> String {
-    let told = |c: &char| !is_unseen(*c) && (!c.is_control() || c.is_whitespace());
-    text.chars().filter(told).collect()
+    let mut told = String::with_capacity(text.len());
+    let (mut before, mut joiner) = (None, None);
+    for c in text.chars() {
+        if is_unseen(c) || c.is_control() && !c.is_whitespace() {
+            continue;
+        }
+        if is_joiner(c) {
+            joiner = joiner.or(Some(c));
+            continue;
+        }
+        let joins = before.is_some_and(can_be_joined) && can_be_joined(c);
+        told.extend(joiner.take().filter(|_| joins));
+        told.push(c);
+        before = Some(c);
+    }
+    told
+}
+
+/// Whether `c` joins the characters on both sides of it, or keeps them apart.
+pub(crate) fn is_joiner(c: char) -> bool {
+    matches!(c, '\u{200c}' | '\u{200d}')
+}
+
+/// Whether a joiner beside `c` can change how that is drawn: it is of a script whose letters join, as those
+/// from Arabic to Khmer and Mongolian do, or a sign that others are made of. The letters of Latin, Greek and
+/// Cyrillic, and what is written in squares, stand by themselves.
+fn can_be_joined(c: char) -> bool {
+    matches!(c,
+        '\u{600}'..='\u{1cff}'
+        | '\u{2190}'..='\u{2bff}'
+        | '\u{a840}'..='\u{abff}'
+        | '\u{fb50}'..='\u{fdff}'
+        | '\u{fe70}'..='\u{fefe}'
+        | '\u{10a00}'..='\u{11fff}'
+        | '\u{1e900}'..='\u{1e95f}'
+        | '\u{1f000}'..='\u{1faff}')
 }
 
 /// `text` with every run of white space as one space.
@@ -1858,7 +1894,8 @@ mod tests {
                 assert_eq!(seen(&format!("a{c}{c}b{c}")), "ab", "{c:?}");
             }
             let beside = [u32::checked_sub(first, 1), Some(last + 1)];
-            for c in beside.into_iter().flatten().filter_map(char::from_u32) {
+            let beside = beside.into_iter().flatten().filter_map(char::from_u32);
+            for c in beside.filter(|c| !is_joiner(*c)) {
                 assert_eq!(seen(&format!("a{c}b")), format!("a{c}b"), "{c:?}");
             }
         }
@@ -1870,6 +1907,19 @@ mod tests {
             "\u{600}\u{605}\u{6dd}\u{70f}\u{8e2}\u{13430}\u{1343f}\u{fffc}\u{fffd}",
         ] {
             assert_eq!(seen(told), told);
+        }
+        // A joiner that joins nothing, or beside another one, says something nobody sees.
+        for (text, told) in [
+            (
+                "a\u{200d}b\u{200c}é\u{200d}é ф\u{200c}ф 山\u{200d}山",
+                "abéé фф 山山",
+            ),
+            ("\u{200d}می \u{200c}می\u{200d} می\u{200c}", "می می می"),
+            ("می\u{200c}\u{200d}\u{200c}خ", "می\u{200c}خ"),
+            ("👩\u{200d}\u{e0041}\u{200d}🌾", "👩\u{200d}🌾"),
+            ("👩\u{200d}a\u{200d}🌾", "👩a🌾"),
+        ] {
+            assert_eq!(seen(text), told, "{text:?}");
         }
         // Nor in what the user pasted. What is left can be a mark: it is not taken for one.
         let source = PromptSource::default();

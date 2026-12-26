@@ -522,8 +522,9 @@ module or web view takes part.
   not draw (what is closed, what stands for an image) is not read. The characters that show nothing (such as
   those that turn a text round or fill the place of a letter) and control characters that are no white space
   are taken out of what a service is told: a page's text, its address, a passage, the user's own question,
-  which they may have pasted, and the answers that are compared. The joiners that some scripts are written
-  with stay. What a page draws where the user does not look, or in the colour of what is behind it, is read.
+  which they may have pasted, the answers that are compared, and what goes to a web search, also from the
+  address of the results of another. A joiner stays between two characters of a script that is written with
+  them, or of a sign made of several, and nowhere else. What a page draws where the user does not look, or in the colour of what is behind it, is read.
 - What went to a service is with that service: no lock, no chip and no closed square takes it back. It stays
   in the conversation, which sends it again with each question. A line below the field says so, with the
   page, when nothing of that goes along any more. A new conversation has none of it. The browser writes

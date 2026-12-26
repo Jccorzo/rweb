@@ -39,9 +39,7 @@ use std::fmt;
 
 use super::{Moved, Tabs};
 use crate::address::{Address, host_and_path};
-use crate::ai::{
-    AiConversation, AiEvent, AiPrompt, Ask, AskRefused, Passage, Piece, one_line, seen,
-};
+use crate::ai::{AiConversation, AiEvent, AiPrompt, Ask, AskRefused, Passage, Piece, seen};
 use crate::bsp::MAX_STAGE_TILES;
 use crate::desks::{Desk, Desks, StageEffect, StageMove, StageRefused};
 use crate::providers::{
@@ -635,10 +633,7 @@ impl Tabs {
         registry: &ProviderRegistry,
     ) -> Result<Launched, NotLaunched> {
         let targets = launch.providers().iter();
-        let targets = targets.map(|id| match id.class() {
-            ProviderClass::Web => registry.target(*id, &one_line(launch.query())),
-            ProviderClass::CloudAi | ProviderClass::LocalAi => registry.target(*id, launch.query()),
-        });
+        let targets = targets.map(|id| registry.target(*id, launch.query()));
         // The user typed it: no other square has a part in it.
         let words = Some(BTreeSet::new());
         Ok(self.open_all(targets.collect::<Result<_, _>>()?, place, words)?)

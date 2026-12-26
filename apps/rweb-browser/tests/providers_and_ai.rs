@@ -2860,6 +2860,42 @@ fn a_passage_is_looked_for_as_it_is_and_nothing_else() {
     assert!(w.service.asked().is_empty());
 }
 
+#[test]
+fn what_nobody_sees_goes_to_no_search() {
+    let mut w = Asking::new();
+    let hidden: String = "KEY=77"
+        .chars()
+        .filter_map(|c| char::from_u32(0xe0000 + u32::from(c)))
+        .collect();
+    let goes_to = |launched: Launched| match &launched.opens[..] {
+        [(_, LaunchTarget::Results(address))] => address.url(),
+        other => panic!("{other:?}"),
+    };
+    // What was pasted where one types.
+    let typed = w.type_in(
+        &format!("!g felt{hidden}\u{200b} hats\u{202e}"),
+        Place::Beside,
+    );
+    let google = "https://www.google.com/search?q=felt%20hats";
+    assert_eq!(goes_to(typed.unwrap()), google);
+    let before = w.tabs.desks().clone();
+    let nothing = w.type_in(&format!("!g {hidden}"), Place::Beside);
+    let why = NotLaunched::Service(LaunchRefused::Nothing);
+    assert_eq!(nothing, Err(why));
+    assert_eq!(w.tabs.desks(), &before);
+    // What the address of results has: the button says less of it than all, and that is what goes.
+    w.has("/find", "Results", &[]);
+    let results = w.visit("/find?q=felt%F3%A0%81%8B%20hats%E2%80%8B");
+    let Elsewhere::Offers(offers) = w.tabs.elsewhere(results, &w.registry) else {
+        panic!("nothing is locked")
+    };
+    let of_google = |offer: &&Offer| offer.service() == ProviderId::Google;
+    let offer = offers.iter().find(of_google).unwrap();
+    assert!(offer.says("").ends_with("for “felt hats”"));
+    let (went, _) = w.tabs.go_elsewhere(results, offer, &w.registry).unwrap();
+    assert_eq!(goes_to(went), google);
+}
+
 /// The results of a search for "owe the bank 4711" at `path`, which is what the page says too, with a link to
 /// each of `links`.
 fn has_results(w: &Asking, path: &str, links: &[&str]) {

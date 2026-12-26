@@ -20,6 +20,7 @@ use std::fmt;
 use rweb_runtime::nav::parse_url;
 
 use crate::address::{Address, Refused};
+use crate::ai::{one_line, seen};
 
 /// The most services one query goes to.
 pub const MAX_LAUNCH_PROVIDERS: usize = 4;
@@ -687,12 +688,18 @@ impl ProviderRegistry {
         self.ai
     }
 
-    /// Where `query` goes at service `id`.
+    /// Where `query` goes at service `id`. A search looks for what the user sees of it, on one line: of a
+    /// text they pasted, or that stands in the address of a page, there can be more. (To an AI service it
+    /// goes with [`AiPrompt::text`](crate::ai::AiPrompt::text), as they see it too.)
     pub fn target(&self, id: ProviderId, query: &str) -> Result<LaunchTarget, LaunchRefused> {
         let spec = self.get(id).ok_or(LaunchRefused::NotOffered(id))?;
+        let query = one_line(&seen(query));
+        if query.is_empty() {
+            return Err(LaunchRefused::Nothing);
+        }
         match (&spec.kind, spec.ai()) {
             (ProviderKind::WebSearch { template }, _) => template
-                .address(query)
+                .address(&query)
                 .map(LaunchTarget::Results)
                 .map_err(LaunchRefused::Address),
             (_, Some(service)) => Ok(LaunchTarget::Ask(service)),
@@ -788,6 +795,8 @@ pub enum LaunchRefused {
     NotOffered(ProviderId),
     /// The page of its results is not one the browser opens.
     Address(Refused),
+    /// There is nothing in the query that shows.
+    Nothing,
 }
 
 impl fmt::Display for LaunchRefused {
@@ -802,6 +811,7 @@ impl fmt::Display for LaunchRefused {
             }
             Self::NotOffered(id) => write!(f, "{} is not offered", id.name()),
             Self::Address(e) => e.fmt(f),
+            Self::Nothing => ComposerRefused::Empty.fmt(f),
         }
     }
 }
@@ -1450,6 +1460,18 @@ mod tests {
             "https://kagi.com/search?q=a%20b%26c%3Dd%23e%2Ff%3Fg%2B%C3%A9%25~.-_"
         );
         assert_eq!(results(Google, "x"), "https://www.google.com/search?q=x");
+        // What nobody sees of it is not looked for, whoever put that there.
+        let pasted = " felt\u{200b}\n\u{e004b}\u{e0045}\u{202e} \u{7}hats\u{200d}\u{200c} ";
+        assert_eq!(
+            results(Google, pasted),
+            "https://www.google.com/search?q=felt%20hats"
+        );
+        for nothing in ["", " \n", "\u{200b}\u{e004b}\u{200d} \u{7}"] {
+            for id in [Google, Claude] {
+                assert_eq!(registry.target(id, nothing), Err(LaunchRefused::Nothing));
+            }
+        }
+        assert_eq!(LaunchRefused::Nothing.to_string(), "type what to look for");
         assert_eq!(results(DuckDuckGo, "x"), "https://duckduckgo.com/?q=x");
         // The longest query opens with the longest template.
         let template = format!(
@@ -1658,9 +1680,10 @@ mod tests {
                 .filter(|s| s.id.class() == ProviderClass::Web)
                 .flat_map(|s| queries.map(|q| (s.id, q)))
             {
-                let Ok(LaunchTarget::Results(address)) = registry.target(id, query) else {
-                    panic!("{url}: {query:?}")
+                let ProviderKind::WebSearch { template } = registry.get(id).unwrap().kind() else {
+                    panic!("{url}")
                 };
+                let address = template.address(query).unwrap();
                 assert_eq!(
                     registry.search_of(&address),
                     Some((id, query.to_owned())),
