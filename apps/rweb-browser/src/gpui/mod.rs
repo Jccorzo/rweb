@@ -13,7 +13,8 @@
 //! on screen ([`crate::desks::Desks::on_screen`]). In a square, from the top: its header, with as much
 //! as its width has room for ([`crate::header`]): back, forward, reload or stop, the engine's badge,
 //! the security state, the address with the host in bold (of a conversation the badge of its service and
-//! its first question), find and devtools, how much find found in it, and what is done with the square (the lock, alone or spread, into the bar); while the user
+//! its first question), find and devtools, how much find found in it, and what is done with
+//! the square (the lock, alone or spread, into the bar); while the user
 //! types an address, what Enter does with it; the permission prompt; the granted-permission pills; the
 //! notice line; the page area; and below a conversation its footer. Where a square is low the page area
 //! gives way to those rows, then the pills and the notice do, and the prompt scrolls in what is left; and
@@ -28,7 +29,8 @@
 //! hangs on it follow. What the user asks and the links they follow take several such moves, which
 //! [`Tabs::launch`] and [`Tabs::follow`] make as one, and what hangs on those follows in the same way. It
 //! needs no window and draws nothing, so what a tab does (its navigation, its timers) goes on whether or not
-//! it was ever drawn. What draws a page is kept by tab, and found by tab: a method of the window that takes no tab is about the active one.
+//! it was ever drawn. What draws a page is kept by tab, and found by tab: a method of the window that takes
+//! no tab is about the active one.
 //!
 //! # Runs and redraws
 //!
@@ -67,7 +69,8 @@
 //! stands ([`crate::ai::Standing`]), with the button for what can be done about it, and has the field of the
 //! next one, over that what goes along, and below it a line on who gets what. The header names the service and
 //! the first question: a conversation has no address and no history. Each question is a request of its own,
-//! which goes on in the bar and behind another desk, and ends with what wanted it. A window that asks nothing has no network for this.
+//! which goes on in the bar and behind another desk, and ends with what wanted it. A window that asks nothing
+//! has no network for this.
 //!
 //! The text of the squares beside it can go with a question typed there: the footer has a chip for each,
 //! which says whether it does and which the user presses to change that ([`Tabs::press_chip`]). Over the

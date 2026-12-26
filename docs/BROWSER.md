@@ -1212,7 +1212,7 @@ buttons have no room.
   question and is not answering, or a new one with the AI service the user has for that (`Tabs::ask_place`):
   the button names it. Enter asks about the passage what the user typed, or, in the empty field,
   "Explain this passage", which is what that says then. It goes with that one question. A press on its chip
-  takes it out.
+  takes it out, and another passage takes its place.
 - **"Search DuckDuckGo"** does look for the text at once, in a square beside. The user's own search is
   called "Search" there.
 
