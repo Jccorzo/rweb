@@ -6,6 +6,7 @@ mod bar;
 mod closed;
 mod commands;
 mod composer;
+mod deepest;
 mod find;
 mod focus;
 mod gestures;

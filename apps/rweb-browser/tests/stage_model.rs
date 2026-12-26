@@ -16,7 +16,7 @@ use rweb::doc::{DocBlock, Document, InlineSpan};
 use rweb_browser::address::Address;
 use rweb_browser::ahead::{Ahead, MayGo, NotAhead};
 use rweb_browser::bsp::{DropAction, MAX_STAGE_TILES, SplitSide, TileRect};
-use rweb_browser::closed::MAX_CLOSED;
+use rweb_browser::closed::{Kept, MAX_CLOSED};
 use rweb_browser::desks::{
     ContextRefused, MobileStageMode, NARROW_PX, StageEffect, StageMove, StageRefused,
 };
@@ -492,8 +492,10 @@ fn a_closed_tab_is_had_again_with_its_history_its_places_and_its_lock() {
     go(&mut tabs, StageMove::Close(1));
     assert_eq!(tabs.closed().len(), 1);
     // Nothing of what ran is kept: only where it went.
-    let kept = tabs.closed().last().unwrap();
-    assert!(kept.history.entries().iter().all(|e| e.page().is_none()));
+    let Kept::History(kept) = &tabs.closed().last().unwrap().kept else {
+        panic!("{:?}", tabs.closed())
+    };
+    assert!(kept.entries().iter().all(|e| e.page().is_none()));
     let mv = tabs.to_reopen().expect("it can be had again");
     let effects = tabs.apply(mv.clone()).unwrap();
     let came = [

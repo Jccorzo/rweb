@@ -30,6 +30,7 @@ use crate::drag::{
     GOES_TO_BAR, Grab, Ground, Over, Press, Released, StageDrag, label_in, out_of_the_way,
 };
 use crate::tab::{BrowserTab, Nav};
+use crate::urlbar::Typing;
 use crate::web::TabKey;
 
 /// How far the card of a dragged tab is from the pointer, in pixels: what is under the pointer can be
@@ -93,6 +94,9 @@ pub(super) struct Pointer {
     stray: bool,
     /// The tabs whose address is typed no more after the press under way, if that is beside it.
     leaves: Vec<TabKey>,
+    /// What was typed on screen when that press began. The line below the header stays until the release, for
+    /// without it the page would move from under the pointer, and nothing would be clicked.
+    pub(super) typed: Vec<(TabKey, Typing)>,
     /// The tab whose web view had the keyboard until that press.
     pub(super) web: Option<TabKey>,
     /// That press is on a button that opens an overlay, which gives the keyboard back when it closes.
@@ -285,8 +289,12 @@ impl BrowserWindow {
         cx: &mut Context<Self>,
     ) {
         self.pointer.presses += 1;
+        self.pointer.typed.clear();
         if self.overlay.is_none() {
             self.pointer.leaves = self.typed_on_screen();
+            let typed = self.pointer.leaves.iter();
+            let typed = typed.filter_map(|id| Some((*id, self.tabs.tab(*id)?.typing().clone())));
+            self.pointer.typed = typed.collect();
             self.pointer.web = self.native_focus();
             self.pointer.opens = false;
             // What it is on says first whether it leaves them.
@@ -332,6 +340,13 @@ impl BrowserWindow {
         self.pointer.web = None;
         for id in std::mem::take(&mut self.pointer.leaves) {
             self.end_typing(id);
+            cx.notify();
+        }
+    }
+
+    /// The press is over, and what it kept in its place goes with the next frame.
+    fn let_go_of_typed(&mut self, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.pointer.typed).is_empty() {
             cx.notify();
         }
     }
@@ -384,6 +399,9 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if event.pressed_button.is_none() {
+            self.let_go_of_typed(cx);
+        }
         if self.drag.held().is_none() {
             return false;
         }
@@ -414,6 +432,7 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.let_go_of_typed(cx);
         if event.button != MouseButton::Left {
             return false;
         }

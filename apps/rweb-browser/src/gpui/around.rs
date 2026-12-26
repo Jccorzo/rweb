@@ -51,11 +51,14 @@ impl BrowserWindow {
         let at = self.part_with_focus(window, cx);
         let next = at.next(forward, |part| match part {
             Part::Page | Part::Header => self.front().is_some(),
-            Part::Find => self.find_is_open(),
+            Part::Find => self.find_has_row(window),
             Part::Prompt => self.asks(),
             Part::Bar => true,
             Part::Question => self.question_in_front().is_some(),
         });
+        if let Some(Part::Prompt | Part::Header | Part::Question) = next {
+            self.call_down(self.active_id());
+        }
         let (Some(next), Some(ui)) = (next, self.ui.get(&self.active_id())) else {
             return;
         };
@@ -143,7 +146,7 @@ impl BrowserWindow {
         let asks = self.active().prompt().map(|prompt| prompt.id);
         let goes = k.key == "tab"
             && !k.modifiers.modified()
-            && self.focus_is_free(window)
+            && (self.focus_is_free(window) || self.find_focus.is_focused(window))
             && asks != ui.prompt_reached
             && asks.is_some();
         if goes {

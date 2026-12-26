@@ -5,17 +5,19 @@
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
 use gpui_kit::{Keystroke, Modifiers, point};
-use rweb_browser::gpui::{ToggleMenu, ToggleShortcuts};
+use rweb_browser::gpui::{NewTab, ToggleEngineInfo, ToggleMenu, ToggleShortcuts};
 use rweb_browser::providers::{ProviderId, ProviderRegistry, Secret, SecretLookup};
 use rweb_browser::urlbar::Typing;
+use rweb_webview::scripted::Call;
 
-use crate::service::{KEY, Keys, NoKeys, Service, chat};
+use crate::service::{CHAT_END, KEY, Keys, NoKeys, Service, chat};
 
 use super::asking::{answered, conversation, said, shows, talk, window_with};
-use super::bar::{NOTHING, tab_to, untold};
+use super::bar::{NOTHING, click_at, tab_to, untold};
 use super::commands::act;
 use super::find::query;
 use super::gestures::{finds, in_overlay, press_at_once, typing};
+use super::keyboard::ring;
 use super::talk::{NoKey, Standing, stands};
 use super::web_views::html_squares;
 use super::*;
@@ -2003,4 +2005,160 @@ async fn a_badge_is_gone_through_with_the_keyboard_however_small_the_window(
     h.press(cx, "enter", 1);
     drawn(&h, cx);
     assert_eq!(what_shows(&h, cx), [own, "Local".to_owned()]);
+}
+
+/// What the user opens from the composer has the keyboard, wherever that was before: they go on in it. Where
+/// nothing opens, and with Escape, it is where it was.
+#[gpui_kit::test]
+async fn the_keyboard_goes_on_in_what_opened(cx: &mut TestAppContext) {
+    for start in ["find", "new tab", "pill", "plus"] {
+        for asks in [true, false] {
+            let (service, server) = (Service::start(), scripted::Server::default());
+            let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+            fixture::serve(&server, "/draft", "/draft", CapabilityMask::EMPTY);
+            go(&h, cx, "/draft");
+            h.ready(cx).await;
+            let first = active(&h, cx);
+            click(&h, cx, first, "draft");
+            let on = |h: &Harness, cx: &mut TestAppContext, key: &str, id: &str| {
+                for _ in 0..30 {
+                    if ring(h, cx).starts_with(id) {
+                        return;
+                    }
+                    h.press(cx, key, 1);
+                }
+                panic!("{key} does not come to {id}");
+            };
+            match start {
+                "find" => {
+                    h.press(cx, "secondary-f", 1);
+                    h.types(cx, "tide");
+                }
+                "new tab" => act(&h, cx, Box::new(NewTab)),
+                _ => on(&h, cx, "f6", "pill-"),
+            }
+            if start == "plus" {
+                on(&h, cx, "tab", "new-tab");
+                h.press(cx, "enter", 1);
+            } else {
+                h.press(cx, "secondary-t", 1);
+            }
+            assert!(is_open(&h, cx), "{start}");
+            let is = match asks {
+                true => {
+                    service.says(200, &format!("{}{CHAT_END}", chat("At noon.")));
+                    h.types(cx, "@local When?");
+                    h.press(cx, "enter", 1);
+                    let tab = active(&h, cx);
+                    shows(&h, cx, tab, "At noon.").await;
+                    "question"
+                }
+                false => {
+                    let page = scripted::Answer::frames(&doc_bytes("/a", "A"));
+                    server.answer_url("http://localhost:4000/a", page);
+                    h.types(cx, "localhost:4000/a");
+                    h.press(cx, "enter", 1);
+                    h.ready(cx).await;
+                    "document"
+                }
+            };
+            assert!(!is_open(&h, cx));
+            assert_eq!(ring(&h, cx), is, "from {start}");
+        }
+    }
+    // From the badge of a page as well.
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    fixture::serve(&server, "/draft", "/draft", CapabilityMask::EMPTY);
+    go(&h, cx, "/draft");
+    h.ready(cx).await;
+    h.press(cx, "secondary-f", 1);
+    h.types(cx, "tide");
+    act(&h, cx, Box::new(ToggleEngineInfo));
+    drawn(&h, cx);
+    h.frame(cx, |w, cx| w.click("beside-local", cx));
+    assert_eq!(ring(&h, cx), "question");
+}
+
+/// The button that opens a refused address with `https` is the next stop after those of the header.
+#[gpui_kit::test]
+async fn tab_goes_from_a_refused_address_to_what_can_be_done(cx: &mut TestAppContext) {
+    for paths in [&["/tall"][..], &["/draft", "/tall"]] {
+        let server = scripted::Server::default();
+        let (h, tabs) = squares(cx, &server, paths).await;
+        let tab = *tabs.last().unwrap();
+        address(&h, cx, "http://example.com/news");
+        h.press(cx, "enter", 1);
+        let has_ring = |h: &Harness, cx: &mut TestAppContext| {
+            drawn(h, cx);
+            h.frame(cx, |w, _| {
+                let at = w.within(("square", tab)).find("url-https").bounds();
+                boxes_at(w, at)
+                    .iter()
+                    .any(|quad| quad.border_color.a > 0.99)
+            })
+        };
+        let mut presses = 0;
+        while !has_ring(&h, cx) {
+            h.press(cx, "tab", 1);
+            presses += 1;
+            assert!(presses < 8, "Tab does not come to it");
+        }
+        let page = scripted::Answer::frames(&doc_bytes("/news", "News"));
+        server.answer_url("https://example.com/news", page);
+        h.press(cx, "enter", 1);
+        h.ready(cx).await;
+        assert_eq!(h.document_title(cx), "News");
+    }
+}
+
+/// The web view of a page that something opens beside does not show where it was once what covered it has
+/// closed: it shows with the frame that has its new place.
+#[gpui_kit::test]
+async fn a_web_view_shows_in_its_new_place_once_something_opened_beside_it(
+    cx: &mut TestAppContext,
+) {
+    let server = scripted::Server::default();
+    let page = scripted::Answer::frames(&doc_bytes("/a", "A"));
+    server.answer_url("http://localhost:4000/a", page);
+    for with_composer in [true, false] {
+        let (h, [(tab, view)]) = super::web_views::html_tabs::<1>(cx, &server).await;
+        rest(&h, cx);
+        let was = view.bounds();
+        assert!(view.is_visible());
+        let at = match with_composer {
+            true => {
+                compose(&h, cx);
+                h.types(cx, "localhost:4000/a");
+                None
+            }
+            false => {
+                open_badge(&h, cx, tab);
+                let info = |w: &mut gpui_kit::Window| {
+                    w.within("engine-info").find("beside-claude").bounds()
+                };
+                Some(h.frame(cx, |w, _| info(w).center()))
+            }
+        };
+        drawn(&h, cx);
+        assert!(!view.is_visible());
+        view.take_calls();
+        let hidden = cx.update_window(h.window, |_, w, cx| {
+            match at {
+                Some(at) => click_at(w, at, 1, cx),
+                None => {
+                    let enter = gpui_kit::Keystroke::parse("enter").unwrap();
+                    w.dispatch_keystroke(enter, cx);
+                }
+            }
+            !view.is_visible()
+        });
+        assert!(hidden.unwrap(), "composer: {with_composer}");
+        rest(&h, cx);
+        assert!(view.is_visible() && view.bounds() != was);
+        let calls = view.take_calls();
+        let shown = calls.iter().filter(|call| **call == Call::SetVisible(true));
+        assert_eq!(shown.count(), 1, "{calls:?}");
+        assert!(calls.first() != Some(&Call::SetVisible(true)), "{calls:?}");
+    }
 }

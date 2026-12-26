@@ -20,6 +20,7 @@ use std::fmt;
 use rweb_runtime::nav::parse_url;
 
 use crate::address::{Address, Refused};
+use crate::ai::seen;
 
 /// The most services one query goes to.
 pub const MAX_LAUNCH_PROVIDERS: usize = 4;
@@ -835,13 +836,15 @@ impl ProviderLaunch {
         } else {
             MAX_QUERY_BYTES
         };
+        // What nobody sees of it goes to nobody.
+        let query = seen(query).trim().to_owned();
+        if query.is_empty() {
+            return Err(ComposerRefused::Empty);
+        }
         if query.len() > max {
             return Err(ComposerRefused::TooLong(max));
         }
-        Ok(Self {
-            query: query.to_owned(),
-            providers,
-        })
+        Ok(Self { query, providers })
     }
 
     /// The query, which is not empty.

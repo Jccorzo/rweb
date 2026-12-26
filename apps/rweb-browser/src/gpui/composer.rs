@@ -350,10 +350,16 @@ impl BrowserWindow {
         let Some(place) = self.composer.as_ref().map(Composer::place) else {
             return;
         };
-        match (self.open_typed(typed, place, cx), &mut self.composer) {
-            (Err(why), Some(composer)) => composer.refused = Some(why),
-            _ => self.drop_composer(cx),
-        }
+        self.uncover(
+            |w| match (w.open_typed(typed, place, cx), &mut w.composer) {
+                (Err(why), Some(composer)) => composer.refused = Some(why),
+                _ => {
+                    // What opened has the keyboard, and not what had it before the composer.
+                    w.focus_is_placed();
+                    w.drop_composer(cx);
+                }
+            },
+        );
         cx.notify();
     }
 

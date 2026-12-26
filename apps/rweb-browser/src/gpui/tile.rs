@@ -8,8 +8,8 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, ClickEvent, Context, FontWeight, Point, Role, SharedString, TestSupportExt as _,
-    Window, canvas, div, px, rgba,
+    AnyElement, ClickEvent, Context, FontWeight, MouseButton, Point, Role, SharedString,
+    TestSupportExt as _, Window, canvas, div, px, rgba,
 };
 use rweb_3d::gpui::{ModelSource, Scene3dView};
 use rweb_runtime::TabId;
@@ -20,7 +20,8 @@ use rweb_webview::surface::SurfaceBounds;
 use super::gestures::{Handle, grabs};
 use super::no_page::{heading, said_on_paper};
 use super::theme::{
-    Colors, HEADER_PX, Icon, chrome_button, does, goes_on, icon, of_chrome, on_paper, sign_button,
+    Colors, HEADER_PX, Icon, chrome_button, does, goes_on, has_the_keyboard_go_to, icon, of_chrome,
+    on_paper, sign_button,
 };
 use super::{BrowserWindow, TabModels, images, page, scroll};
 use crate::address::{Address, Security};
@@ -314,10 +315,7 @@ impl BrowserWindow {
         let stop = loading.then(|| {
             sign_button("stop", "✕", "Stop", colors)
                 .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
-                    // The first click of a double click may have started this load, or asked this.
-                    if !goes_on(click) {
-                        this.stop_pressed(id, click, window, cx);
-                    }
+                    this.stop_pressed(id, click, window, cx);
                 }))
                 .tab_index(self.stop_in_header(id))
                 .when_some(self.stop_focus(id), |stop, focus| stop.track_focus(&focus))
@@ -382,7 +380,7 @@ impl BrowserWindow {
 
     /// Which index of Tab the buttons in the header of tab `id` have: that of all that is the browser's, which
     /// comes after the pages, or that of its address while this is typed, for they stand beside it.
-    fn stop_in_header(&self, id: TabKey) -> isize {
+    pub(super) fn stop_in_header(&self, id: TabKey) -> isize {
         let typing = self.tabs.tab(id).is_some_and(|tab| tab.typing().is_text());
         if typing { 0 } else { 1 }
     }
@@ -424,7 +422,10 @@ impl BrowserWindow {
         let colors = self.colors();
         let again = tab.conversation().is_some();
         let (says, can_reload) = match tab.conversation() {
-            Some(conversation) => ("Ask again", conversation.can_reload()),
+            Some(conversation) => {
+                let lacks_key = self.services.lacks(conversation.provider()).is_some();
+                ("Ask again", conversation.can_reload() && !lacks_key)
+            }
             None => ("Reload", true),
         };
         let reload = sign_button("reload", "↻", says, colors).on_click(cx.listener(
@@ -504,7 +505,10 @@ impl BrowserWindow {
                     this.address_pressed(id);
                     cx.stop_propagation();
                 }))
-                .children(self.ui.get(&id).map(|ui| Input::new(&ui.url).small()));
+                .when_some(self.ui.get(&id), |d, ui| {
+                    d.on_mouse_down(MouseButton::Left, has_the_keyboard_go_to(&ui.url))
+                        .child(Input::new(&ui.url).small())
+                });
             return vec![field.into_any_element()];
         }
         let address = tab.address();

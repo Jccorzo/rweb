@@ -145,6 +145,7 @@ use crate::ahead::{Ahead, NotAhead};
 use crate::ai::{
     AiConversation, MAX_TITLE_BYTES, address_of_link, cut, is_unseen, one_line, shortened,
 };
+use crate::closed::Kept;
 use crate::embedder::BrowserEmbedder;
 use crate::guest::{
     First, FrameMove, FramePhase, GuestCell, GuestMove, GuestPhase, GuestStep, HeldShow, Inert,
@@ -712,6 +713,19 @@ impl BrowserTab {
         self
     }
 
+    /// The tab with what one had that was closed: `kept`. A page of its history is loaded by
+    /// [`BrowserTab::reopen`]; a conversation is there as it was.
+    pub(crate) fn again(mut self, kept: Kept) -> Self {
+        match kept {
+            Kept::History(history) => self.with_history(history),
+            Kept::Conversation(conversation) => {
+                self.slot = Slot::Conversation(conversation);
+                self.talk += 1;
+                self
+            }
+        }
+    }
+
     /// Moves the tab to `web` (another window's surfaces, or a profile set after the window
     /// was made): a web page it shows closes and is loaded again when the entry is. A conversation
     /// uses none of them, and stays.
@@ -1227,7 +1241,7 @@ impl BrowserTab {
     /// bar then, with why.
     pub fn submit(&mut self, text: &str) -> Option<Nav> {
         match Address::parse(text) {
-            Ok(address) => Some(self.go(address, How::Push, Start::user(Undo::Discard))),
+            Ok(address) => Some(self.open(address)),
             Err(refused) => {
                 self.typing.apply(TypingEvent::Refused {
                     text: text.to_owned(),
@@ -1240,6 +1254,7 @@ impl BrowserTab {
 
     /// Opens `address` as a new entry (as the user would).
     pub fn open(&mut self, address: Address) -> Nav {
+        self.typing.apply(TypingEvent::Navigated);
         self.go(address, How::Push, Start::user(Undo::Discard))
     }
 
@@ -1503,6 +1518,7 @@ impl BrowserTab {
 
     fn traverse(&mut self, delta: isize) -> Option<Nav> {
         let address = self.history.go(delta)?.address.clone();
+        self.typing.apply(TypingEvent::Navigated);
         Some(self.go(
             address,
             How::Traverse(delta),
@@ -1512,7 +1528,7 @@ impl BrowserTab {
 
     /// Loads the current entry in a tab made with the history of a closed one
     /// ([`BrowserTab::with_history`]), as going back to it from another origin does: it is scrolled where
-    /// it was left.
+    /// it was left. `None` where there is no entry, as in a conversation.
     pub fn reopen(&mut self) -> Option<Nav> {
         let address = self.address()?.clone();
         Some(self.go(address, How::Traverse(0), Start::user(Undo::Stay)))
@@ -1522,6 +1538,12 @@ impl BrowserTab {
     /// shows it is decided again. `None` where there is no entry, as in a conversation: its last
     /// question is asked again by [`AiConversation::retry`].
     pub fn reload(&mut self) -> Option<Nav> {
+        let nav = self.load_again()?;
+        self.typing.apply(TypingEvent::Navigated);
+        Some(nav)
+    }
+
+    fn load_again(&mut self) -> Option<Nav> {
         let address = self.address()?.clone();
         Some(self.go(address, How::Reload, Start::user(Undo::Stay)))
     }
@@ -1607,7 +1629,6 @@ impl BrowserTab {
         meanwhile: Meanwhile,
     ) -> Nav {
         self.generation += 1;
-        self.typing.apply(TypingEvent::Navigated);
         self.notice = None;
         self.restarted = false;
         if how == How::Push {
@@ -2974,7 +2995,7 @@ impl BrowserTab {
                     self.stale_marks.pop_front();
                 }
                 self.stale_marks.push_back(module);
-                let nav = self.reload()?;
+                let nav = self.load_again()?;
                 self.notice = Some("The site was updated; the page was loaded again.".to_owned());
                 Some(nav)
             }
@@ -3163,6 +3184,23 @@ impl BrowserTab {
         self.started = None;
         self.close_slot();
         self.slot = Slot::Empty;
+    }
+
+    /// Closes the tab, for good, and hands over what is kept of it ([`BrowserTab::again`]). An answer that
+    /// was under way was stopped with it.
+    pub(crate) fn close_and_keep(&mut self) -> Kept {
+        let kept = match std::mem::replace(&mut self.slot, Slot::Empty) {
+            Slot::Conversation(mut conversation) => {
+                conversation.stop();
+                Kept::Conversation(conversation)
+            }
+            slot => {
+                self.slot = slot;
+                Kept::History(self.history.without_pages())
+            }
+        };
+        self.close();
+        kept
     }
 
     /// Closes what the slot holds (the runtime tab, or the web surface); the caller sets the

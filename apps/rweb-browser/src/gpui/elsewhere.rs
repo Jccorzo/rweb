@@ -54,7 +54,9 @@ impl BrowserWindow {
                 .hover(move |s| s.bg(colors.line))
                 .child(says)
                 .children(lacks.map(|lacks| div().text_color(colors.error).child(lacks)))
-                .on_click(cx.listener(move |this, _, _, cx| this.go_elsewhere(id, &offer, cx)));
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.uncover(|w| w.go_elsewhere(id, &offer, cx));
+                }));
             parts.push(button, &[stop]);
         }
     }
@@ -66,7 +68,11 @@ impl BrowserWindow {
         let went = self.tabs.go_elsewhere(id, offer, &self.services.registry);
         self.set_overlay(None, cx);
         let (launched, asks) = match went {
-            Ok((launched, asks)) => (Ok(launched), asks),
+            Ok((launched, asks)) => {
+                // What opened has the keyboard, and not what had it before.
+                self.focus_is_placed();
+                (Ok(launched), asks)
+            }
             Err(why) => (Err(why), None),
         };
         match (self.opened(launched, before, cx), asks) {
