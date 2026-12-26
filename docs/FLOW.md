@@ -370,7 +370,11 @@ A paragraph or heading of an interactive page is laid out by the same code, with
 `text::StyledText` is one text made of runs (their style: plain, strong, emphasis, code, link),
 `text::TextFlow` shapes it, breaks its lines and says where each run is on them, keeping what it
 laid out, and the GPUI element `gpui::TextView` draws it with the size, font and colour of the
-text around it (`gpui::HEADING_SCALE` for a heading's level). An embedder lays elements over a
+text around it (`gpui::HEADING_SCALE` for a heading's level). Its tab stops and the lines under its links
+go with that size, as in a document at another size. Its line height, where it is given as a share of the
+size, is a whole number of pixels, as that of the toolkit's own texts is, and one that is given as a length is
+not rounded so. The width it takes is a whole number of pixels too, and so is what its lines are broken at,
+as in a document. An embedder lays elements over a
 run, one per line the run is on: the browser's links. There is no selection in it, and it searches
 nothing by itself: `TextView::marks` marks what the embedder found, as byte ranges of the whole text and
 the number of the current one, in the colors of a document's matches. The ranges begin in the order they

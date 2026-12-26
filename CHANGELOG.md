@@ -1197,6 +1197,9 @@ Nothing is on crates.io; every crate has `publish = false`.
   and `DocumentFlow` does nothing for the theme there is.
 - `rweb-flow`: a drag that begins on a link selects from the letter that was pressed, also when the text
   under the pointer is another one by then (`DragState::PressedLink` has `pos`).
+- `rweb-flow`: the tab stops and the underlines of a `gpui::TextView` go with the size of the text around
+  it: they had the size they have in a document. A line height that is given as a length is not rounded to
+  whole pixels.
 - `rweb-flow`: escape in a document view where nothing is selected goes on to what is around the view. In
   the browser it closes find there.
 - `rweb-flow`: a table whose longest words do not fit beside each other breaks those that need the most

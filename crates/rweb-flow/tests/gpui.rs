@@ -1817,3 +1817,81 @@ fn a_text_shows_its_marks_and_says_where_the_current_one_is(cx: &mut TestAppCont
         assert_eq!((of(&quads), at), (vec![red, code, line], None), "{past:?}");
     }
 }
+
+/// A text with a tab and a link in it at the size of the element around it.
+struct AtSize {
+    views: TextViews,
+    size: f32,
+    /// How high its lines are.
+    line: gpui_kit::DefiniteLength,
+    /// Where its tab, its link and all of it are.
+    told: std::rc::Rc<std::cell::RefCell<Vec<Rect>>>,
+}
+
+impl Render for AtSize {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        use rweb_flow::flat::style::{CODE, LINK};
+        let told = self.told.clone();
+        let runs = [("a\t", CODE), ("link\n", LINK), ("struck", 0)];
+        let text = TextView::new(&self.views, None, runs).on_placed(move |text, _, _, _| {
+            let all = Rect::new(Lu::ZERO, Lu::ZERO, text.width(), text.height());
+            *told.borrow_mut() = [text.rects(1..2), text.rects(2..6), vec![all]].concat();
+        });
+        let around = div().text_size(px(self.size)).line_height(self.line);
+        div().flex().child(around.child(text))
+    }
+}
+
+#[gpui_kit::test]
+fn all_of_a_text_is_as_large_as_the_text_around_it(cx: &mut TestAppContext) {
+    let told = std::rc::Rc::<std::cell::RefCell<Vec<Rect>>>::default();
+    let t = told.clone();
+    let handle = cx.open_window(size(px(W), px(H)), move |window, _| AtSize {
+        views: TextViews::new(window),
+        size: 64.,
+        line: px(102.4).into(),
+        told: t,
+    });
+    let line = gpui_kit::Hsla::from(gpui_kit::rgba(Theme::default().colors.link.0));
+    // Where its parts are, and the line under the link.
+    let draw = |cx: &mut TestAppContext, size: f32, line_height: gpui_kit::DefiniteLength| {
+        let set = handle.update(cx, |s, _, cx| {
+            (s.size, s.line) = (size, line_height);
+            cx.notify();
+        });
+        set.unwrap();
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            let scale = w.scale_factor();
+            let quads = w.painted_quads();
+            let under = quads
+                .iter()
+                .find(|q| q.background.as_solid() == Some(line))
+                .unwrap();
+            let y = under.bounds.origin.y.0 / scale;
+            (told.borrow().clone(), y, under.bounds.size.height.0 / scale)
+        })
+        .unwrap()
+    };
+    let (parts, below, thick) = draw(cx, 64., px(102.4).into());
+    assert_eq!((parts.len(), thick), (3, 4.), "{parts:?}");
+    // Its share of that, also where a line of it is no whole number of pixels high.
+    for size in [48, 24, 20, 16, 12, 9] {
+        let (there, y, line) = draw(cx, size as f32, px(1.6 * size as f32).into());
+        for (a, b) in parts.iter().zip(&there) {
+            let near = |a: Lu, b: Lu| (a.scale(size, 64) - b).0.abs() <= 8;
+            let is_its_share = near(a.x, b.x) && near(a.y, b.y) && near(a.w, b.w) && near(a.h, b.h);
+            assert!(is_its_share, "{a:?} {b:?} at {size}");
+        }
+        // Boxes are drawn at whole pixels of the display, and a line is never thinner than one of the page.
+        let share = |of: f32| of * size as f32 / 64.;
+        assert!((y - share(below)).abs() <= 0.5, "{y} at {size}");
+        let expected = share(thick).max(1.);
+        assert!((line - expected).abs() <= 0.25, "{line} at {size}");
+    }
+    // As a share of the text's size it is what the toolkit's own texts make of that, a whole number. The
+    // theme has it in whole percents of the size.
+    let (parts, ..) = draw(cx, 15., gpui_kit::relative(1.7));
+    let off = parts[2].h - Lu::whole_px(26) * 2;
+    assert!(off.0.abs() <= 10, "{off:?}");
+}
