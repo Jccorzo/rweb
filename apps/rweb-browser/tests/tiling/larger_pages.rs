@@ -959,7 +959,7 @@ async fn a_picture_that_fills_the_view_stays(cx: &mut TestAppContext) {
 }
 
 /// What scrolls from side to side is at no line. It has room for all it holds at a smaller size, and is where it
-/// was when that size is over.
+/// was when that size is over, also if the page was scrolled meanwhile with the pointer over it.
 #[gpui_kit::test]
 async fn a_strip_is_where_it_was_when_the_size_comes_back(cx: &mut TestAppContext) {
     let (h, _, tab) = open_page(cx, &everything(false)).await;
@@ -972,6 +972,7 @@ async fn a_strip_is_where_it_was_when_the_size_comes_back(cx: &mut TestAppContex
     for (percent, is) in [(50, 0.), (100, -300.), (125, -375.), (100, -300.)] {
         set(&h, cx, tab, percent);
         assert_eq!(along(&h, cx), px(is), "{percent}");
+        wheel(&h, cx, tab, Some("wide"), 10.);
     }
 }
 

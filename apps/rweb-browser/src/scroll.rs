@@ -967,13 +967,15 @@ impl Scrolls {
     /// The user turned the wheel, or moved two fingers, by `by` (a length to the right and one
     /// down) over the areas `over`, the innermost first. Along each axis the first of them that
     /// scrolls that way and is not at its end moves: at the end of a container the area around it
-    /// goes on. Returns whether one did.
+    /// goes on. Along an axis that `by` says nothing of nobody reads on, as where fingers only rest on
+    /// a trackpad. Returns whether one did.
     pub fn wheel(&mut self, over: &[AreaId], by: (Lu, Lu)) -> bool {
         let mut along = |axis, by: Lu| {
-            over.iter().any(|&area| {
-                self.area(area).is_some_and(|a| a.axis == axis)
-                    && self.read_on(area, self.offset(area) + by)
-            })
+            by != Lu::ZERO
+                && over.iter().any(|&area| {
+                    self.area(area).is_some_and(|a| a.axis == axis)
+                        && self.read_on(area, self.offset(area) + by)
+                })
         };
         let down = along(Axis::Vertical, by.1);
         along(Axis::Horizontal, by.0) || down
@@ -2315,11 +2317,17 @@ mod tests {
         for _ in 0..2 {
             assert_eq!(frame(&mut s, at(50)), [px(0), px(0)]);
         }
-        let mut scrolls = s.clone();
+        // Who scrolls meanwhile stays there, though that moves nothing, but only the way they scroll.
+        for (by, is) in [
+            ((-10, 0), [40, 0]),
+            ((0, -10), [0, 120]),
+            ((0, 0), [40, 120]),
+        ] {
+            let mut s = s.clone();
+            assert!(!s.wheel(&[side, up], (px(by.0), px(by.1))));
+            assert_eq!(frame(&mut s, at(100)), is.map(px), "{by:?}");
+        }
         assert_eq!(frame(&mut s, at(100)), [px(40), px(120)]);
-        // Who scrolls meanwhile stays there, though that moves nothing.
-        assert!(!scrolls.wheel(&[side], (px(-10), px(0))));
-        assert_eq!(frame(&mut scrolls, at(100)), [px(40), px(0)]);
         // So does an area whose content alone got shorter.
         frame(&mut s, at(125));
         s.laid(side, rect(10, 220, 200, 50), px(210));
