@@ -1141,8 +1141,8 @@ closed, web views shown and hidden, timers set, a search result loaded.
   next question of a conversation, and to the page again, where the focus was, or to what a conversation
   says. `shift-f6` goes the other way. It is there wherever the focus is, also in a
   dialog of a page that keeps Tab, but for a web view, which has every key without `secondary` for itself.
-  What is beside one of these counts with it. As a command does it closes an overlay first. The order is that
-  of `rweb_browser::around::Part`.
+  What is beside one of these counts with it, and in an empty tab its address is where a page would be. As a
+  command does it closes an overlay first. The order is that of `rweb_browser::around::Part`.
 - **Escape** on a button of the browser's gives the keyboard back to the page, once nothing is open that it
   closes. On an answer to what a page asks for it answers nothing. In the field for the next question, and on
   all that is below a conversation with that, it gives it to what was said, and what is typed stays.

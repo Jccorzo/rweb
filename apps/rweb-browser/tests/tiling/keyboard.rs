@@ -577,6 +577,30 @@ async fn that_key_leaves_whatever_has_the_focus(cx: &mut TestAppContext) {
     assert_eq!(nothing, "first");
 }
 
+/// There is no page in an empty tab: its address is asked for in the place of one.
+#[gpui_kit::test]
+async fn that_key_goes_round_an_empty_tab_too(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, _) = squares(cx, &server, &["/tall"]).await;
+    stage(&h, cx, StageMove::Open { beside: None });
+    assert_eq!(ring(&h, cx), "url-field");
+    let pill = pill_id(active(&h, cx));
+    for key in ["f6", "shift-f6"] {
+        let round = [&*pill, "url-field", &*pill, "url-field"];
+        assert_eq!(rings(&h, cx, [key; 4]), round, "{key}");
+    }
+    // From a button beside it as well.
+    for key in ["f6", "shift-f6"] {
+        assert_eq!(rings(&h, cx, ["tab", key]), ["lock", &*pill], "{key}");
+        h.press(cx, "f6", 1);
+    }
+    h.press(cx, "secondary-f", 1);
+    let round = [&*pill, "url-field", "find-field"];
+    assert_eq!(rings(&h, cx, ["f6"; 3]), round);
+    let back = ["url-field", &*pill, "find-field"];
+    assert_eq!(rings(&h, cx, ["shift-f6"; 3]), back);
+}
+
 // --- The way back --------------------------------------------------------------------------------
 
 #[gpui_kit::test]
