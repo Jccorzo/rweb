@@ -377,7 +377,8 @@ impl BrowserWindow {
     }
 
     /// The button that locks square `id` was pressed. What the press before was on may have gone and left it
-    /// under the pointer: a square, a menu, the row of find. A single one on the header beside it moves nothing.
+    /// under the pointer: a square, a menu, the row of find. A single one on the header beside it moves
+    /// nothing.
     pub(super) fn lock_pressed(&mut self, id: TabKey, event: &MouseDownEvent) {
         let count = event.click_count;
         let beside = count == 2 && self.pointer.was_before(Twice::Header(id));
@@ -657,7 +658,7 @@ impl BrowserWindow {
         let tab = self.tabs.tab(id);
         let title = SharedString::from(tab.map(BrowserTab::title).unwrap_or_default());
         let is_reached = tab.is_some_and(BrowserTab::is_reached);
-        let badge = tab.and_then(BrowserTab::badge).map(|badge| {
+        let badge = self.badge_of(id).map(|badge| {
             div()
                 .id("drag-badge")
                 .test_support()

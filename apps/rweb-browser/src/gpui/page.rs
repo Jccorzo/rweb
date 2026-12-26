@@ -559,7 +559,9 @@ impl Page<'_> {
         });
         let written_in = self.cx.listener(move |w, event, window, cx| {
             let held = w.ui.get(&tab).and_then(|ui| ui.inputs.fields.get(&id));
-            if let Some(Field::Line(line)) = held.map(|held| &held.field) {
+            if let Some(Field::Line(line)) = held.map(|held| &held.field)
+                && !line.read(cx).presentation().is_disabled()
+            {
                 has_the_keyboard_go_to(line)(event, window, cx);
             }
         });

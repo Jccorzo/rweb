@@ -1447,8 +1447,8 @@ impl Desks {
         Ok(effects)
     }
 
-    /// Takes desk `desk` away, with the tabs it has, one that was added and is not in front; its tabs. The desks
-    /// after it move up. `None`, and nothing changes, for any other.
+    /// Takes desk `desk` away, with the tabs it has, one that was added and is not in front; its tabs. The
+    /// desks after it move up. `None`, and nothing changes, for any other.
     pub fn remove(&mut self, desk: usize) -> Option<Vec<TabKey>> {
         let is_added = (DEFAULT_DESKS..self.desks.len()).contains(&desk);
         if !is_added || desk == self.current {
@@ -1614,6 +1614,7 @@ mod tests {
             },
             from: "https://search.example/?q=x".into(),
             site: SiteContext::CrossSiteNavigation,
+            words: BTreeSet::new(),
         }
     }
 

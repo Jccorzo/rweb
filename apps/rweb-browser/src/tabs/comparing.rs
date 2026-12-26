@@ -154,7 +154,7 @@ impl Tabs {
             for source in conversation.told_for_query() {
                 let told = source.told.iter();
                 // Of results the page says what they are for.
-                let told = told.filter(|piece| !is_picked(piece) && !piece.goes_with_its_page());
+                let told = told.filter(|piece| !is_picked(piece));
                 for piece in told {
                     let name = self.quotable(source, piece);
                     add(&mut of, piece.thing(), &name);

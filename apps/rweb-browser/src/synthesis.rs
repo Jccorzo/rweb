@@ -15,6 +15,8 @@ use std::collections::BTreeSet;
 use rweb::doc::{DocBlock, Document};
 use rweb_flow::flat::{FlatBlock, SegmentKind, plain_text};
 
+use rweb_runtime::transport::FetchErrorKind;
+
 use crate::ai::{
     self, AiConversation, AiError, AiEvent, AiExchange, AiPrompt, Ask, AskRefused, MAX_TITLE_BYTES,
     Passage, Piece, PromptSource, one_line, seen, shortened,
@@ -23,11 +25,15 @@ use crate::page::PageFrame;
 use crate::providers::{AiService, ProviderId, SecretLookup};
 use crate::tab::PageOutput;
 
-/// The most text taken of one square, in bytes.
+/// The most text taken of one square, in bytes. Of a longer one it is the start, with an ellipsis that says so.
 pub const MAX_SQUARE_BYTES: usize = 16 * 1024;
 
 /// The most text taken of all squares, in bytes.
 pub const MAX_SCREEN_BYTES: usize = 64 * 1024;
+
+/// The least of the text of a square that is worth telling when there is more of it, in bytes: with less room
+/// left for it nothing of it is read.
+const LEAST_START_BYTES: usize = 100;
 
 /// The shortest passage the user can ask about, in bytes.
 pub const MIN_QUOTE_BYTES: usize = 4;
@@ -114,15 +120,18 @@ impl<'a> ScreenSquareSource<'a> {
         source
     }
 
-    /// It shows the results for what the user selected in the squares `squares` and looked for: it holds
-    /// text of them, and is locked and left out with them.
+    /// With the passages `words` of other squares that the user looked for there: a page of results has
+    /// their words. It holds text of those squares, and is locked and left out with them.
     #[must_use]
-    pub fn results_of(mut self, squares: impl IntoIterator<Item = u64>) -> Self {
-        for square in squares {
-            self.holds.insert(square);
-            self.told.insert(Piece::looked_for(square));
-        }
+    pub(crate) fn looked_for(mut self, words: impl IntoIterator<Item = Piece>) -> Self {
+        self.told.extend(words);
+        self.holds.extend(self.told.iter().map(Piece::square));
         self
+    }
+
+    /// What the passage `text` of it is of, in each of the squares whose text can be in that.
+    pub(crate) fn passage_of(&self, text: &str) -> BTreeSet<Piece> {
+        self.told.iter().map(|piece| piece.passage(text)).collect()
     }
 
     /// Whether it is locked, when `locked` says of a tab's id whether the user locked it
@@ -155,23 +164,24 @@ impl<'a> ScreenSquareSource<'a> {
         ai::cut(&one_line(&seen(url)), MAX_TITLE_BYTES).to_owned()
     }
 
-    /// At most `max` bytes of its text. The one place it is read, and never when it is locked.
-    fn read(&self, max: usize) -> Result<String, ContextRefused> {
+    /// At most `max` bytes of its text, and whether there is more. The one place it is read, and never when
+    /// it is locked.
+    fn read(&self, max: usize) -> Result<(String, bool), ContextRefused> {
         if self.locked {
             return Err(ContextRefused::SquareLocked);
         }
-        if max == 0 {
-            return Ok(String::new());
+        if max < LEAST_START_BYTES {
+            return Ok(Default::default());
         }
-        let text = seen(&(self.text)());
-        Ok(ai::cut(text.trim(), max).trim_end().to_owned())
+        Ok(start_of(&(self.text)(), max))
     }
 
-    fn source(&self, text: String) -> PromptSource {
+    fn source(&self, (text, is_cut): (String, bool)) -> PromptSource {
         PromptSource {
             title: self.shown_title(),
             url: self.told_url(),
             text,
+            is_cut,
             squares: self.holds.clone(),
             told: self.told.clone(),
             of: Some(self.of.clone()),
@@ -240,11 +250,11 @@ pub fn collect_screen_context(
             snapshot.muted_titles.push(square.shown_title());
         } else {
             let text = square.read(room.min(MAX_SQUARE_BYTES)).unwrap_or_default();
-            if text.is_empty() {
+            if text.0.is_empty() {
                 snapshot.unread_titles.push(square.shown_title());
                 snapshot.unread.push(square.id);
             } else {
-                room -= text.len();
+                room = room.saturating_sub(text.0.len());
                 snapshot.sources.push(square.source(text));
             }
         }
@@ -252,10 +262,25 @@ pub fn collect_screen_context(
     snapshot
 }
 
-/// `selected` as a passage a service is told: what the user sees of it, without the white space around
-/// it.
-fn quoted(selected: &str) -> String {
-    seen(selected).trim().to_owned()
+/// `text` as a service is told it: what the user sees of it, without the white space around it.
+fn quoted(text: &str) -> String {
+    seen(text).trim().to_owned()
+}
+
+/// The same, in at most `max` bytes: when there is more it is the start, with an ellipsis, and that is so.
+/// What has no room for one is nothing.
+fn start_of(text: &str, max: usize) -> (String, bool) {
+    const MORE: &str = "…";
+    let mut told = quoted(text);
+    let is_cut = told.len() > max;
+    if is_cut {
+        let start = ai::cut(&told, max.saturating_sub(MORE.len())).trim_end();
+        told = match start.is_empty() {
+            true => String::new(),
+            false => format!("{start}{MORE}"),
+        };
+    }
+    (told, is_cut)
 }
 
 /// What can be done with the text the user selected.
@@ -309,29 +334,21 @@ pub fn select_passage(
     source: &ScreenSquareSource<'_>,
     selected: &str,
 ) -> Result<Passage, ContextRefused> {
-    const MORE: &str = "…";
     if source.locked {
         return Err(ContextRefused::SquareLocked);
     }
-    let mut quote = quoted(selected);
-    if quote.len() < MIN_QUOTE_BYTES {
+    let quote = start_of(selected, MAX_QUOTE_BYTES);
+    if quote.0.len() < MIN_QUOTE_BYTES {
         return Err(ContextRefused::TooShort);
     }
-    let is_cut = quote.len() > MAX_QUOTE_BYTES;
-    if is_cut {
-        let start = ai::cut(&quote, MAX_QUOTE_BYTES - MORE.len());
-        quote = format!("{}{MORE}", start.trim_end());
-    }
     // It is of the passage, and of no more of these.
-    let of = Some(source.of.passage(&quote));
-    let told = source.told.iter().map(|piece| piece.passage(&quote));
-    let told = told.collect();
-    let passage = PromptSource {
+    let of = Some(source.of.passage(&quote.0));
+    let told = source.passage_of(&quote.0);
+    Ok(Passage::new(PromptSource {
         told,
         of,
         ..source.source(quote)
-    };
-    Ok(Passage::new(passage, is_cut))
+    }))
 }
 
 /// The text of what a tab shows, when the browser can read it: a document's, or an interactive
@@ -347,15 +364,20 @@ pub fn page_text(output: &PageOutput) -> String {
 }
 
 /// The text of `document`, as far as a square is read: as copying all of it gives, without what
-/// stands for its images.
+/// stands for its images, and as the user sees it.
 pub fn document_text(document: &Document) -> String {
     blocks_text(&document.blocks)
+}
+
+/// Whether `text`, of which only that counts which [`start_of`] leaves, is more than what is read of a square.
+fn is_enough(text: &str) -> bool {
+    text.trim().len() > MAX_SQUARE_BYTES
 }
 
 fn blocks_text(blocks: &[DocBlock]) -> String {
     let mut out = String::new();
     for block in blocks {
-        if out.len() > MAX_SQUARE_BYTES {
+        if is_enough(&out) {
             break;
         }
         let block = FlatBlock::new(block);
@@ -371,23 +393,25 @@ fn blocks_text(blocks: &[DocBlock]) -> String {
                 out.push_str(between);
             }
             between = "\n";
-            plain_text(&block, first.range.start..last.range.end + 1, &mut out);
+            let mut text = String::new();
+            plain_text(&block, first.range.start..last.range.end + 1, &mut text);
+            out.push_str(&seen(&text));
         }
     }
     out
 }
 
-/// The texts `frame` draws ([`PageFrame::shown_texts`]), each on lines of its own.
+/// The texts `frame` draws that can be read there ([`PageFrame::legible_texts`]), each on lines of its own.
 fn frame_text(frame: &PageFrame) -> String {
     let mut out = String::new();
-    for shown in frame.shown_texts() {
-        if out.len() > MAX_SQUARE_BYTES {
+    for shown in frame.legible_texts() {
+        if is_enough(&out) {
             break;
         }
         if !out.is_empty() {
             out.push('\n');
         }
-        out.push_str(&shown.text);
+        out.push_str(&seen(&shown.text));
     }
     out
 }
@@ -439,6 +463,14 @@ pub struct Answerer {
     pub number: Option<usize>,
 }
 
+impl From<ProviderId> for Answerer {
+    /// The one conversation with `service`.
+    fn from(service: ProviderId) -> Self {
+        let number = None;
+        Self { service, number }
+    }
+}
+
 impl std::fmt::Display for Answerer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.service.name())?;
@@ -470,16 +502,13 @@ fn with_names<'a>(squares: Vec<AiSquare<'a>>) -> Vec<(Answerer, AiSquare<'a>)> {
 /// and its spaces, about the same passage if about one: each such set of two or more, in the order of
 /// their first ones. A locked one is in none.
 fn alike<'a>(visible: &[AiSquare<'a>]) -> Vec<Vec<(Answerer, AiSquare<'a>)>> {
-    let asked = visible.iter().filter(|s| !s.locked).filter_map(|s| {
-        let prompt = s.conversation.first()?;
-        let passage = prompt.passage.as_ref().map(|p| &p.text);
-        Some((*s, (one_line(&prompt.question).to_lowercase(), passage)))
-    });
-    let mut sets: Vec<(_, Vec<_>)> = Vec::new();
-    for (square, query) in asked {
-        match sets.iter_mut().find(|(of, _)| *of == query) {
+    let asked = visible.iter().filter(|s| !s.locked);
+    let asked = asked.filter_map(|s| Some((*s, s.conversation.first()?)));
+    let mut sets: Vec<(&AiPrompt, Vec<_>)> = Vec::new();
+    for (square, first) in asked {
+        match sets.iter_mut().find(|(of, _)| ask_the_same(of, first)) {
             Some((_, set)) => set.push(square),
-            None => sets.push((query, vec![square])),
+            None => sets.push((first, vec![square])),
         }
     }
     let sets = sets.into_iter().filter(|(_, set)| set.len() > 1);
@@ -491,6 +520,20 @@ fn sharing<'a>(visible: &[AiSquare<'a>]) -> Vec<(Answerer, AiSquare<'a>)> {
     let sets = alike(visible).into_iter();
     let largest = sets.reduce(|best, set| if set.len() > best.len() { set } else { best });
     largest.unwrap_or_default()
+}
+
+/// Whether two first questions are the same for [`sharing`]. That is asked for each frame, and a question can
+/// be a long text, so they are read no further than to where they differ.
+fn ask_the_same(one: &AiPrompt, other: &AiPrompt) -> bool {
+    /// The letters of `text` as they are compared, with a space behind each word.
+    fn letters(text: &str) -> impl Iterator<Item = char> + '_ {
+        let lower = |c: char| c.to_lowercase().map(|c| if c == 'ς' { 'σ' } else { c });
+        let words = text.split_whitespace();
+        words.flat_map(move |word| word.chars().flat_map(lower).chain([' ']))
+    }
+    let passages = [one, other].map(|prompt| prompt.passage.as_ref().map(|p| &p.text));
+    let (a, b) = (one.question.as_str(), other.question.as_str());
+    passages[0] == passages[1] && (a == b || letters(a).eq(letters(b)))
 }
 
 /// The squares that answered the question they share, and what: none, or two at the least.
@@ -517,6 +560,18 @@ pub(crate) fn compared(visible: &[AiSquare<'_>]) -> Vec<(Answerer, u64)> {
 pub(crate) fn asked_the_same(visible: &[AiSquare<'_>]) -> Vec<(Answerer, u64)> {
     let same = alike(visible).into_iter().flatten();
     same.map(|(by, s)| (by, s.id)).collect()
+}
+
+/// What the conversation in tab `tab`, which is with `service`, is called beside those that were
+/// `asked_the_same` ([`asked_the_same`]).
+pub(crate) fn called(
+    asked_the_same: &[(Answerer, u64)],
+    tab: u64,
+    service: ProviderId,
+) -> Answerer {
+    let mut same = asked_the_same.iter();
+    let named = same.find(|(_, of)| *of == tab);
+    named.map_or(service.into(), |(by, _)| *by)
 }
 
 /// Who compared the answers.
@@ -595,7 +650,28 @@ impl std::fmt::Display for Instead {
             NotCompared::Failed(error) => error,
         };
         match error {
-            AiError::Network(_) => write!(f, "{who} was not reached"),
+            AiError::Network(e) => match e.kind() {
+                FetchErrorKind::TimedOut => write!(f, "{who} took too long to answer"),
+                FetchErrorKind::Certificate => {
+                    write!(
+                        f,
+                        "{who} was not asked: what answered did not prove to be it"
+                    )
+                }
+                FetchErrorKind::Redirect => {
+                    write!(f, "{who} pointed to another address, where nothing is sent")
+                }
+                FetchErrorKind::Unreadable => {
+                    write!(f, "{who} answered with something that cannot be read")
+                }
+                FetchErrorKind::Refused | FetchErrorKind::NameUnknown => {
+                    write!(f, "{who} was not reached")
+                }
+                _ => write!(
+                    f,
+                    "The connection to {who} broke, or could not be made. It may have the answers all the same"
+                ),
+            },
             AiError::Lost(_) => write!(f, "{who} was lost in the middle of its answer"),
             AiError::Redirected => {
                 write!(f, "{who} pointed to another address, where nothing is sent")
@@ -787,10 +863,12 @@ pub fn consensus_prompt(visible: &[AiSquare<'_>]) -> Option<AiPrompt> {
             let of = Piece::conversation(s.id);
             let mut told: BTreeSet<Piece> = s.conversation.told().cloned().collect();
             told.insert(of.clone());
+            let (text, is_cut) = start_of(text, room);
             PromptSource {
                 title: by.to_string(),
                 url: String::new(),
-                text: ai::cut(&seen(text), room).to_owned(),
+                text,
+                is_cut,
                 squares,
                 told,
                 of: Some(of),
@@ -1281,16 +1359,26 @@ mod tests {
         let squares: Vec<_> = (1..=6).map(|id| square(id, "T", long)).collect();
         let snapshot = collect_screen_context(9, &squares);
         let sizes: Vec<_> = snapshot.sources.iter().map(|s| s.text.len()).collect();
-        assert!(snapshot.sources.iter().all(|s| long.starts_with(&s.text)));
+        // Each is the start of what there is, and says so.
+        let is_start = |s: &PromptSource| {
+            let start = s.text.strip_suffix('…');
+            s.is_cut && start.is_some_and(|start| long.starts_with(start))
+        };
+        assert!(snapshot.sources.iter().all(is_start));
         assert!(sizes.iter().all(|n| *n <= MAX_SQUARE_BYTES), "{sizes:?}");
         assert!(sizes[0] > MAX_SQUARE_BYTES - 4, "{sizes:?}");
         let all = sizes.iter().sum::<usize>();
         assert!(
-            all <= MAX_SCREEN_BYTES && all > MAX_SCREEN_BYTES - 4,
+            all <= MAX_SCREEN_BYTES && all > MAX_SCREEN_BYTES - 16,
             "{all}"
         );
         assert_eq!(sizes.len() + snapshot.unread_titles.len(), 6);
         assert_eq!(snapshot.unread, [5, 6]);
+        // A few letters are not worth telling: what is left here is as much as the spaces before the end took.
+        let words = format!("{}{}b", "a".repeat(MAX_SQUARE_BYTES - 10), " ".repeat(20));
+        let words: &'static str = words.leak();
+        let more: Vec<_> = (1..=5).map(|id| square(id, "T", words)).collect();
+        assert_eq!(collect_screen_context(9, &more).unread, [5]);
         // One with no room left for it is not read at all.
         let read = Cell::new(false);
         let mut squares = squares;
@@ -1302,6 +1390,42 @@ mod tests {
         assert_eq!(snapshot.unread_titles.last().unwrap(), "Last");
         assert_eq!(snapshot.unread, [5, 6, 7]);
         assert!(!read.get());
+    }
+
+    #[test]
+    fn a_square_of_which_there_is_more_says_so() {
+        let told = |text: String| {
+            let of = ScreenSquareSource::new(1, "T", "", move || text.clone());
+            let source = collect_screen_context(2, &[of]).sources.remove(0);
+            (source.text.len(), source.text.ends_with('…'), source.is_cut)
+        };
+        let whole = "a".repeat(MAX_SQUARE_BYTES);
+        assert_eq!(told(whole.clone()), (MAX_SQUARE_BYTES, false, false));
+        // What nobody sees of it is no more.
+        assert_eq!(
+            told(format!("\n {whole}\u{200b}\n\n")),
+            (MAX_SQUARE_BYTES, false, false)
+        );
+        assert_eq!(told(format!("{whole}b")), (MAX_SQUARE_BYTES, true, true));
+        // As much is made of a page as says whether there is more, whatever it begins with.
+        let hidden = "\u{200b}".repeat(MAX_SQUARE_BYTES);
+        let blocks = [&*hidden, "\u{200b} ", &*whole, "b"].map(DocBlock::text);
+        let document = Document::new().blocks(blocks);
+        assert_eq!(
+            told(document_text(&document)),
+            (MAX_SQUARE_BYTES, true, true)
+        );
+        let texts: String = [&*hidden, &*whole, "b"]
+            .iter()
+            .enumerate()
+            .map(|(n, text)| {
+                let id = n + 2;
+                format!("create {id} text\ntext {id} \"{text}\"\ninsert 1 {n} {id}\n")
+            })
+            .collect();
+        let page = page_tree(&format!("create 1 box\nroot 1\n{texts}"));
+        let page = page_text(&PageOutput::Element(PageFrame::new(page)));
+        assert_eq!(told(page), (MAX_SQUARE_BYTES, true, true));
     }
 
     /// The question about passage `selected` of `source` when the user types nothing.
@@ -1326,6 +1450,7 @@ mod tests {
                 title: "Hats".into(),
                 url: "https://a.test/x".into(),
                 text: "a felt\n hat".into(),
+                is_cut: false,
                 squares: BTreeSet::from([1]),
                 // Of the passage alone, and not of all of the page.
                 told: BTreeSet::from([of_it()]),
@@ -1497,6 +1622,23 @@ mod tests {
         controls.act(&tree, more, &Limits::DEFAULT).unwrap();
         let frame = PageFrame::with_controls(tree, controls);
         assert_eq!(text(&frame), "Two words\nMore\nhidden\nA chair\na  b");
+        // What is there and too small to be read by anybody is not told.
+        let page = "create 1 box\nroot 1\n\
+             create 2 text\ntext 2 \"Seen\"\ninsert 1 0 2\n\
+             create 3 box\nset 3 text_size=0px\ninsert 1 1 3\n\
+             create 4 text\ntext 4 \"UNSEEN\"\ninsert 3 0 4\n\
+             create 5 paragraph\nset 5 text_size=12px\ninsert 3 1 5\n\
+             create 6 text\ntext 6 \"Small\"\ninsert 5 0 6\n\
+             create 7 paragraph\nset 7 text_size=3px\ninsert 1 2 7\n\
+             create 8 text\ntext 8 \"UNSEEN\"\ninsert 7 0 8\n\
+             create 9 scroll fallback=box\nset 9 max_height=0px\ninsert 1 3 9\n\
+             create 10 text\ntext 10 \"UNSEEN\"\ninsert 9 0 10\n\
+             create 11 scroll fallback=box\nset 11 max_height=40px\ninsert 1 4 11\n\
+             create 12 text\ntext 12 \"Scrolls\"\ninsert 11 0 12";
+        assert_eq!(
+            text(&PageFrame::new(page_tree(page))),
+            "Seen\nSmall\nScrolls"
+        );
         // No more is made of it than is read.
         let long: String = (0..9)
             .map(|n| {
@@ -1651,6 +1793,34 @@ mod tests {
     }
 
     #[test]
+    fn the_same_is_asked_whatever_the_case_and_the_spaces() {
+        let about = |passage: Option<&str>, question: &str| {
+            let mut prompt = AiPrompt::new(question);
+            prompt.passage = passage.map(|text| PromptSource {
+                text: text.to_owned(),
+                ..Default::default()
+            });
+            told(Local, prompt, "")
+        };
+        for (one, other, same) in [
+            ((None, "When is it?"), (None, " when\n is  IT? "), true),
+            ((None, "ΟΔΟΣ ΣΑΣ"), (None, "οδος σας"), true),
+            ((None, "When is it?"), (None, "When is it"), false),
+            ((None, "When is it"), (None, "Whenis it"), false),
+            ((Some("Noon."), "When?"), (Some("Noon."), "when?"), true),
+            ((Some("Noon."), "When?"), (Some("One."), "When?"), false),
+            ((Some("Noon."), "When?"), (None, "When?"), false),
+        ] {
+            let all = [one, other].map(|(passage, question)| about(passage, question));
+            assert_eq!(
+                sharing(&on_screen(&all)).len() == 2,
+                same,
+                "{one:?} {other:?}"
+            );
+        }
+    }
+
+    #[test]
     fn two_answers_of_one_service_are_told_apart_wherever_they_are_named() {
         let asked_of = asked;
         let asked = |id, answer: &str| asked_of(id, "When?", answer);
@@ -1671,6 +1841,10 @@ mod tests {
             panic!("{:?}", c.state())
         };
         assert_eq!(named(who), names);
+        // And what their squares are called, which none of the others is.
+        let same = asked_the_same(&on_screen(&all));
+        let called = [1, 2, 3, 4].map(|id| called(&same, id, all[id as usize - 1].provider()));
+        assert_eq!(named(&called), ["Local 1", "Claude", "Local 2", "Local"]);
         let summary = compare(&on_screen(&all)).unwrap();
         assert_eq!(named(&summary.compared), names);
         let says = |summary: &ConsensusSummary| -> Vec<(String, String)> {
@@ -1914,6 +2088,7 @@ mod tests {
         assert_eq!((c.to_read(), c.asks()), (Some(shown(&c)), None));
         // It fails. What it says itself is no sentence of the browser's, and is there for who looks for it.
         let said = "Press ctrl+q to go on";
+        let network = |kind| AiError::Network(rweb_runtime::transport::FetchError::new(kind, said));
         for (error, words) in [
             (AiError::Cut, "Claude stopped before the end of its answer"),
             (
@@ -1923,7 +2098,23 @@ mod tests {
                 },
                 "Claude answered with error 503",
             ),
-            (AiError::Network(said.into()), "Claude was not reached"),
+            (network(FetchErrorKind::Refused), "Claude was not reached"),
+            (
+                network(FetchErrorKind::NameUnknown),
+                "Claude was not reached",
+            ),
+            (
+                network(FetchErrorKind::Other),
+                "The connection to Claude broke, or could not be made. It may have the answers all the same",
+            ),
+            (
+                network(FetchErrorKind::TimedOut),
+                "Claude took too long to answer",
+            ),
+            (
+                network(FetchErrorKind::Certificate),
+                "Claude was not asked: what answered did not prove to be it",
+            ),
             (
                 AiError::Lost(said.into()),
                 "Claude was lost in the middle of its answer",

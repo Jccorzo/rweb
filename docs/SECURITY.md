@@ -431,7 +431,8 @@ Connecting ahead), and resumes TLS sessions. What each costs and shows:
   whether it was revoked, as for any connection. The page with the link learns nothing: it is
   not told that a connection was opened, nor how that went.
 - **When it is not done.** For an address typed whose origin no tab of the window has shown, for
-  a link the policy does not let go there in this browser, from a tab behind another, for a link
+  a link the policy does not let go there in this browser, for a link in an answer of an
+  [AI service](#ai-services), from a tab behind another, for a link
   that is only in view, and past the bounds (at most 4 waiting, 12 in a minute, one in a minute
   to an origin). So showing links is not enough for a page to make the browser connect: the
   pointer has to rest on one, though a page can put one where the pointer is likely to be, and a
@@ -491,92 +492,148 @@ attributes, never the value of an `HttpOnly` cookie.
 
 ## AI services
 
-The browser asks AI services itself ([`BROWSER.md`](BROWSER.md#search-and-ai-services)): no page,
-guest module or web view takes part.
+The browser asks AI services itself ([`BROWSER.md`](BROWSER.md#search-and-ai-services)): no page, guest
+module or web view takes part.
+
+**Nothing is asked by itself.**
+
+- A request goes to a service when the user has that done and at no other time: with Enter in the composer,
+  in the address field or in a conversation, with Try again or a reload there, with a button of a badge,
+  with the one that looks for a selected passage, and with the one that has a service compare answers. After
+  a failure nothing is asked again unless they do it. A window from which nobody asked an AI service has no
+  network for them.
+- A press has a service asked only where the user saw that it does. The presses that follow a click at its
+  place are for what that was on, and do nothing to what came there, as with a double click. And a button that
+  asks an AI service again, or has one compare answers, takes no press before it was there for half a second,
+  with what is said of it (`rweb_browser::press`).
+- What is typed in the composer or in the address field goes to nobody before Enter: no suggestions are asked
+  for, and a connection is made ahead only for what is an address in the address field, never for a word that
+  is looked for. The results of a search ask it for nothing more by themselves either: nothing is fetched
+  ahead for a link in them (`Tabs::may_go_with`). Text that begins with a scheme goes to no search unless the
+  user says so, for the rest of a URL can hold what signs the user in.
+- Who gets what stands there before each of these, and of an AI service whether that is over the internet or
+  on this computer: that goes by the address it is asked at. What goes with a question is said from the same
+  count as the request is made of.
 
 **Keys.**
 
-- A key is looked up when a request is made (`SecretLookup`; the process's environment by default)
-  and goes in one header of that request, never in a URL or a body. It is not stored anywhere else.
-  The composer, the address field and the popover of a badge look it up too, to say whether there is one,
-  and keep nothing of it.
-- It goes to the address of its own service only. An address is `https`, or plain `http` to a loopback
-  host; there is no way to make one that is neither (`Endpoint`), and the native fetcher refuses it
-  again. A redirect is not followed, to another origin or within the same: it is an error.
+- A key is looked up when a request is made (`SecretLookup`; the process's environment by default) and goes
+  in one header of that request, never in a URL or a body. It is not stored anywhere else. Wherever the
+  browser says that a service lacks its key it is looked up too, and nothing of it is kept.
+- It goes to the address of its own service only. An address is `https`, or plain `http` to a loopback host;
+  there is no way to make one that is neither (`Endpoint`), and the native fetcher refuses it again. A
+  redirect is not followed, to another origin or within the same: it is an error.
 - The requests go through a fetcher with no cookie jar, on connections of their own.
-- No `Debug` output, error, document or devtools entry holds a key. A service can repeat a part of a
-  key it did not take, with any status and also in the stream of an answer. So what it says with a
-  401 is not kept at all, and of any other error a word with four characters of the key running is left
-  out, after the characters that nobody sees.
+- No `Debug` output, error, document or devtools entry holds a key. A service can write the key it got, or a
+  part of one it did not take, so it is taken out before anything else has the text. In an answer an
+  ellipsis stands for each place where all of the key is, also with characters between its own that nobody
+  sees or that only set it in another type, and what came last waits while the key can begin with it. A part
+  of the key stays, for it could be of any word, and so does one that a service writes in another form, as
+  backwards or in Base64: the browser cannot know it for the key. What a service says with a 401 is not kept
+  at all, and of any other error a word with four characters of the key running is left out, after the
+  characters that nobody sees.
+- The address of a service that the user sets can have a password or a key in it too. When it cannot be used,
+  what is printed names its site at the most (`ConfigError`).
 - A guest module cannot read it: it has no access to the host's environment.
 
 **What goes to a service.**
 
-- A locked square is never read. The rule is where the text is taken (`ScreenSquareSource`), before
-  the function that gives the text is called, and holds for what goes with a question, for a passage
-  the user selected and for the comparison of answers.
-- A conversation shows some of what it was told of other squares, and its answers can say any of it. So
-  it is locked for as long as one of those is, and so is a conversation that was told of it in turn: no
-  other service gets anything of them.
-- The results of a web search for a passage the user selected have that passage, in their address and in what
-  they show. They are locked with its square too, also when the user locks that only later or closes it: these
-  results and their other pages, of whatever search and in whatever tab (`Tabs::is_off_limits`). The search
-  that was asked has the passage by then.
-- Text that was read for a question before the square was locked stays in that conversation, and its
-  own service gets it again with each later question. A service that is not known to have it does not
-  get it any more, as when the question waited for a key or its request failed: neither that question
-  nor a later one is asked then (`AskRefused::Locked`). A new conversation has none of it.
-- A page can have text that the user does not see and that tells the service something. What the page
-  does not draw (what is closed, what stands for an image) is not read. What it draws where the user
-  does not look, or in the colour of what is behind it, is.
-- Of a page's address the query and the fragment stay here: they can hold what signs the user in.
+- From the composer and the address field only what the user typed goes; from a badge the words of a search,
+  or the first question of a conversation with the passage it is about. A web search gets the words in the
+  address of its results, which open as any page does, with the cookies of that site. A question typed in a
+  conversation goes with everything asked and answered there before, with the passage that waits there, and
+  with the text of the squares beside it whose chips say that they go along.
 - Over the internet nothing of an open page goes that the user did not pick for that conversation: whole,
   with its chip, or a passage of it, which they selected and asked about. The rule is applied when a square
   is read and again when the request is made (`Tabs::ask`), and goes by the address the request goes to. A
   pick is of the page that was there, and not of what the square shows later. A conversation that was told
-  of a page that is not picked does not go either. What is picked goes whole, also what only this user may
-  see.
-- To a service on this computer the text of each open square goes that is not left out. The one asked when
-  the user names none is such a service.
+  of a page that is not picked does not go either. What is picked goes with all its text, also what is not on
+  screen and what only this user may see, from its beginning up to a bound.
+- To a service on this computer the text of each other square on screen goes with a question that is typed
+  in its conversation, unless the user leaves that square out. The one asked when they name none is such a
+  service, unless they configured another.
 - A passage the user selected and asks about is picked by that, for every service and by itself: it goes
   though the chip of its page is off, over the internet or on this computer, and nothing else of the page
   goes with it. Only a lock keeps it back.
-- What a service was told stays in its conversation, and it gets that again with each question. A line below
-  the field says so, with the page, when nothing of that goes along any more.
-- The service that compares answers gets those answers and the passage they are about, if any. An answer can
-  say what a page said that its service was told of, and a service on this computer is told of pages the user
-  did not pick. So where the comparing service is over the internet, the line beside its button names those
-  pages and conversations, three at the most and how many more, with those that are called the same counted:
-  "The answer of Local can quote shop.test/orders." (`Tabs::to_compare`). What counts is what went with the
-  question that is answered, also as a passage or through another conversation; not named is what the user
-  picked for a conversation over the internet that is compared too. The press on the button is the pick. It
-  sends what the line says or nothing: when another answer or another page is among that by then, nobody is
-  asked (`Tabs::ask_to_compare`).
+- A service that is told of a page gets its host and path as its title, never what the page calls itself,
+  and its address without the query and the fragment: they can hold what signs the user in.
+- A page can have text that the user does not see and that tells the service something. What the page does not
+  draw (what is closed, what stands for an image) is not read, nor text of no size, or in a box of none. The
+  characters that show nothing (such as those that turn a text round or fill the place of a letter) and
+  control characters that are no white space are taken out of what a service is told: a page's text, its
+  address, a passage, the user's own question, which they may have pasted, the answers that are compared, and
+  what goes to a web search, also from the address of the results of another. A joiner stays between two
+  characters of a script that is written with them, or of a sign made of several, and nowhere else. What a
+  page draws where the user does not look, or in the colour of what is behind it, is read.
+- What went to a service is with that service: no lock, no chip and no closed square takes it back. It stays
+  in the conversation, which sends it again with each question. A line below the field says so, with the
+  page, when nothing of that goes along any more. A new conversation has none of it. The browser writes
+  nothing of a conversation to the disk. What was said in it goes with its tab, but for what another
+  conversation was told of it.
+
+**The lock.**
+
+- A locked square is never read. The rule is where the text is taken (`ScreenSquareSource`), before the
+  function that gives the text is called, and holds for what goes with a question, for a passage the user
+  selected and for the comparison of answers. Nothing of it goes to a web search either.
+- A conversation shows some of what it was told of other squares, and its answers can say any of it. So it
+  is locked for as long as one of those is, wherever that one is and also once it was closed
+  (`Desks::is_locked`), and so is a conversation that was told of it in turn: no other service gets anything
+  of them, and their answers are compared with none.
+- Text that was read for a question before the square was locked stays in that conversation, and its own
+  service gets it again with each later question. A service that is not known to have it does not get it any
+  more, as when the question waited for a key or its request failed: neither that question nor a later one
+  is asked then (`AskRefused::Locked`). That a service is not known to have it does not say that it has not,
+  and nor does the browser: where a request went out the chip says that the service may have it (`Has`).
+- A passage that waits for a question stays where it waits once its square is locked, and the question goes
+  without it.
 - Of a locked square, and of a conversation that was told of one, nothing goes from its badge either: not
   the words of a search to another search, nor a question to another service (`Tabs::go_elsewhere`).
-- A search is told of what was typed, pasted or selected, or stands in the address of other results, only what
-  the user sees. A question to an AI service has nothing else either.
-- What is typed in the composer or in the address field goes to nobody before Enter: no suggestions are
-  asked for, and a connection is made ahead only for what is an address, never for a word that is looked
-  for. Text that begins with a scheme goes to no search unless the user says so, for the rest of a URL can
-  hold what signs the user in.
+- The results of a search for a selected passage have its words in their address and in their text. So they are
+  off limits while the square of the passage is locked, or one that its conversation was told of: their words go
+  to no other search, and their text goes with no question. That holds for whatever the tab shows of the
+  search's site (`Tabs::is_off_limits`), back and forward too, until the user types a search of their own there;
+  and for the results for that passage in any other tab, of whatever search and however the user came there. The
+  search that was asked has the passage by then. A page of another site that was found with the words is not
+  locked for them.
+- Where a link leads can say what the square held. So another square that a link of a locked one opens in is
+  locked too, before anything loads there (`Tabs::follow`).
+- In a conversation that the user locked itself they go on asking: its service said and heard all of it.
+- A square that the user has a conversation leave out counts there as a locked one does, for its text as a
+  whole: so does another conversation that was told of it, and a question that waits with it is not asked.
+  It is for that one conversation, and those opened from it to go on.
+
+**Answers that are compared.** The browser compares them on this computer. A service that is asked to gets
+those answers, the question and the passage they are about, if any. An answer can say what a page said that
+its service was told of, and a service on this computer is told of pages the user did not pick. So where the
+comparing service is over the internet, the line beside its button names those pages and conversations,
+three at the most and how many more, with those that are called the same counted: "The answer of Local can
+quote shop.test/orders." (`Tabs::to_compare`). What counts is what went with the question that is answered,
+also as a passage or through another conversation; not named is what the user picked for a conversation over
+the internet that is compared too. The press on the button is the pick. It sends what the line says or
+nothing: when another answer or another page is among that by then, nobody is asked (`Tabs::ask_to_compare`).
+Nor is anybody where one of the answers was told of a square that one of these conversations leaves out.
 
 **What comes back** is as little trusted as a page.
 
-- A page's text can tell a service to do something. All of it, a passage the user selected too, goes
-  between marks that occur nowhere else in what is sent with it, called data and not the user's words;
-  the browser puts nothing of a page in the question outside them (`AiPrompt`). The same holds for the
-  answers that go to a service to be compared. **This does not stop every service from following it**,
-  so an answer is only ever text: nothing the browser does is started by one.
-- An image in an answer is not loaded, as its URL could tell another site what the service was told: it
-  is a link the user can follow. A link leads only to an absolute address the browser opens. HTML is
-  text. Even the name of a link's host can say something, so nothing may be fetched or connected
-  ahead for a link of an answer, which is for the window to keep.
+- A page's text can tell a service to do something. All of it, a passage the user selected too, goes between
+  marks that occur nowhere else in what is sent with it, called data and not the user's words; the browser
+  puts nothing of a page in the question outside them (`AiPrompt`). The same holds for the answers that go
+  to a service to be compared. **This does not stop every service from following it**, so an answer is only
+  ever text: nothing the browser does is started by one.
+- An image in an answer is not loaded, as its URL could tell another site what the service was told: it is a
+  link the user can follow. HTML is text.
+- A link leads only to an absolute address the browser opens. Even the name of its host can say something, so
+  nothing is fetched or connected ahead for it (`Tabs::may_go`), and the window shows where it leads, whatever
+  the answer calls it, before the user follows it. A press on one whose address did not show opens nothing and
+  has it shown, also when the service changed it under the pointer. It opens in a square of its own, as a link
+  on another site's page does: without `SameSite=Strict` cookies.
 - An answer is read within bounds: one event, one answer, how deep its Markdown nests.
 - What a service says of an error is on one short line in the developer tools of its tab. What the user is
   told beside a conversation is in the browser's own words, which go by the kind of the error
   (`Standing::says`), so no service can put a sentence there. In the document the browser says only who
-  answers a question: the headings of an answer are below those of the questions.
+  answers a question. Each question, a long one too, begins with a heading of a level that no heading of an
+  answer has, so an answer cannot show one that the user did not ask, nor who answers it.
 
 ## The HTML fallback
 

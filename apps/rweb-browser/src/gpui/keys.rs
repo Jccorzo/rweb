@@ -796,7 +796,7 @@ impl BrowserWindow {
 
     /// Whether the page of the active tab can be loaded again, or its service asked again by that.
     fn can_reload(&self) -> bool {
-        self.active().can_reload()
+        self.tabs.can_reload(self.active_id())
     }
 
     /// Whether that page asks the user for something.
@@ -842,6 +842,7 @@ impl BrowserWindow {
     ) -> bool {
         self.key_now = KeyNow::default();
         self.tip_sent_away(cx);
+        self.note_told_links();
         if menu_has_focus(&event.context_stack) {
             return false;
         }
@@ -910,9 +911,9 @@ impl BrowserWindow {
 
     /// A key went down in the window: the first listener there hears of it, after what
     /// [`BrowserWindow::key_first`] made of it and before all others. It does what waited for it unless the
-    /// key was down before, or else what the page bound it to, or what [`LEFT_TO_PAGES`] does. Not every platform says of a press that it is
-    /// a repetition: there it is one until some key is released, or no longer came. On macOS, which says so, no
-    /// release of a key is told while command is held.
+    /// key was down before, or else what the page bound it to, or what [`LEFT_TO_PAGES`] does. Not every
+    /// platform says of a press that it is a repetition: there it is one until some key is released, or no
+    /// longer came. On macOS, which says so, no release of a key is told while command is held.
     pub(super) fn key_down(
         &mut self,
         event: &KeyDownEvent,
@@ -986,7 +987,16 @@ impl BrowserWindow {
             Some(Layer::Overlay(_)) => self.set_overlay(None, cx),
             Some(Layer::Find) => self.close_find(cx),
             Some(Layer::Comparison) => self.compare_answers(cx),
-            Some(Layer::Address) => self.end_typing(self.active_id()),
+            Some(Layer::Address) => {
+                let id = self.active_id();
+                let ui = self.ui.get(&id);
+                let has_keys = ui.is_some_and(|ui| has_focus(&ui.url, window, cx));
+                self.end_typing(id);
+                // A button that they went to stays where they are.
+                if has_keys {
+                    self.leave_address(id, window, cx);
+                }
+            }
         }
         cx.notify();
         true
@@ -1354,6 +1364,21 @@ impl BrowserWindow {
         })
     }
 
+    /// The address field of square `id` closes with nothing opened. In a conversation the user goes on with
+    /// the question they were typing. Elsewhere nothing has the focus then.
+    pub(super) fn leave_address(
+        &mut self,
+        id: TabKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.ui.get(&id).is_some_and(|ui| ui.question.is_some()) {
+            self.refocus = true;
+        } else {
+            self.take_focus(&self.focus.clone(), window, cx);
+        }
+    }
+
     /// Moves the focus to `to`: the one way the window itself does. A press moves it by itself.
     pub(super) fn take_focus(
         &mut self,
@@ -1373,16 +1398,15 @@ impl BrowserWindow {
     /// place of what was.
     pub(super) fn end_composition(&self, window: &mut Window, cx: &mut Context<Self>) {
         let mut fields: Vec<_> = self.ui.values().map(|ui| ui.url.clone()).collect();
-        let questions = self.ui.values().filter_map(|ui| ui.question.as_ref());
-        fields.extend(questions.map(|q| q.field.clone()));
         fields.push(self.find_input.clone());
         if let Some(field) = fields.iter().find(|f| has_focus(f, window, cx)) {
             field.update(cx, |s, cx| s.unmark_text(window, cx));
         }
-        if let Some(composer) = &self.composer
-            && has_focus(composer.field(), window, cx)
-        {
-            let field = composer.field().clone();
+        // Those of several lines.
+        let questions = self.ui.values().filter_map(|ui| ui.question.as_ref());
+        let mut fields: Vec<_> = questions.map(|q| q.field.clone()).collect();
+        fields.extend(self.composer.as_ref().map(|c| c.field().clone()));
+        if let Some(field) = fields.iter().find(|f| has_focus(f, window, cx)) {
             field.update(cx, |s, cx| s.unmark_text(window, cx));
         }
         for ui in self.ui.values() {
