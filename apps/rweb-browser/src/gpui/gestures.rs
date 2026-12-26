@@ -525,7 +525,7 @@ impl BrowserWindow {
             Over::Square { preview, .. } => Some(("drop-preview", *preview)),
             Over::Edge(edge) => Some(("edge-guide", bar_at(all, *edge).0)),
         };
-        let says = self.drag.says();
+        let says = self.drag.says(self.tabs.desks());
         let docks = self.drag.docks(self.tabs.desks());
         let going = docks.and_then(|tab| self.square_rect(tab, window));
         let label = |rect, other| label_in(rect, (SAID_WIDE_PX, SAID_PX), other);

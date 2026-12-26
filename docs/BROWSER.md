@@ -1049,8 +1049,9 @@ closed, web views shown and hidden, timers set, a search result loaded.
   and a mark shows where on the stage the tab will be if it is let go of now, and says what comes of it:
   near an edge of a square it goes on that side of it (`Left`, `Right`, `Above`, `Below`), and in the middle
   the two change places (`Swap`), or a tab from the bar has the square's place, which goes to the bar (`Take
-  its place`). On an empty stage it has all of it. A square that has to go because the stage is full is
-  faint meanwhile and says so itself: `Goes to the bar`. Where the tab comes in the very place of that one,
+  its place`). A narrow window says what is seen there: whether the tab comes above or below that square, or
+  takes its place, though that may stay on the stage. On an empty stage it has all of it. A square that has
+  to go because the stage is full is faint meanwhile and says so itself: `Goes to the bar`. Where the tab comes in the very place of that one,
   the one is said below the other, and the card lies over nothing that is said. While a
   tab comes from the bar, a square alone on the stage has a frame, to show where the tab can go. A square
   whose header is let go of over the bar is docked, and the bar says that, unless it is the only tab of its
