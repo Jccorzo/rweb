@@ -83,6 +83,8 @@ pub struct Trouble {
     pub server_said: Option<String>,
     /// Whether trying again can help.
     pub try_again: bool,
+    /// Whether nobody was asked yet: the button is there to load the page, and not to try that again.
+    pub not_yet: bool,
     /// Whether going back is offered as well, where there is somewhere to go back to: the user ended
     /// this load, and may not want the page at all.
     pub back: bool,
@@ -97,6 +99,7 @@ impl Trouble {
             sentence: sentence.into(),
             server_said: None,
             try_again: true,
+            not_yet: false,
             back: false,
             details: None,
         }
@@ -380,6 +383,22 @@ impl Trouble {
             back: true,
             ..Self::new("You stopped this page", sentence)
         }
+    }
+
+    /// The page at `address` is a search that an earlier run of the browser left on screen. A search is asked
+    /// for what the user asks it for, and not because the browser starts.
+    pub fn waits(address: &Address) -> Self {
+        let sentence = format!("{} is asked again when you load it.", address.host());
+        Self {
+            not_yet: true,
+            ..Self::new("This search was not repeated", sentence)
+        }
+    }
+
+    /// What the button says that loads the page, if one does.
+    pub fn button(&self) -> Option<&'static str> {
+        let says = if self.not_yet { "Load" } else { "Try again" };
+        self.try_again.then_some(says)
     }
 
     /// What the server said, as a line of its own: its words and not the browser's, so they are quoted.

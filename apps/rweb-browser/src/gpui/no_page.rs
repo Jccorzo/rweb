@@ -106,6 +106,7 @@ impl BrowserWindow {
             (PageView::Error(error), Some(address)) => Trouble::failed(address, error),
             (PageView::Crashed(reason), _) => Trouble::crashed(reason),
             (PageView::Blocked { url, reason }, _) => Trouble::blocked(url, reason),
+            (PageView::Blank, Some(address)) if tab.waits() => Trouble::waits(address),
             _ => return self.nothing_yet(id, window, cx),
         };
         self.trouble(id, trouble, window, cx)
@@ -235,14 +236,14 @@ impl BrowserWindow {
                 .border_color(colors.line_strong)
         };
         let mut buttons = Vec::new();
-        if trouble.try_again {
+        if let Some(says) = trouble.button() {
             let go = cx.listener(move |this, click, _, cx| {
                 // The first click of a double click may have stopped the load.
                 if !goes_on(click) {
                     this.navigate_with(id, cx, BrowserTab::reload);
                 }
             });
-            let again = button("page-retry", "Try again", first).on_click(go);
+            let again = button("page-retry", says, first).on_click(go);
             buttons.push(again.into_any_element());
         }
         if trouble.back && tab.history().can_go_back() {
@@ -425,9 +426,6 @@ impl BrowserWindow {
     fn next_look(&self, id: TabKey, cx: &App) -> Option<Duration> {
         let on_screen = self.tabs.desks().is_on_screen(id);
         let tab = self.tabs.tab(id).filter(|_| on_screen)?;
-        if let Some(conversation) = tab.conversation() {
-            return conversation.standing().says_more_in(self.waited(id, cx));
-        }
         let wait = tab.wait()?;
         let says_it = self.ui.get(&id).is_some_and(|ui| ui.shown.is_none());
         let words = wait.says_more_in().filter(|_| says_it);

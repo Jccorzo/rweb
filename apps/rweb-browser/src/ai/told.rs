@@ -32,12 +32,10 @@ enum What {
     Conversation,
     /// This passage of that. The user selected it, and it is no more than what it says.
     Passage(Box<What>, String),
-    /// A passage that the user selected there and looked for, as a page has it that shows the results of
-    /// that. It is not to be picked apart from the page: who picks that sees what the results are for.
-    LookedFor,
-    /// What a conversation was told of it in an earlier run of the browser. Of that there is no more than the
-    /// question the user typed then, and nobody knows any more what page it was: who picks the conversation
-    /// sees all there is.
+    /// What was told of it in an earlier run of the browser: to a conversation, of which there is no more than
+    /// the question the user typed then, or to a search, whose results are at an address that says what they are
+    /// for. Nobody knows any more what page it was of. Who picks the conversation or the page with that sees
+    /// all there is.
     Before,
 }
 
@@ -50,7 +48,6 @@ impl fmt::Debug for Piece {
             What::Page(url) => f.field("page", &url.split(['?', '#']).next().unwrap_or("")),
             What::Conversation => f.field("is", &"conversation"),
             What::Passage(_, text) => f.field("passage", text),
-            What::LookedFor => f.field("is", &"what was looked for"),
             What::Before => f.field("is", &"what was told before"),
         };
         f.finish()
@@ -70,14 +67,8 @@ impl Piece {
         Self { square, what }
     }
 
-    /// What the user selected in the square of tab `square` and looked for.
-    pub(crate) fn looked_for(square: u64) -> Self {
-        let what = What::LookedFor;
-        Self { square, what }
-    }
-
-    /// What a conversation was told of the square of tab `square` in an earlier run of the browser.
-    pub(super) fn before(square: u64) -> Self {
+    /// What was told of the square of tab `square` in an earlier run of the browser.
+    pub(crate) fn before(square: u64) -> Self {
         let what = What::Before;
         Self { square, what }
     }
@@ -88,7 +79,7 @@ impl Piece {
             What::Passage(of, _) => of,
             what => what,
         };
-        matches!(what, What::LookedFor | What::Before)
+        *what == What::Before
     }
 
     /// The passage `text` of it.
@@ -141,7 +132,7 @@ impl Piece {
         };
         match what {
             What::Page(url) => Some(url),
-            What::Conversation | What::Passage(..) | What::LookedFor | What::Before => None,
+            What::Conversation | What::Passage(..) | What::Before => None,
         }
     }
 }
@@ -152,14 +143,16 @@ impl AiConversation {
         self.service.stays_here()
     }
 
-    /// The user has `piece` go with the questions here. That is for this conversation alone.
-    pub(crate) fn pick(&mut self, piece: Piece) {
-        self.picked.insert(piece);
+    /// The user has `pieces` go with the questions here. That is for this conversation alone.
+    pub(crate) fn pick(&mut self, pieces: BTreeSet<Piece>) {
+        self.picked.extend(pieces);
     }
 
-    /// The user has nothing of square `square` go with them any more, whatever page of it they picked.
-    pub(crate) fn unpick(&mut self, square: u64) {
-        self.picked.retain(|piece| piece.square != square);
+    /// The user has nothing of square `square` go with them any more, whatever page of it they picked, nor
+    /// what they picked `with_it`.
+    pub(crate) fn unpick(&mut self, square: u64, with_it: &BTreeSet<Piece>) {
+        self.picked
+            .retain(|piece| piece.square != square && !with_it.contains(piece));
     }
 
     /// The tab `was`, which was closed, is had again as `now`: what is said here of the one is of the other.
@@ -191,7 +184,7 @@ impl AiConversation {
             What::Conversation => piece.square == own,
             What::Passage(..) => self.passages().any(|p| p.told.contains(piece)),
             What::Page(_) => false,
-            What::LookedFor | What::Before => true,
+            What::Before => true,
         };
         let is_picked = |piece: &Piece| self.picked.contains(piece) || is_its_own(piece);
         let mut pieces = pieces.into_iter();

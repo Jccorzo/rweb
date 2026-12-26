@@ -18,6 +18,7 @@
 //! A clone shares the entries with what it was made of until one of the two changes, so to take one
 //! costs next to nothing, and one taken before says by [`PartialEq`] whether anything was changed since.
 
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -26,6 +27,7 @@ use rweb_runtime::{PageId, TabId};
 use rweb_webview::surface::Scroll;
 
 use crate::address::Address;
+use crate::ai::Piece;
 
 /// The most entries a tab's history keeps (the oldest go first).
 pub const MAX_ENTRIES: usize = 100;
@@ -97,14 +99,18 @@ pub struct Entry {
     pub shown: Shown,
     /// What an earlier run left it at, as long as the page there did not come in this one.
     pub left: Option<Left>,
+    /// The passages of other squares that were looked for there: their words are in the address, and in
+    /// what the page says.
+    pub(crate) words: Arc<BTreeSet<Piece>>,
 }
 
 impl Entry {
-    fn new(address: Address) -> Self {
+    fn new(address: Address, words: Arc<BTreeSet<Piece>>) -> Self {
         Self {
             address,
             shown: Shown::Nothing,
             left: None,
+            words,
         }
     }
 
@@ -215,7 +221,7 @@ impl History {
     ) -> Self {
         let entry = |(address, place): (Address, Option<Place>)| {
             let left = address.clone();
-            let mut entry = Entry::new(address);
+            let mut entry = Entry::new(address, Arc::default());
             entry.left = Some(Left {
                 address: left,
                 place,
@@ -279,12 +285,14 @@ impl History {
         self.cursor
     }
 
-    /// Adds `address` after the current entry, dropping the entries forward of it.
+    /// Adds `address` after the current entry, dropping the entries forward of it. What was looked for
+    /// there goes along while that is on the same site.
     pub fn push(&mut self, address: Address) {
+        let words = self.words_at(None, &address);
         let keep = self.cursor.map_or(0, |c| c + 1);
         let entries = self.entries_mut();
         entries.truncate(keep);
-        entries.push(Entry::new(address));
+        entries.push(Entry::new(address, Arc::new(words)));
         let excess = entries.len().saturating_sub(MAX_ENTRIES);
         entries.drain(..excess);
         self.cursor = Some(entries.len() - 1);
@@ -294,8 +302,45 @@ impl History {
     /// one if there is none.
     pub fn replace(&mut self, address: Address) {
         match self.cursor {
-            Some(c) => self.entries_mut()[c] = Entry::new(address),
+            Some(c) => {
+                let entry = &mut self.entries_mut()[c];
+                *entry = Entry::new(address, std::mem::take(&mut entry.words));
+            }
             None => self.push(address),
+        }
+    }
+
+    /// The passages of other squares that were looked for in the current entry, or in the one whose page
+    /// shows while that is on its way, which is at `shown`.
+    pub(crate) fn words(
+        &self,
+        shown: Option<&Address>,
+    ) -> impl Iterator<Item = (&Address, &Piece)> {
+        let entries = self.entries.iter().enumerate();
+        let of = entries
+            .filter(move |(at, entry)| Some(*at) == self.cursor || Some(&entry.address) == shown);
+        of.flat_map(|(_, entry)| entry.words.iter().map(|piece| (&entry.address, piece)))
+    }
+
+    /// Those of them that `to` can have, which is gone to from there. More results of a search, and
+    /// whatever leads out of them, are on its site and have the words in their address too. Another site
+    /// was only found with them.
+    pub(crate) fn words_at(&self, shown: Option<&Address>, to: &Address) -> BTreeSet<Piece> {
+        let on_the_site = self.words(shown).filter(|(at, _)| at.origin == to.origin);
+        on_the_site.map(|(_, piece)| piece.clone()).collect()
+    }
+
+    /// The current entry was opened to look for `words`.
+    pub(crate) fn looks_for(&mut self, words: BTreeSet<Piece>) {
+        if let Some(c) = self.cursor {
+            self.entries_mut()[c].words = Arc::new(words);
+        }
+    }
+
+    /// The page of entry `at` has `words`, as an earlier run of the browser knew.
+    pub(crate) fn had_words(&mut self, at: usize, words: Arc<BTreeSet<Piece>>) {
+        if let Some(entry) = self.entries_mut().get_mut(at) {
+            entry.words = words;
         }
     }
 

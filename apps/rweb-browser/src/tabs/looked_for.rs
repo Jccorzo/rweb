@@ -3,8 +3,9 @@
 //! The results of such a search have that passage in them, in their address and in what they show. So they
 //! hold text of the square it is from, as a conversation holds that of the squares it was told of, and are
 //! off limits with it ([`Tabs::is_off_limits`](super::Tabs::is_off_limits)), also when the user locks it
-//! only later. That goes by what the results are for and not by the tab they opened in: it holds for the
-//! next page of them, for those of another search, and in whatever tab they are.
+//! only later. A tab knows that of the pages it opened for one, and of what they lead on to on the same site
+//! ([`crate::history::Entry`]). What is known here goes by what the results are for and not by the tab they
+//! opened in: it holds for the next page of them, for those of another search, and in whatever tab they are.
 //!
 //! An earlier run of the browser can have had a search that is not there any more. Then nobody knows what its
 //! results are for, and what is known is of the page at that very address.
@@ -16,19 +17,20 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use crate::address::Address;
+use crate::ai::Piece;
 use crate::desks::{Desks, TextOf};
-use crate::history::History;
+use crate::history::{Entry, History};
 use crate::providers::{LaunchTarget, ProviderRegistry};
 use crate::web::TabKey;
 
 /// Which of the passages it is, by when it was looked for first.
 type Number = usize;
 
-/// The passages that were looked for, each with the tabs whose text is in it.
+/// The passages that were looked for, each with what it is of, in the squares whose text can be in it.
 #[derive(Debug, Default)]
 pub(super) struct LookedFor {
-    /// The tabs of each.
-    of: Vec<BTreeSet<TabKey>>,
+    /// What each is of.
+    of: Vec<BTreeSet<Piece>>,
     /// The passages.
     passages: HashMap<String, Number>,
     /// The addresses of the results of those of which the passage is not known.
@@ -42,43 +44,43 @@ pub(super) struct LookedFor {
 }
 
 impl LookedFor {
-    /// `query`, which has text of the tabs `squares`, is looked for with one of `services`.
+    /// `query`, which is the passages `words`, is looked for with one of `services`.
     pub(super) fn keep(
         &mut self,
         query: String,
-        squares: BTreeSet<TabKey>,
+        words: BTreeSet<Piece>,
         services: &ProviderRegistry,
     ) {
         self.look_with(services);
         let next = self.of.len();
         let number = *self.passages.entry(query).or_insert(next);
-        self.is_of(number, squares);
+        self.is_of(number, words);
     }
 
-    /// The page at each of `results` has text of these tabs, as an earlier run of the browser knew: it is the
-    /// results of a search, of one of `services` if that is still there.
+    /// The page at each of `results` has text of these squares, as an earlier run of the browser knew: it is
+    /// the results of a search, of one of `services` if that is still there, or what those led on to.
     pub(super) fn keep_results(
         &mut self,
-        results: impl IntoIterator<Item = (Address, BTreeSet<TabKey>)>,
+        results: impl IntoIterator<Item = (Address, Arc<BTreeSet<Piece>>)>,
         services: &ProviderRegistry,
     ) {
         self.look_with(services);
-        for (address, squares) in results {
+        for (address, words) in results {
             let next = self.of.len();
             let number = match self.query_of(&address) {
                 Some(query) => self.passages.entry(query).or_insert(next),
                 None => self.addresses.entry(address).or_insert(next),
             };
             let number = *number;
-            self.is_of(number, squares);
+            self.is_of(number, Arc::unwrap_or_clone(words));
         }
     }
 
-    /// Passage `number` has text of `squares`, beside those it is known to have text of.
-    fn is_of(&mut self, number: Number, squares: BTreeSet<TabKey>) {
+    /// Passage `number` is of `words`, beside what it is known to be of.
+    fn is_of(&mut self, number: Number, words: BTreeSet<Piece>) {
         match self.of.get_mut(number) {
-            Some(of) => of.extend(squares),
-            None => self.of.push(squares),
+            Some(of) => of.extend(words),
+            None => self.of.push(words),
         }
         self.changes += 1;
     }
@@ -105,11 +107,6 @@ impl LookedFor {
         search?.search_of(address).map(|(_, query)| query)
     }
 
-    /// Whether nothing was looked for yet.
-    pub(super) fn is_empty(&self) -> bool {
-        self.of.is_empty()
-    }
-
     /// The passages of which the page at `address` has text.
     fn passages_at(&self, address: &Address) -> impl Iterator<Item = Number> + use<> {
         let there = self.addresses.get(address);
@@ -118,10 +115,43 @@ impl LookedFor {
         there.copied().into_iter().chain(passage.copied())
     }
 
-    /// The tabs whose text is in the results at `address`.
-    pub(super) fn squares(&self, address: &Address) -> impl Iterator<Item = TabKey> + '_ {
+    /// The passages whose results are at `address`.
+    pub(super) fn words(&self, address: &Address) -> impl Iterator<Item = Piece> + '_ {
         let passages = self.passages_at(address);
-        passages.flat_map(|number| self.of[number].iter().copied())
+        passages.flat_map(|number| self.of[number].iter().cloned())
+    }
+
+    /// What of page `entry` says whose text it has: the passages it is the results for, and the words the tab
+    /// knows of it where these are of more than that.
+    fn sources_of(&self, entry: &Entry) -> Vec<Source> {
+        let passages: Vec<Number> = self.passages_at(entry.kept(None).0).collect();
+        let is_known = |piece: &Piece| {
+            let mut of = passages.iter().map(|passage| &self.of[*passage]);
+            of.any(|of| of.iter().any(|known| known.square() == piece.square()))
+        };
+        let more = Some(&entry.words).filter(|words| !words.iter().all(is_known));
+        let words = more.map(|words| Source::Words(words.clone()));
+        let passages = passages.iter().map(|passage| Source::Passage(*passage));
+        passages.chain(words).collect()
+    }
+}
+
+/// What says whose text is in a page.
+#[derive(Clone, Debug)]
+enum Source {
+    /// This passage: that is the same for all pages of its results.
+    Passage(Number),
+    /// What the tab knows of the page. Pages that lead on from one to the next have the same.
+    Words(Arc<BTreeSet<Piece>>),
+}
+
+impl Source {
+    /// The same for two that say the same of the same thing.
+    fn key(&self) -> (bool, usize) {
+        match self {
+            Self::Passage(number) => (true, *number),
+            Self::Words(words) => (false, Arc::as_ptr(words) as usize),
+        }
     }
 }
 
@@ -131,17 +161,17 @@ impl LookedFor {
 pub(super) struct Whose {
     /// How often what was looked for had been changed.
     changes: u64,
-    /// Of each tab the history it had, and which of its pages has text of which passage.
-    pages: HashMap<TabKey, (History, Vec<(usize, Number)>)>,
+    /// Of each tab the history it had, and what says of which of its pages whose text it has.
+    pages: HashMap<TabKey, (History, Vec<(usize, Source)>)>,
     /// The tabs there were, and which of them were locked.
     locks: Vec<(TabKey, bool)>,
     /// Those that were described, in the order of their numbers.
     described: Vec<TabKey>,
     /// The number of each of these.
     numbers: BTreeMap<TabKey, usize>,
-    /// Of each passage the numbers of the tabs whose text it has, and whether it has text of a locked one
-    /// that has none.
-    of: HashMap<Number, (Arc<Vec<usize>>, bool)>,
+    /// Of each of these ([`Source::key`]) the numbers of the tabs whose text it has, and whether it has text of
+    /// a locked one that has none. It has the source too, so that no other one gets the same key.
+    of: HashMap<(bool, usize), (Source, Arc<Vec<usize>>, bool)>,
 }
 
 impl Whose {
@@ -165,7 +195,7 @@ impl Whose {
 
     /// The numbers of those of `squares` that are described.
     pub(super) fn numbers_of(&self, squares: &BTreeSet<TabKey>, desks: &Desks) -> Vec<usize> {
-        numbers_of(squares, &self.numbers, desks).0
+        numbers_of(squares.iter().copied(), &self.numbers, desks).0
     }
 
     /// Which pages of `tab`, which has this `history`, have text of which tabs; and whether one has text of a
@@ -183,8 +213,8 @@ impl Whose {
         let work_out = || {
             let entries = history.entries().iter().enumerate();
             let with_text = entries.flat_map(|(page, entry)| {
-                let passages = looked_for.passages_at(entry.kept(None).0);
-                passages.map(move |passage| (page, passage))
+                let sources = looked_for.sources_of(entry).into_iter();
+                sources.map(move |source| (page, source))
             });
             (history.clone(), with_text.collect())
         };
@@ -194,15 +224,23 @@ impl Whose {
         }
         let mut text_of = Vec::new();
         let mut is_locked = false;
-        for (page, passage) in &known.1 {
-            let (tabs, locked) = of.entry(*passage).or_insert_with(|| {
-                let (tabs, locked) = numbers_of(&looked_for.of[*passage], numbers, desks);
-                (Arc::new(tabs), locked)
+        for (page, source) in &known.1 {
+            let (_, tabs, locked) = of.entry(source.key()).or_insert_with(|| {
+                let words = match source {
+                    Source::Passage(passage) => &looked_for.of[*passage],
+                    Source::Words(words) => words,
+                };
+                let squares = words.iter().map(Piece::square);
+                let (tabs, locked) = numbers_of(squares, numbers, desks);
+                (source.clone(), Arc::new(tabs), locked)
             });
             is_locked |= *locked;
             if !tabs.is_empty() {
-                let (page, tabs) = (*page, tabs.clone());
-                text_of.push(TextOf { page, tabs });
+                text_of.push(TextOf {
+                    page: *page,
+                    tabs: tabs.clone(),
+                    is_led_to: matches!(source, Source::Words(_)),
+                });
             }
         }
         (text_of, is_locked)
@@ -212,15 +250,15 @@ impl Whose {
 /// The numbers of those of `squares` that have one, by the key each tab has by now, and whether one is locked
 /// that has none.
 fn numbers_of(
-    squares: &BTreeSet<TabKey>,
+    squares: impl IntoIterator<Item = TabKey>,
     numbers: &BTreeMap<TabKey, usize>,
     desks: &Desks,
 ) -> (Vec<usize>, bool) {
     let mut there = BTreeSet::new();
     let mut is_locked = false;
     for square in squares {
-        let number = numbers.get(&desks.by_now(*square));
-        is_locked |= number.is_none() && desks.is_locked(*square);
+        let number = numbers.get(&desks.by_now(square));
+        is_locked |= number.is_none() && desks.is_locked(square);
         there.extend(number);
     }
     (there.into_iter().collect(), is_locked)
@@ -249,6 +287,11 @@ mod tests {
         }
     }
 
+    /// What an earlier run knew of these squares.
+    fn of<const N: usize>(squares: [TabKey; N]) -> BTreeSet<Piece> {
+        squares.map(Piece::before).into()
+    }
+
     #[test]
     fn a_page_of_results_is_known_by_what_it_is_for_or_else_by_its_address() {
         let own =
@@ -256,10 +299,12 @@ mod tests {
         let own = ProviderRegistry::configured(&own).unwrap();
         let without = ProviderRegistry::default();
         let mut looked_for = LookedFor::default();
-        assert!(looked_for.is_empty());
-        looked_for.keep("tide".into(), [1].into(), &without);
+        looked_for.keep("tide".into(), of([1]), &without);
         let known = |looked_for: &LookedFor, address: &Address| -> Vec<TabKey> {
-            looked_for.squares(address).collect()
+            looked_for
+                .words(address)
+                .map(|piece| piece.square())
+                .collect()
         };
         let [here, there] = [&without, &own].map(|services| results(services, "tide"));
         let next = Address::parse(&format!("{there}&page=2")).unwrap();
@@ -268,7 +313,10 @@ mod tests {
             (vec![1], vec![])
         );
         // Of a search nobody knows it is that page and no other; of one there is, what it is for.
-        let kept = [(there.clone(), [2].into()), (here.clone(), [3].into())];
+        let kept = [
+            (there.clone(), Arc::new(of([2]))),
+            (here.clone(), Arc::new(of([3]))),
+        ];
         looked_for.keep_results(kept.clone(), &without);
         assert_eq!(
             (known(&looked_for, &here), known(&looked_for, &there)),
@@ -292,7 +340,7 @@ mod tests {
             desks.apply(StageMove::Open { beside: None }).unwrap();
         }
         let mut looked_for = LookedFor::default();
-        looked_for.keep("tide".into(), [1, 2].into(), &services);
+        looked_for.keep("tide".into(), of([1, 2]), &services);
         let mut histories = [
             searches(&services, &["tide", "moon"]),
             searches(&services, &["moon", "tide", "tide"]),
@@ -382,10 +430,10 @@ mod tests {
         );
 
         // Something else is looked for.
-        looked_for.keep("moon".into(), [4].into(), &services);
+        looked_for.keep("moon".into(), of([4]), &services);
         let moon = look(&looked_for, &desks, &[5, 2, 3, 4], &histories);
         assert_eq!(moon[1].0[0], (0, vec![3]));
-        looked_for.keep("moon".into(), [2].into(), &services);
+        looked_for.keep("moon".into(), of([2]), &services);
         assert_eq!(
             look(&looked_for, &desks, &[5, 2, 3, 4], &histories)[1].0[0],
             (0, vec![1, 3])

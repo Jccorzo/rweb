@@ -41,7 +41,8 @@
 //! - Of any tab: whether it is `locked`, and which tabs it `leaves_out`, by their numbers through all desks
 //!   ([`crate::desks::DescribedTab`]).
 //! - Of a page that is the results for a passage, and of a conversation: the tabs it has text of (`text_of`),
-//!   by their numbers too ([`crate::desks::TextOf`]).
+//!   by their numbers too ([`crate::desks::TextOf`]). Of a page that such results led on to these are the tabs
+//!   it comes from (`led_from`).
 //!
 //! Nothing else is in it: nothing else of what a page shows or was given, no answer, no question but the first
 //! and nothing that went with it. What was looked for is in the address of its results.
@@ -210,7 +211,6 @@ fn stage_says(tree: &BspNode) -> Value {
 fn tab_says(tab: &DescribedTab<Holds>) -> Value {
     let mut says = Map::new();
     let mut say = |name: &str, value: Value| says.insert(name.to_owned(), value);
-    let text_of = |page| -> BTreeSet<usize> { tab.has_text_of(page).collect() };
     match &tab.holds {
         Holds::Nothing => {}
         Holds::Page {
@@ -228,7 +228,7 @@ fn tab_says(tab: &DescribedTab<Holds>) -> Value {
                 let (address, place) = entry.kept(now.map(|(_, anchor)| anchor));
                 if comes_back(address) {
                     let mut page = page_says(address, place);
-                    say_text_of(&mut page, &text_of(n));
+                    say_text_of(&mut page, tab, n);
                     pages.push(page.into());
                 }
             }
@@ -252,15 +252,24 @@ fn tab_says(tab: &DescribedTab<Holds>) -> Value {
         say("leaves_out", json!(tab.leaves_out));
     }
     if matches!(tab.holds, Holds::Conversation { .. }) {
-        say_text_of(&mut says, &text_of(0));
+        say_text_of(&mut says, tab, 0);
     }
     says.into()
 }
 
-/// Has the page or the conversation that `says` this say which tabs it has text of, if there are some.
-fn say_text_of(says: &mut Map<String, Value>, tabs: &BTreeSet<usize>) {
-    if !tabs.is_empty() {
-        says.insert("text_of".to_owned(), json!(tabs));
+/// Whether results for a passage only led on to a page, and what that is called where it says of which tabs.
+const TEXT_OF: [(bool, &str); 2] = [(false, "text_of"), (true, "led_from")];
+
+/// Has page `page` of `tab`, or its conversation, that `says` this say which tabs it has text of, if there are
+/// some.
+fn say_text_of(says: &mut Map<String, Value>, tab: &DescribedTab<Holds>, page: usize) {
+    for (is_led_to, name) in TEXT_OF {
+        let of = tab.text_of.iter();
+        let of = of.filter(|of| of.page == page && of.is_led_to == is_led_to);
+        let tabs: BTreeSet<usize> = of.flat_map(|of| of.tabs.iter().copied()).collect();
+        if !tabs.is_empty() {
+            says.insert(name.to_owned(), json!(tabs));
+        }
     }
 }
 
@@ -288,7 +297,7 @@ fn page_says(address: &Address, place: Option<Place>) -> Map<String, Value> {
 // --- What there is room for --------------------------------------------------------------------------
 
 /// No less than the bytes that stand around the address of a page: its place, and the names of all that.
-const PAGE_BYTES: usize = 92;
+const PAGE_BYTES: usize = 106;
 
 /// No less than the bytes that stand around what is counted of a tab, of a desk and of the whole, and than
 /// those of a square with its split.
@@ -437,9 +446,9 @@ fn cut(mut tab: DescribedTab<Holds>, stays: Range<usize>) -> DescribedTab<Holds>
     let page = |before: usize| stays.contains(&before).then(|| before - stays.start);
     *now = now.and_then(|(of, anchor)| Some((page(of)?, anchor)));
     let text_of = std::mem::take(&mut tab.text_of).into_iter();
-    let text_of = text_of.filter_map(|TextOf { page: of, tabs }| {
-        let page = page(of)?;
-        Some(TextOf { page, tabs })
+    let text_of = text_of.filter_map(|of| {
+        let page = page(of.page)?;
+        Some(TextOf { page, ..of })
     });
     tab.text_of = text_of.collect();
     tab
@@ -528,9 +537,13 @@ fn numbers(said: &Value, name: &str) -> Vec<usize> {
 }
 
 /// What `said`, the page `page` of a tab or its conversation, has text of, if it has of some.
-fn text_of(said: &Value, page: usize) -> Option<TextOf> {
-    let tabs = Arc::new(numbers(said, "text_of"));
-    (!tabs.is_empty()).then_some(TextOf { page, tabs })
+fn text_of(said: &Value, page: usize) -> impl Iterator<Item = TextOf> + '_ {
+    let all = TEXT_OF.iter().map(move |(is_led_to, name)| TextOf {
+        page,
+        tabs: Arc::new(numbers(said, name)),
+        is_led_to: *is_led_to,
+    });
+    all.filter(|of| !of.tabs.is_empty())
 }
 
 /// A tab, with nothing in it when it is to be left out: the numbers of the others count it all the same.
@@ -556,7 +569,9 @@ fn holds(said: &Value) -> Option<(Holds, Vec<TextOf>)> {
             service: *service,
             question: question.map(str::to_owned),
         };
-        return Some((holds, text_of(said, 0).into_iter().collect()));
+        // Nothing leads on to a conversation.
+        let of = text_of(said, 0).filter(|of| !of.is_led_to);
+        return Some((holds, of.collect()));
     }
     if !fields.contains_key("pages") {
         return Some((Holds::Nothing, Vec::new()));
@@ -573,7 +588,7 @@ fn holds(said: &Value) -> Option<(Holds, Vec<TextOf>)> {
     // Of those that are over nothing more is read.
     let around = History::around(pages.len(), before);
     let kept = (0..).zip(&pages[around.clone()]);
-    let text_of = kept.filter_map(|(n, (said, _))| text_of(said, n)).collect();
+    let text_of = kept.flat_map(|(n, (said, _))| text_of(said, n)).collect();
     let pages = pages.into_iter().map(|(_, page)| page);
     let holds = Holds::Page {
         history: History::earlier(pages, before),
@@ -704,10 +719,22 @@ mod tests {
         }
     }
 
+    /// What says that page `page` was led to from the results for a passage of `tabs`.
+    fn led_from(page: usize, tabs: impl IntoIterator<Item = usize>) -> TextOf {
+        TextOf {
+            is_led_to: true,
+            ..of(page, tabs)
+        }
+    }
+
     /// Page `page` has text of `tabs`.
     fn of(page: usize, tabs: impl IntoIterator<Item = usize>) -> TextOf {
         let tabs = Arc::new(tabs.into_iter().collect());
-        TextOf { page, tabs }
+        TextOf {
+            page,
+            tabs,
+            is_led_to: false,
+        }
     }
 
     /// One desk with `tabs` and an empty stage.
@@ -887,13 +914,16 @@ mod tests {
             for tab in described.desks.iter_mut().flat_map(|desk| &mut desk.tabs) {
                 tab.locked = self.is(3);
                 tab.leaves_out = (0..all).filter(|_| self.is(9)).collect();
-                let pages = match &tab.holds {
-                    Holds::Nothing => 0,
-                    Holds::Page { history, .. } => history.entries().len(),
-                    Holds::Conversation { .. } => 1,
+                let (pages, kinds) = match &tab.holds {
+                    Holds::Nothing => (0, 0),
+                    Holds::Page { history, .. } => (history.entries().len(), 2),
+                    Holds::Conversation { .. } => (1, 1),
                 };
-                let of_tabs = |page| of(page, (0..all).filter(|_| self.is(9)));
-                tab.text_of = (0..pages).map(of_tabs).collect();
+                let of_tabs = |n: usize| TextOf {
+                    is_led_to: n % kinds == 1,
+                    ..of(n / kinds, (0..all).filter(|_| self.is(9)))
+                };
+                tab.text_of = (0..pages * kinds).map(of_tabs).collect();
                 tab.text_of.retain(|of| !of.tabs.is_empty());
             }
             described
@@ -1304,7 +1334,9 @@ mod tests {
         }
         tabs[0]["leaves_out"] = json!(many);
         tabs[0]["pages"][1]["text_of"] = json!(many);
+        tabs[0]["pages"][1]["led_from"] = json!([3, 1, 1]);
         tabs[1]["text_of"] = json!(many);
+        tabs[1]["led_from"] = json!(many);
         let read = read(&said.to_string());
         let there = [0, 3, 5, last];
         assert_eq!(numbers(&json!({ "of": many }), "of"), there);
@@ -1312,7 +1344,10 @@ mod tests {
             panic!("two tabs");
         };
         assert_eq!(first.leaves_out, there);
-        assert_eq!(first.text_of, [of(0, [2]), of(1, there)]);
+        let led = led_from(1, [1, 3]);
+        assert_eq!(first.text_of, [of(0, [2]), of(1, there), led]);
+        assert!(to_text(&read).contains(r#""led_from":[1,3]"#));
+        // Nothing leads on to a conversation.
         assert_eq!(second.text_of, [of(0, there)]);
         // As long a list as the text can have costs no more than that, however often it is there.
         let long = vec![0; 1000];
@@ -1698,6 +1733,7 @@ mod tests {
             "desks.tabs",
             "pages.address",
             "pages.block",
+            "pages.led_from",
             "pages.offset",
             "pages.text_of",
             "pages.x",
@@ -1788,9 +1824,11 @@ mod tests {
             let (address, place) = entry.kept(None);
             for others in [vec![], vec![0], vec![9, 10, 99, 100, 999, usize::MAX]] {
                 let mut says = page_says(address, place);
-                say_text_of(&mut says, &others.iter().copied().collect());
+                let mut tab = tab_with(page_tab(&[("https://a.test/", None)], 0));
+                tab.text_of = vec![of(0, others.clone()), led_from(0, others.clone())];
+                say_text_of(&mut says, &tab, 0);
                 let says = Value::from(says).to_string();
-                let bytes = page_bytes(entry) + bytes_of_numbers(others.into_iter());
+                let bytes = page_bytes(entry) + bytes_of_numbers(tab.has_text_of(0));
                 assert!(says.len() + 1 < bytes, "{says}");
             }
         }

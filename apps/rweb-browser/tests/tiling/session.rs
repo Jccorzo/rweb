@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use rweb_browser::desks::{Described, Desks, DockEdge, NARROW_PX};
 use rweb_browser::gpui::{Back, Reload, WRITE_LATER_AFTER};
-use rweb_browser::providers::{ProviderId, ProviderRegistry, SecretLookup};
+use rweb_browser::providers::{ProviderId, ProviderRegistry, SecretLookup, vars};
 use rweb_browser::session::from_text;
 use rweb_browser::session_file::{FILE, SessionFile};
 use rweb_browser::tab::Slot;
@@ -22,7 +22,10 @@ use rweb_webview::surface::Scroll;
 
 use crate::service::{Keys, NoKeys, Service};
 
-use super::asking::{ask, conversation, label, launch, said, sees_the_caret, shows};
+use super::asking::{
+    ask, click_row, conversation, field_with_focus as question_field, label, launch, said,
+    sees_the_caret, shows,
+};
 use super::bar::{click_on, resize};
 use super::closed::place_of;
 use super::commands::{act, called};
@@ -991,6 +994,62 @@ async fn a_tab_that_is_closed_while_it_waits_is_had_again(test: &mut TestAppCont
     );
 }
 
+/// A search is a service: it is asked for what the user asks it for, and not because the browser starts.
+#[gpui_kit::test]
+async fn a_search_is_not_asked_again_by_a_start(test: &mut TestAppContext) {
+    let search = |name: &str| match name {
+        vars::SEARCH_URL => Some(format!("{SITE}/find?q={{q}}")),
+        _ => None,
+    };
+    let results = |title: &str| with_title(tab_at("/find?q=tide", 40), title);
+    // The results for a passage of the first tab, of a search that is not there any more.
+    let gone = tab_at("/gone?of=tide", 7).replace(r#""offset""#, r#""text_of":[0],"offset""#);
+    let [found, docked] = ["Tides, found", "Tides, once more"].map(results);
+    let left = one_desk(&[tab_at("/read", 0), found, gone, docked], 3);
+    let on = Computer {
+        services: ProviderRegistry::configured(&search).unwrap(),
+        // It shows one square, and then all of them.
+        size: (440., 700.),
+        ..Computer::new(Folder::new("search").with(&left))
+    };
+    on.has_long("/read");
+    let (mut now, h) = on.run(test);
+    let cx = &mut now;
+    let [read, results, gone, docked] = all_tabs(&h, cx)[..] else {
+        panic!()
+    };
+    comes(&h, cx, read).await;
+    resize(&h, cx, 1400., 900.);
+    settle(&h, cx);
+    pass(cx, WRITE_AFTER * 10);
+    assert_eq!(on.asked(), ["/read"]);
+    for tab in [results, gone] {
+        assert!(waits(&h, cx, tab) && desks(&h, cx).is_on_screen(tab));
+    }
+    assert_eq!(titled(&h, cx, results), "Tides, found");
+    // It says so, and the user loads it, where they left it. The second click of a double click is no press.
+    let says = "This search was not repeated. localhost:4000 is asked again when you load it.";
+    assert_eq!(label(&h, cx, results, "page-error").as_deref(), Some(says));
+    assert_eq!(
+        label(&h, cx, results, "page-retry").as_deref(),
+        Some("Load")
+    );
+    on.has_long("/find?q=tide");
+    click_row(&h, cx, results, "page-retry");
+    comes(&h, cx, results).await;
+    assert_eq!(on.asked(), ["/find?q=tide"]);
+    assert_eq!(place_of(&h, cx, results), at(40, 5));
+    // One that the user brings there loads as any other.
+    on.has_long("/find?q=tide");
+    click_on(&h, cx, ("pill", docked));
+    comes(&h, cx, docked).await;
+    assert_eq!(on.asked(), ["/find?q=tide"]);
+    // The other one is as it was left, however often the browser starts.
+    quit(now, h);
+    let kept = on.folder.text().unwrap();
+    assert!(kept.contains("/gone?of=tide") && kept.contains(r#""text_of":[0]"#));
+}
+
 /// What says below a conversation which squares go with a question calls them as the bar does.
 #[gpui_kit::test]
 async fn a_page_that_does_not_come_is_called_the_same_below_a_conversation(
@@ -1236,8 +1295,9 @@ async fn a_conversation_has_its_question_and_asks_nobody_before_enter(test: &mut
     };
     comes(&h, cx, read).await;
     assert_eq!(titled(&h, cx, talk), "When is high tide?");
-    let field = field_with_focus(&h, cx);
-    let question = "When is high tide?";
+    let field = question_field(&h, cx);
+    // The field has room for its lines.
+    let question = "When is\nhigh tide?";
     let end = question.len();
     assert_eq!(
         in_field(&h, cx, &field),
@@ -1258,8 +1318,11 @@ async fn a_conversation_has_its_question_and_asks_nobody_before_enter(test: &mut
     let asked = service.asked();
     assert_eq!(asked.len(), 1);
     let body = asked[0].body.to_string();
-    assert!(body.contains("When is high tide? And low tide?"), "{body}");
-    let field = field_with_focus(&h, cx);
+    assert!(
+        body.contains(r"When is\nhigh tide? And low tide?"),
+        "{body}"
+    );
+    let field = question_field(&h, cx);
     assert_eq!(in_field(&h, cx, &field).0, "", "it was taken");
     h.update(cx, |w, _| {
         assert_eq!(conversation(w, talk).earlier_question(), None);
@@ -1267,7 +1330,7 @@ async fn a_conversation_has_its_question_and_asks_nobody_before_enter(test: &mut
     pass(cx, WRITE_AFTER);
     let text = on.folder.text().unwrap();
     assert!(
-        text.contains("When is high tide? And low tide?") && !text.contains("noon"),
+        text.contains(r"When is\nhigh tide? And low tide?") && !text.contains("noon"),
         "{text}"
     );
     quit(now, h);
@@ -1283,7 +1346,7 @@ async fn a_conversation_has_its_question_and_asks_nobody_before_enter(test: &mut
         panic!()
     };
     click_on(&h, cx, ("pill", talk));
-    let field = field_with_focus(&h, cx);
+    let field = question_field(&h, cx);
     assert_eq!(in_field(&h, cx, &field).0, "Why?");
     // What the user makes of it is not what is kept, before it is asked.
     h.press(cx, "secondary-a", 1);
@@ -1309,8 +1372,8 @@ async fn the_field_shows_what_would_be_asked_with_the_caret_in_sight(test: &mut 
     let [turned, long] = all_tabs(&h, cx)[..] else {
         panic!()
     };
-    let field = field_with_focus(&h, cx);
-    let shown = "Is it safe to ton open this file?";
+    let field = question_field(&h, cx);
+    let shown = "Is it safe to ton open\nthis file?";
     assert_eq!(in_field(&h, cx, &field).0, shown);
     let answer = service.answers(200);
     h.press(cx, "enter", 1);

@@ -56,8 +56,8 @@ pub struct DescribedTab<T> {
     pub text_of: Vec<TextOf>,
 }
 
-/// A page that is the results of a search for what was selected in a tab, or a conversation that was told of
-/// one: it has text of that tab.
+/// A page that is the results of a search for what was selected in a tab, or what these led on to on their
+/// site, or a conversation that was told of one: it has text of that tab.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextOf {
     /// Which of the pages in the tab's history it is. A conversation is the only one of its tab.
@@ -65,6 +65,9 @@ pub struct TextOf {
     /// The tabs whose text is in it, by their numbers. The same results are in many pages of a window that
     /// looked for something often: what these have in common is there once.
     pub tabs: Arc<Vec<usize>>,
+    /// Whether results only led on to it. It is then no results for a passage itself: at the same address in
+    /// another tab nobody knows of one.
+    pub is_led_to: bool,
 }
 
 impl<T> DescribedTab<T> {
@@ -701,7 +704,11 @@ mod tests {
                         .map(|page| {
                             let tabs = (0..any(3)).map(|_| any(40) as usize);
                             let tabs = Arc::new(tabs.collect());
-                            TextOf { page, tabs }
+                            TextOf {
+                                page,
+                                tabs,
+                                is_led_to: false,
+                            }
                         })
                         .collect(),
                 };
@@ -727,7 +734,11 @@ mod tests {
     fn what_has_text_of_a_tab_that_is_left_out_is_locked_if_that_was() {
         let of = |page, tabs: &[usize]| {
             let tabs = Arc::new(tabs.to_vec());
-            TextOf { page, tabs }
+            TextOf {
+                page,
+                tabs,
+                is_led_to: false,
+            }
         };
         let mut described = one_desk(5, None);
         let tabs = &mut described.desks[0].tabs;
@@ -778,7 +789,11 @@ mod tests {
         let mut described = one_desk(2, None);
         for tab in &mut described.desks[0].tabs {
             let tabs = shared.clone();
-            tab.text_of = vec![TextOf { page: 0, tabs }];
+            tab.text_of = vec![TextOf {
+                page: 0,
+                tabs,
+                is_led_to: false,
+            }];
         }
         let picked = described.pick(Some);
         assert!(

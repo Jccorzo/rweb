@@ -8,13 +8,11 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::input::InputState;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AccessibleAction, App, BorderStyle, Bounds, ClickEvent, Corners, ElementId, Entity,
-    Focusable as _, Hsla, MouseDownEvent, Pixels, Rgba, Role, ScrollHandle, SharedString,
-    TestSupportExt as _, Window, canvas, div, fill, linear_color_stop, linear_gradient, outline,
-    point, px, rgba, size,
+    AccessibleAction, App, BorderStyle, Bounds, ClickEvent, Corners, ElementId, Entity, Focusable,
+    Hsla, MouseDownEvent, Pixels, Rgba, Role, ScrollHandle, SharedString, TestSupportExt as _,
+    Window, canvas, div, fill, linear_color_stop, linear_gradient, outline, point, px, rgba, size,
 };
 
 use crate::bsp::TILE_BORDER_PX;
@@ -131,8 +129,8 @@ pub(super) struct Colors {
     pub line: Rgba,
     /// The line around what can be pressed or asks for something, and below a header.
     pub line_strong: Rgba,
-    /// The frame of the active square. That of any other is a hairline, and that of the one whose tab the pointer
-    /// or the keyboard is on has the colour of the text.
+    /// The frame of the active square. That of any other is a hairline, and that of the one whose tab the
+    /// pointer or the keyboard is on has the colour of the text.
     pub active: Rgba,
     /// Text.
     pub text: Rgba,
@@ -144,8 +142,8 @@ pub(super) struct Colors {
     pub error: Rgba,
 }
 
-/// Has the text fields and checkboxes of the component library, which are on paper in both looks, have edges that
-/// can be seen there: the library's own are close to the colour of paper.
+/// Has the text fields and checkboxes of the component library, which are on paper in both looks, have edges
+/// that can be seen there: the library's own are close to the colour of paper.
 pub(super) fn fields(cx: &mut App) {
     gpui_kit::component::Theme::update(cx, |theme| {
         theme.input = rgba(FIELD).into();
@@ -213,14 +211,14 @@ pub(super) fn goes_on(click: &ClickEvent) -> bool {
 
 /// For an element that has `field` and nothing else in it: a press beside the text of the field is one in it
 /// too. The field alone gives the keyboard to a frame of its own then, which takes no text.
-pub(super) fn has_the_keyboard_go_to(
-    field: &Entity<InputState>,
-) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + use<> {
+pub(super) fn has_the_keyboard_go_to<F: Focusable>(
+    field: &Entity<F>,
+) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + use<F> {
     let field = field.clone();
     move |_, window, cx| {
-        let is_off = field.read(cx).presentation().is_disabled();
-        if !is_off && !field.focus_handle(cx).is_focused(window) {
-            field.update(cx, |field, cx| field.focus(window, cx));
+        let field = field.focus_handle(cx);
+        if !field.is_focused(window) {
+            window.focus(&field, cx);
         }
     }
 }
@@ -440,8 +438,8 @@ mod tests {
         }
     }
 
-    /// How far two colours are apart to the eye, as the guidelines for the web's contents have it: 3 is the least
-    /// for what has to be made out, 4.5 for text.
+    /// How far two colours are apart to the eye, as the guidelines for the web's contents have it: 3 is the
+    /// least for what has to be made out, 4.5 for text.
     fn contrast(a: Rgba, b: Rgba) -> f32 {
         let light = |c: Rgba| {
             let part = |c: f32| match c {

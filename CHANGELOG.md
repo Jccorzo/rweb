@@ -1013,29 +1013,16 @@ Nothing is on crates.io; every crate has `publish = false`.
     maximized if it was (`window_file`, `BrowserWindow::with_file`, `gpui::window_options`; `docs/BROWSER.md`,
     "Storage"). It can be no smaller than 440 by 300 pixels;
   - it has its desks and tabs again at the next start, unless that is with an address (`docs/BROWSER.md`,
-    "Starting" and "Storage"; `docs/SECURITY.md`, "What was open"): the squares with their sizes, the histories with
-    the place in each page, the locks, and what has text of which tab. What shows loads at once, and every
-    other tab when it is first shown. Where its site leads elsewhere by then, as to a page to sign in at, the
-    page a tab was left at stays kept (`history::Left`). A conversation has its first question in its field,
-    and none is sent. `session.json` holds it (`session`, `session_file`), for one browser at a time;
-    `Tabs::described` and `Tabs::have_again` give it and take it, `BrowserWindow::with_session` has a window
-    keep it;
+    "Starting" and "Storage"; `docs/SECURITY.md`, "What was open"): the squares with their sizes, the
+    histories with the place in each page, the locks, and what has text of which tab. What shows loads at
+    once, but for a search, which is not asked again before the user loads it (`trouble::Trouble::waits`),
+    and every other tab when it is first shown. Where its site leads elsewhere by then, as to a page to sign
+    in at, the page a tab was left at stays kept (`history::Left`). A conversation has its first question in
+    its field, and none is sent. `session.json` holds it (`session`, `session_file`), for one browser at a
+    time; `Tabs::described` and `Tabs::have_again` give it and take it, `BrowserWindow::with_session` has a
+    window keep it;
   - it asks before it quits while more than one tab holds something, by its command and by the frame around
-    the window, and says what becomes of the tabs (`docs/BROWSER.md`, "Quitting");
-  - the composer (`BrowserWindow::open_composer`; `docs/BROWSER.md`, "The composer"): one field for a
-    search, a question to one to four services or an address, which says who gets what before anything is
-    sent and asks nobody anything until Enter. `+`, `secondary-t` and `secondary-k` open it, the last one
-    only where the page did not bind that key; and it is there when the browser starts with nothing but an
-    empty tab in front (`BrowserWindow::start`) and on a desk that is empty. New Tab is a command without a
-    key now;
-  - the address field searches and asks too ("The address field" there), and a line below it says what
-    Enter does. It opens with the address selected, an empty tab opens it by itself, and what Enter can do
-    nothing with stays in it with the reason: `Typing::Refused` has the text, and `address::Refused` is one
-    of four reasons, each with a sentence of its own;
-  - the popover of a badge offers what of its square can go to another service: the words of a search, the
-    first question of a conversation, and a conversation beside it ("From a badge" there). A locked square
-    offers nothing;
-  - Open Location is called Open Address, and the button of the lock as its commands are.
+    the window, and says what becomes of the tabs (`docs/BROWSER.md`, "Quitting").
 - `apps/rweb-browser`: the icon of a site stands before the title in the pills of its tabs
   (`docs/BROWSER.md`, "The stage in the window"; `docs/SECURITY.md`, "Links and images of a page").
   `/favicon.ico` of the page's own origin is asked for after a page came and shows, once for all its tabs,
@@ -1063,8 +1050,7 @@ Nothing is on crates.io; every crate has `publish = false`.
     it says else how the connection is protected. `UrlBar::Failed` has no text of its own any more.
     `UrlBar::offers_retry` and `HeaderPart::Tools` are gone with the button it had;
   - where another page still shows, a row below the header says what did not come, why, and what the user
-    still sees (`strip::Strip`), with Try again where that can help. An answer that did not come, or not
-    whole, is said in the same row over the field of the next question;
+    still sees (`strip::Strip`), with Try again where that can help;
   - a load that is redirected to another site, or answered with an HTML page, is never shown as one that
     failed on the way;
   - `BrowserTab::wait` says how long a load has run, by the runtime's clock, and whether anything came back,
@@ -1095,41 +1081,61 @@ Nothing is on crates.io; every crate has `publish = false`.
     keyboard is at, and can click it. The view itself is told as what has the focus: the whole window was;
   - `Flow` and `DocumentFlow`: `step_link`, `leave_link` and `keyboard_link_target`; `Flow::come_back`,
     `come_to_link`, `keyboard_link` and `links_in_view`; the module `links`; `Colors::link_ring` and `link_ground`.
-- `apps/rweb-browser`: what goes with a question to an AI service is the user's to say, and is said before
-  it goes (`docs/BROWSER.md`, "What goes with a question"):
-  - over the internet nothing of an open page goes unless its chip was pressed for that conversation: the
-    page that was there then, and no conversation that was told of another. For a service on this computer the
-    squares go unless they are left out;
-  - "Ask Claude…" at a selected text sends nothing: the passage waits over the field of a conversation, goes
-    with the next question, and can be taken out. Selecting it picks it, for every service: it goes though the
-    chip of its page is off, and only a lock keeps it back;
-  - the line below the field is made of the same count as the request, and names the pages a service has from
-    before;
-  - a service over the internet that is to compare answers gets what an answer from this computer quotes: the
-    line beside its button names the pages that can be (`Tabs::to_compare`), and the press sends that or
-    nothing. Two answers of one service have a number each (`synthesis::Answerer`);
-  - the results of a search for a selected passage are locked with the square it is from, and a search is told
-    only what the user sees of what they typed, pasted or selected;
-  - the chip of a conversation names its service, by the number a comparison gives it, and so does the line on
-    what a service has where two conversations began with one question. Of one that began with a passage it says
-    how that starts. What is called the same is counted there ("the text of 2 pages at shop.test/item"), and so
-    it is in the line on what an answer can quote. The rows below the field show whole or not at all, and a
-    press on a chip moves none.
-- `apps/rweb-browser`: the model of searches and AI services, which needs no window (`docs/BROWSER.md`,
-  "Search and AI services"; `docs/SECURITY.md`, "AI services"):
-  - `providers`: Kagi, Google, DuckDuckGo and a search of the user's own; Claude, Gemini, ChatGPT and a
-    service on this computer, each with a model the user can choose; `ComposerInput::parse`, which tells
-    an address from a query for one to four of them; keys that are looked up when a request is made and
-    never shown;
-  - `ai`: conversations whose answers stream in, with one state for the answer under way and a
-    generation for each request; requests and answers in the formats of OpenAI, Anthropic and Gemini;
-    a conversation as a document that shows who speaks; how it stands (`Standing`), in the browser's own
-    words and with what can be done about it; and the last question asked again when it has no whole answer,
-    which a reload does too unless that drops an answer cut at its longest. What a service says of an error
-    is in the developer tools of the tab;
-  - `synthesis`: the text of the squares on screen that goes with a question, without the locked ones
-    and the conversations told of them; a question about a selected passage; and the answers of several
-    services to one question compared, by the browser or by a service.
+- `apps/rweb-browser`: web searches and AI services (`docs/BROWSER.md`, "Search and AI services";
+  `docs/SECURITY.md`, "AI services"): Kagi, Google, DuckDuckGo and a search of the user's own; Claude,
+  Gemini, ChatGPT and a service on this computer. Nobody is asked anything before the user has that done,
+  and who gets what stands there before they do:
+  - `providers`: the services, each with a model the user can choose; `ComposerInput::parse`, which tells an
+    address from a query for one to four of them; keys that are looked up when a request is made and never
+    shown. `BrowserWindow::with_services` gives a window its own. The binary takes them from the environment
+    (`ProviderRegistry::configured`), and ends with status 2 for a variable that cannot be used;
+  - the composer (`BrowserWindow::open_composer`): one field over the squares for a search, a question to
+    one to four services or an address, which says who gets what. `+`, `secondary-t` and `secondary-k` open
+    it, the last one only where the page did not bind that key; and it is there when the browser starts with
+    nothing but an empty tab in front (`BrowserWindow::start`) and on a desk that is empty;
+  - the address field searches and asks too, and a line below it says what Enter does. It opens with the
+    address selected, an empty tab opens it by itself, and what Enter can do nothing with stays in it with
+    the reason: `Typing::Refused` has the text, and `address::Refused` is one of four reasons, each with a
+    sentence of its own;
+  - `ai`: conversations whose answers stream in, with one state for the answer under way and a generation
+    for each request; requests and answers in the formats of OpenAI, Anthropic and Gemini; a conversation as
+    a document that shows who speaks. A tab shows one in the place of a page (`BrowserTab::conversation`,
+    `LoadState::Conversation`, `PageView::Conversation`), and `BrowserTab::badge` says which service it is
+    with, or which engine shows a page. It goes on in the bar and behind another desk;
+  - how a conversation stands (`ai::Standing`) is said in the browser's own words, in a strip over the field
+    of the next question, with what can be done about it: stop, try again, start another. What a service
+    says of an error is in the developer tools of the tab. A reload asks the last question again where that is
+    offered, unless it drops an answer that was cut at its longest. What had come of one that failed stays to
+    be read. The field has several lines, and a press on a chip moves nothing there;
+  - what goes with a question is the user's to say, and a line says it before it goes, made of the same
+    count as the request (`Tabs::chips`, `Tabs::goes`). Over the internet nothing of an open page goes
+    unless its chip was pressed for that conversation: the page that was there then, and no conversation
+    that was told of another. To a service on this computer the squares go unless they are left out. A
+    second line names what a service has from before, and counts what is called the same there. The chip of
+    such a page says that too, and of one that the service only may have. The chip of a page says whose it
+    is, that of a conversation which service it is with, and those that can look the same have what tells
+    them apart;
+  - a press asks a service only when the user can have seen what it does (`press`): not the second one of a
+    double click, and none that comes as the button does;
+  - at a selected passage are two buttons, and two commands do the same. "Ask Claude…" sends nothing: the
+    passage waits over the field of a conversation, goes with the next question, and can be taken out.
+    Selecting it picks it, for every service: it goes though the chip of its page is off, and only a lock
+    keeps it back. The other looks for it;
+  - a link opens beside its square with the middle button, with command or control held, and with
+    `secondary-enter` (`Tabs::follow`). The results of a search open one after the other in one square
+    beside it, and a link of an answer beside the conversation, which shows where it leads before the user
+    follows it. What a locked square opens in another one is locked too, and what was found for a passage is
+    off limits in every tab while the square of that is locked. Nothing is fetched ahead for a link in the
+    results of a search (`Tabs::may_go_with`);
+  - what several conversations answered to the same question can be compared, in a panel below the squares
+    (`BrowserWindow::compare_answers`): by their words, for which nobody is asked, or by a service. Where
+    that is over the internet, the line beside its button names the pages that an answer can quote and that
+    the user did not pick to go there (`Tabs::to_compare`), and the press sends that or nothing. Two answers
+    of one service have a number each (`synthesis::Answerer`), which stands on their squares too;
+  - the popover of a badge offers what of its square can go to another service: the words of a search, the
+    first question of a conversation, and a conversation beside it (`Tabs::elsewhere`);
+  - `synthesis`: what of a square is read for all this: a locked one is not, nor a conversation that was told of
+    it. The characters that nobody sees, and the query of an address, are told to no service.
 
 ### Changed
 
@@ -1190,6 +1196,9 @@ Nothing is on crates.io; every crate has `publish = false`.
   the arrows and escape did nothing in it.
 - `apps/rweb-browser`: what a button does has the same name everywhere: "Try again" after a failure, which was
   "Retry" in the header, "Developer Tools", "Open Address", "About This Page".
+- `apps/rweb-browser`: `secondary-t` and `+` open the composer; they opened a tab, which is the command New Tab
+  now, without a key. Open Location is called Open Address, the button of the lock is called what its commands
+  are, and `BrowserTab::engine_badge` is `BrowserTab::badge`.
 - `apps/rweb-browser`: find finds letters whatever their case, and stays open when a page, a tab or a desk
   gives way to another, until the user closes it. Opened again, it searches for what its field holds.
   `BrowserWindow::find_bar`, `find::FindBar` and `find::FindEvent` are gone: `Tabs::stage_find` says what

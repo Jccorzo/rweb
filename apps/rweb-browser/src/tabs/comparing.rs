@@ -153,7 +153,7 @@ impl Tabs {
             let mut of = Vec::new();
             for source in conversation.told_for_query() {
                 let told = source.told.iter();
-                // Of results the page says what they are for.
+                // Of what was told in an earlier run nobody knows more than that it is of what has it.
                 let told = told.filter(|piece| !is_picked(piece) && !piece.goes_with_its_page());
                 for piece in told {
                     let name = self.quotable(source, piece);

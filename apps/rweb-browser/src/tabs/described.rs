@@ -7,14 +7,14 @@
 //! or not ([`AiConversation::earlier_question`]). Nobody was heard from yet, so nothing is said of a site as
 //! if somebody were, and nothing is opened ahead for one.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use rweb_flow::fenwick::ScrollAnchor;
 use rweb_runtime::PageId;
 
 use super::Tabs;
-use crate::ai::AiConversation;
+use crate::ai::{AiConversation, Piece};
 use crate::desks::{Described, Desk, MAX_DESCRIBED, MAX_DESKS, TextOf};
 use crate::history::History;
 use crate::providers::{ProviderId, ProviderRegistry, ProviderSpec};
@@ -102,8 +102,8 @@ impl Tabs {
     }
 
     /// Says of each tab that is `described` what of it has text of which tabs ([`Tabs::is_off_limits`]): the
-    /// results for a passage, anywhere in its history, as the user can go back to them, and a conversation
-    /// with its question. `keys` are their keys, and `told_of` is of which tabs a conversation was told. Where
+    /// results for a passage and what they led on to, anywhere in its history, as the user can go back to them,
+    /// and a conversation with its question. `keys` are their keys, and `told_of` is of which tabs a conversation was told. Where
     /// such a passage is from a tab that is locked and is not described, since it was closed, the tab with
     /// the results is locked.
     fn say_whose_text(
@@ -112,9 +112,6 @@ impl Tabs {
         keys: &[TabKey],
         told_of: &[BTreeSet<TabKey>],
     ) {
-        if self.looked_for.is_empty() && told_of.iter().all(BTreeSet::is_empty) {
-            return;
-        }
         let mut whose = self.whose.borrow_mut();
         whose.look(&self.looked_for, &self.desks, keys);
         let tabs = described.desks.iter_mut().flat_map(|desk| &mut desk.tabs);
@@ -130,7 +127,11 @@ impl Tabs {
                     question: Some(_), ..
                 } if !told_of.is_empty() => {
                     let tabs = Arc::new(whose.numbers_of(told_of, &self.desks));
-                    let text_of = TextOf { page: 0, tabs };
+                    let text_of = TextOf {
+                        page: 0,
+                        tabs,
+                        is_led_to: false,
+                    };
                     tab.text_of = vec![text_of];
                     tab.text_of.retain(|of| !of.tabs.is_empty());
                 }
@@ -145,9 +146,10 @@ impl Tabs {
     /// `registry` does not offer is left out, and what else makes no sense as
     /// [`crate::desks::Desks::have_again`] says.
     ///
-    /// What has text of other tabs is off limits with these, as it was. Of the results for a passage it is the
-    /// passage that has it: what they are for is in their address. Where no search of `registry` has such
-    /// results, it is the page at that very address.
+    /// What has text of other tabs is off limits with these, as it was: a conversation, and each page of a
+    /// history with what it leads on to on its site. Of the results for a passage it is the passage too that has
+    /// it, in whatever tab they open: what they are for is in their address. Where no search of `registry` has
+    /// such results, it is the page at that very address.
     pub fn have_again(&mut self, described: Described<Holds>, registry: &ProviderRegistry) {
         let blank = || BrowserTab::with_web(self.runtime.clone(), self.web.clone());
         let page_of = |holds| match holds {
@@ -169,13 +171,22 @@ impl Tabs {
         let on_desks: usize = on_desks.map(|desk| desk.tabs.len()).sum();
         let mut room = 0..on_desks.min(MAX_DESCRIBED);
         let described = described.pick(|holds| room.next().and_then(|_| page_of(holds)));
-        let mut results = Vec::new();
+        let mut with_words = Vec::new();
         let mut told = Vec::new();
         for (number, tab) in described.tabs().enumerate() {
-            for TextOf { page, tabs } in &tab.text_of {
+            for TextOf {
+                page,
+                tabs,
+                is_led_to,
+            } in &tab.text_of
+            {
                 let entry = tab.holds.history().entries().get(*page);
                 match entry {
-                    Some(entry) => results.push((entry.address.clone(), tabs.clone())),
+                    Some(entry) => {
+                        // What results only led on to is known of that tab alone.
+                        let address = (!is_led_to).then(|| entry.address.clone());
+                        with_words.push((number, *page, address, tabs.clone()));
+                    }
                     None => told.push((number, tabs.clone())),
                 }
             }
@@ -215,8 +226,19 @@ impl Tabs {
             tabs.iter().filter_map(|of| keys.get(of).copied()).collect()
         };
         (self.looked_for, self.whose) = Default::default();
-        let results = results.iter();
-        let results = results.map(|(address, tabs)| (address.clone(), squares(tabs)));
+        // Pages that have text of the same tabs share what says so.
+        let mut known: HashMap<Arc<Vec<usize>>, Arc<BTreeSet<Piece>>> = HashMap::new();
+        let mut results = Vec::new();
+        for (number, page, address, tabs) in with_words {
+            let words = known.entry(tabs).or_insert_with_key(|tabs| {
+                let words = squares(tabs).into_iter().map(Piece::before);
+                Arc::new(words.collect())
+            });
+            if let Some(tab) = keys.get(&number).and_then(|key| self.tab_mut(*key)) {
+                tab.had_words(page, words.clone());
+            }
+            results.extend(address.map(|address| (address, words.clone())));
+        }
         self.looked_for.keep_results(results, registry);
         for (number, tabs) in told {
             let tab = keys.get(&number).and_then(|key| self.tab_mut(*key));
@@ -324,6 +346,15 @@ mod tests {
             history,
             now: None,
             title: title.map(str::to_owned),
+        }
+    }
+
+    /// What says that the first page of a tab, or its conversation, has text of `tabs`.
+    fn of(tabs: Arc<Vec<usize>>) -> TextOf {
+        TextOf {
+            page: 0,
+            tabs,
+            is_led_to: false,
         }
     }
 
@@ -698,6 +729,83 @@ mod tests {
         }
     }
 
+    /// What results lead on to on their site has the words in its address too, or on it.
+    #[test]
+    fn what_the_results_for_a_passage_led_on_to_is_locked_with_its_tab_in_that_tab_alone() {
+        let (own, without) = (with_own_search(), ProviderRegistry::default());
+        let net = Net::default();
+        let a_page = || page(went(&[("/1", None)]), None);
+        let mut tabs = net.started(one_desk(vec![a_page(), a_page()]));
+        let results = look_for(&mut tabs, 2, "the winter offer", &own);
+        let go = |tabs: &mut Tabs, tab: TabKey, to: &str| {
+            let _nav = tabs.tab_mut(tab).unwrap().open(at(to));
+        };
+        let more = "https://find.test/more?of=the%20winter%20offer";
+        go(&mut tabs, results, more);
+        // The same page in another tab came there in another way.
+        go(&mut tabs, 3, more);
+        let text = to_text(&tabs.described(&nowhere));
+        assert!(text.contains(r#""text_of":[0]"#) && text.contains(r#""led_from":[0]"#));
+        // With the search or without it, over and over.
+        for services in [&own, &without, &without, &own] {
+            let text = to_text(&tabs.described(&nowhere));
+            tabs = net.tabs();
+            tabs.have_again(from_text(text.as_bytes()).unwrap(), services);
+            assert_eq!(to_text(&tabs.described(&nowhere)), text);
+            let ids: Vec<_> = tabs.ids().collect();
+            let off_limits = |tabs: &mut Tabs| -> Vec<bool> {
+                tabs.apply(StageMove::ToggleLock(ids[0])).unwrap();
+                let off = ids.iter().map(|tab| tabs.is_off_limits(*tab)).collect();
+                tabs.apply(StageMove::ToggleLock(ids[0])).unwrap();
+                off
+            };
+            assert_eq!(off_limits(&mut tabs), [true, false, true]);
+            // And so is what it leads on to now, but nothing on another site.
+            go(&mut tabs, ids[2], "https://find.test/even/more");
+            assert_eq!(off_limits(&mut tabs), [true, false, true]);
+            go(&mut tabs, ids[2], "https://a.test/found");
+            assert_eq!(off_limits(&mut tabs), [true, false, false]);
+            for _ in 0..2 {
+                let _nav = tabs.tab_mut(ids[2]).unwrap().back();
+            }
+            assert_eq!(off_limits(&mut tabs), [true, false, true]);
+            tabs = net.tabs();
+            tabs.have_again(from_text(text.as_bytes()).unwrap(), services);
+        }
+    }
+
+    /// Over the internet the results go only when the user picks them, as they do before a start.
+    #[test]
+    fn the_results_for_a_passage_are_picked_as_one_thing_after_a_start() {
+        let net = Net::default();
+        let a_page = || page(went(&[("/1", None)]), None);
+        let asks = || talk(ProviderId::Claude, "Why?");
+        let mut tabs = net.started(one_desk(vec![a_page(), asks()]));
+        look_for(
+            &mut tabs,
+            2,
+            "the winter offer",
+            &ProviderRegistry::default(),
+        );
+        let mut tabs = net.started(tabs.described(&nowhere));
+        let [square, asks, results] = tabs.ids().collect::<Vec<_>>()[..] else {
+            panic!("three tabs");
+        };
+        let of_results = |tabs: &Tabs| {
+            let all = tabs.picked_with(results);
+            let may = |tab| tabs.tab(tab).unwrap().conversation().unwrap();
+            (all.len(), may(asks).may_be_told(asks, &all))
+        };
+        assert_eq!(of_results(&tabs), (2, false));
+        let all = tabs.picked_with(results);
+        let conversation = tabs.tab_mut(asks).unwrap().conversation_mut().unwrap();
+        conversation.pick(all);
+        assert_eq!(of_results(&tabs), (2, true));
+        // That picks nothing else of the square the passage is from.
+        let conversation = tabs.tab(asks).unwrap().conversation().unwrap();
+        assert!(!conversation.may_be_told(asks, &tabs.picked_with(square)));
+    }
+
     #[test]
     fn a_desk_that_was_added_is_not_there_with_nothing_on_it() {
         let page_tab = || page(went(&[("/1", None)]), None);
@@ -739,7 +847,7 @@ mod tests {
         // The locked tab is on the desk after the last one there can be.
         let mut results = tab(page(went(&[("/1", None)]), None));
         let tabs = Arc::new(vec![1, 2]);
-        results.text_of = vec![TextOf { page: 0, tabs }];
+        results.text_of = vec![of(tabs)];
         let mut over = tab(Holds::Nothing);
         over.locked = true;
         let mut desks = vec![desk(vec![results, tab(Holds::Nothing)], 1)];
@@ -768,7 +876,10 @@ mod tests {
             let LaunchTarget::Results(address) = target else {
                 panic!("a search");
             };
-            let _nav = tabs.tab_mut(tab).unwrap().open(address);
+            // As for a query that the user typed.
+            let page = tabs.tab_mut(tab).unwrap();
+            page.looks_for(BTreeSet::new());
+            let _nav = page.open(address);
         };
         let net = Net::default();
         let a_page = || page(went(&[("/1", None)]), None);
@@ -868,7 +979,7 @@ mod tests {
         let a_page = || page(went(&[("/1", None)]), None);
         let mut told = tab(talk(ProviderId::Claude, "Why so low?"));
         let tabs = Arc::new(vec![0]);
-        told.text_of = vec![TextOf { page: 0, tabs }];
+        told.text_of = vec![of(tabs)];
         let [other, away] = [ProviderId::Local, ProviderId::Gemini].map(|id| tab(talk(id, "Who?")));
         let there = vec![tab(a_page()), told, other, away];
         let mut tabs = net.started(Described {
@@ -928,7 +1039,9 @@ mod tests {
                 Some(_) => {}
                 None => {
                     for (n, entry) in page.history().entries().iter().enumerate() {
-                        has(Some(n), tabs.looked_for.squares(&entry.address).collect());
+                        let results = tabs.looked_for.words(&entry.address);
+                        let words = results.chain(entry.words.iter().cloned());
+                        has(Some(n), words.map(|piece| piece.square()).collect());
                     }
                 }
             }
@@ -961,7 +1074,7 @@ mod tests {
                     let tab = ids[any(ids.len())];
                     let is_talk = tabs.tab(tab).unwrap().conversation().is_some();
                     let word = words[any(words.len())];
-                    match any(12) {
+                    match any(13) {
                         0 => drop(tabs.apply(StageMove::Open { beside: None })),
                         1 => drop(tabs.apply(StageMove::ToggleLock(tab))),
                         2 => drop(tabs.apply(StageMove::Close(tab))),
@@ -988,7 +1101,20 @@ mod tests {
                             if let Ok(LaunchTarget::Results(address)) =
                                 registry.target(search, word)
                             {
-                                drop(tabs.tab_mut(tab).unwrap().open(address));
+                                let page = tabs.tab_mut(tab).unwrap();
+                                page.looks_for(BTreeSet::new());
+                                drop(page.open(address));
+                            }
+                        }
+                        // On to another page of the site, and to other results there.
+                        12 if !is_talk => {
+                            let page = tabs.tab_mut(tab).unwrap();
+                            let more = |at: &Address| match any(2) {
+                                0 => Address::parse(&format!("{}/more", at.origin)),
+                                _ => Address::parse(&at.url().replace("q=", "q=more%20")),
+                            };
+                            if let Some(Ok(more)) = page.address().map(more) {
+                                drop(page.open(more));
                             }
                         }
                         10 if !is_talk => {

@@ -129,6 +129,7 @@
 //! the wasm shell follows too.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
@@ -156,7 +157,7 @@ use rweb_webview::{
 use crate::address::Address;
 use crate::ahead::{Ahead, NotAhead};
 use crate::ai::{
-    AiConversation, MAX_TITLE_BYTES, address_of_link, cut, is_unseen, one_line, shortened,
+    AiConversation, MAX_TITLE_BYTES, Piece, address_of_link, cut, is_unseen, one_line, shortened,
 };
 use crate::closed::Kept;
 use crate::embedder::BrowserEmbedder;
@@ -592,6 +593,9 @@ pub struct PageLink {
     pub from: String,
     /// The cookie context it is followed in.
     pub site: SiteContext,
+    /// The passages of other squares that were looked for there, when the link stays on the site of the
+    /// search: their words can be in it.
+    pub words: BTreeSet<Piece>,
 }
 
 impl Start {
@@ -650,6 +654,9 @@ pub struct BrowserTab {
     key: TabKey,
     slot: Slot,
     history: History,
+    /// The passages of other squares that the next address opened here looks for, when something else is
+    /// known of that than where it is gone to from ([`BrowserTab::looks_for`]).
+    words: Option<BTreeSet<Piece>>,
     generation: u64,
     started: Option<(u64, Start)>,
     /// Where a redirect to another origin led the load of the current entry. The entry takes that
@@ -712,6 +719,7 @@ impl BrowserTab {
             web,
             slot: Slot::Empty,
             history: History::new(),
+            words: None,
             generation: 0,
             started: None,
             led_to: None,
@@ -800,7 +808,7 @@ impl BrowserTab {
     /// The URL bar's badge: which engine shows the page, or which service the conversation is with.
     pub fn badge(&self) -> Option<Badge> {
         match self.conversation() {
-            Some(conversation) => Some(Badge::Service(conversation.provider())),
+            Some(conversation) => Some(Badge::Service(conversation.provider().into())),
             None => EngineBadge::of(self.engine()).map(Badge::Engine),
         }
     }
@@ -835,15 +843,6 @@ impl BrowserTab {
         match &self.slot {
             Slot::Conversation(conversation) => Some(conversation),
             _ => None,
-        }
-    }
-
-    /// Whether a reload does something: it loads the page again, or asks the last question of a
-    /// conversation again ([`AiConversation::can_reload`]).
-    pub fn can_reload(&self) -> bool {
-        match self.conversation() {
-            Some(conversation) => conversation.can_reload(),
-            None => self.address().is_some(),
         }
     }
 
@@ -950,8 +949,8 @@ impl BrowserTab {
     }
 
     /// The address that was asked for the current entry's page: the entry's own, or where a redirect to
-    /// another origin led from there while nothing has landed. Whatever shows is of it, and what went wrong with
-    /// a load is about it; [`BrowserTab::address`] is only what is asked for again.
+    /// another origin led from there while nothing has landed. Whatever shows is of it, and what went wrong
+    /// with a load is about it; [`BrowserTab::address`] is only what is asked for again.
     pub fn asked(&self) -> Option<&Address> {
         self.led_to.as_ref().or_else(|| self.address())
     }
@@ -976,6 +975,24 @@ impl BrowserTab {
             Some(Address { origin, path })
         });
         Some(shown.unwrap_or_else(|| current.clone()))
+    }
+
+    /// The address opened next in the tab looks for `words`, passages of other squares: their words are in
+    /// it, and will be in what the tab shows.
+    pub(crate) fn looks_for(&mut self, words: BTreeSet<Piece>) {
+        self.words = Some(words);
+    }
+
+    /// Page `at` of its history has `words`, as an earlier run of the browser knew.
+    pub(crate) fn had_words(&mut self, at: usize, words: std::sync::Arc<BTreeSet<Piece>>) {
+        self.history.had_words(at, words);
+    }
+
+    /// The passages of other squares that were looked for in what the tab shows, or is about to show.
+    pub(crate) fn looked_for(&self) -> BTreeSet<Piece> {
+        let shown = self.shown_address();
+        let words = self.history.words(shown.as_ref()).map(|(_, piece)| piece);
+        words.chain(self.words.iter().flatten()).cloned().collect()
     }
 
     /// Whether the document or scene that was drawn last, page `drawn` of a runtime tab, is still what the
@@ -1341,8 +1358,8 @@ impl BrowserTab {
         self.runtime_tab().is_some_and(is_here) && self.guest.borrow().frame_inert().is_some()
     }
 
-    /// Whether what shows is a page of the address the header shows: not while the first of it is on its way, nor
-    /// where that was stopped, whatever shows then.
+    /// Whether what shows is a page of the address the header shows: not while the first of it is on its way,
+    /// nor where that was stopped, whatever shows then.
     pub(crate) fn shows_its_page(&self) -> bool {
         let tab = match &self.slot {
             Slot::Open(tab) => tab,
@@ -1362,8 +1379,9 @@ impl BrowserTab {
         shown.is_some() && shown == self.asked().map(|address| &*address.path)
     }
 
-    /// What the browser says below the header, if the address the header shows did not bring what shows there: a
-    /// page that came with `banner`, or one that is not of the address, for the user stopped that ([`Strip`]).
+    /// What the browser says below the header, if the address the header shows did not bring what shows
+    /// there: a page that came with `banner`, or one that is not of the address, for the user stopped that
+    /// ([`Strip`]).
     pub fn strip(&self, banner: Option<&TabError>) -> Option<Strip> {
         let asked = self.asked()?;
         let shown = self.runtime_tab().and_then(|tab| {
@@ -1706,10 +1724,14 @@ impl BrowserTab {
                 Decision::Blocked(reason) => return Err(reason.explain().to_owned()),
             }
         };
+        let words = self
+            .history
+            .words_at(self.shown_address().as_ref(), &address);
         Ok(PageLink {
             address,
             from,
             site,
+            words,
         })
     }
 
@@ -1721,6 +1743,7 @@ impl BrowserTab {
             undo: Undo::Discard,
             began: None,
         };
+        self.words = Some(link.words);
         self.go_with(link.address, How::Push, start, meanwhile)
     }
 
@@ -1910,6 +1933,9 @@ impl BrowserTab {
         self.restarted = false;
         if how == How::Push {
             self.history.push(address.clone());
+            if let Some(words) = self.words.take() {
+                self.history.looks_for(words);
+            }
         }
         self.led_to = (how == How::Redirect).then(|| address.clone());
         let entry = self.history.current().cloned();
@@ -3938,15 +3964,33 @@ fn can_be_seen(raw: &str) -> Option<String> {
     Some(shown_title(raw)).filter(|title| !title.is_empty())
 }
 
-/// `raw` as a title is shown: see [`BrowserTab::title`]. Empty when nothing of it is to be seen.
+/// `raw` as a title is shown: see [`BrowserTab::title`]. White space of any kind, the end of a line too, is
+/// one space. Empty when nothing of it is to be seen. It is made for each frame, and what a conversation begins
+/// with can be a long text, so no more is read than is shown.
 pub(crate) fn shown_title(raw: &str) -> String {
-    let line = plain_line(raw);
+    let (mut line, mut behind_space) = (String::new(), false);
+    for c in shown_chars(raw) {
+        if line.len() > MAX_TITLE_BYTES {
+            break;
+        }
+        match c {
+            ' ' => behind_space = true,
+            c => {
+                if behind_space && !line.is_empty() {
+                    line.push(' ');
+                }
+                behind_space = false;
+                line.push(c);
+            }
+        }
+    }
+    let title = cut(&line, MAX_TITLE_BYTES).trim_end();
     // Joiners and selectors only say how the characters beside them look.
     let looks = |c| matches!(c, ' ' | '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}');
-    if line.chars().all(looks) {
-        return String::new();
+    match title.chars().all(looks) {
+        true => String::new(),
+        false => title.to_owned(),
     }
-    cut(&line, MAX_TITLE_BYTES).trim_end().to_owned()
 }
 
 /// `text`, which a page or its server may have chosen a part of, as one of the browser's own rows says
@@ -3967,24 +4011,23 @@ fn plain_line(raw: &str) -> String {
 /// `raw` without what does not show and what turns text round, so that it can stand beside words of the
 /// browser's own. Every white space, the end of a line too, is a space.
 pub(crate) fn shown(raw: &str) -> String {
-    let mut line = String::with_capacity(raw.len());
-    for c in raw.chars() {
-        let shows = match c {
-            _ if c.is_whitespace() || c.is_control() => {
-                line.push(' ');
-                continue;
-            }
+    shown_chars(raw).collect()
+}
+
+fn shown_chars(raw: &str) -> impl Iterator<Item = char> + '_ {
+    let mut before = ' ';
+    raw.chars().filter_map(move |c| {
+        before = match c {
+            _ if c.is_whitespace() || c.is_control() => ' ',
             // These say how the character before them looks, where there is one.
-            '\u{fe00}'..='\u{fe0f}' => !line.is_empty() && !line.ends_with(' '),
+            '\u{fe00}'..='\u{fe0f}' if before != ' ' => c,
             // A letter of which nothing is raised is a blank.
-            '\u{2800}' => false,
-            c => !is_unseen(c),
+            '\u{2800}' => return None,
+            c if is_unseen(c) => return None,
+            c => c,
         };
-        if shows {
-            line.push(c);
-        }
-    }
-    line
+        Some(before)
+    })
 }
 
 #[cfg(test)]
@@ -4048,7 +4091,7 @@ mod tests {
         registry.get(id).and_then(|s| s.ai()).unwrap()
     }
 
-    /// An empty conversation with the service on this machine.
+    /// An empty conversation with the service on this computer.
     fn talking(net: &Net) -> BrowserTab {
         let mut tab = net.tab();
         assert!(tab.begin_conversation(service(ProviderId::Local)));
@@ -4088,7 +4131,7 @@ mod tests {
         assert_eq!(tab.load_state().label(), "conversation");
         assert_eq!(tab.state_word(), "conversation");
         assert!(matches!(tab.render(), PageView::Conversation));
-        assert_eq!(tab.badge(), Some(Badge::Service(ProviderId::Claude)));
+        assert_eq!(tab.badge(), Some(Badge::Service(ProviderId::Claude.into())));
         // Its service names it until the first question does, on one line.
         assert_eq!(tab.title(), "Claude");
         let mut tab = talking(&net);
@@ -4225,7 +4268,7 @@ mod tests {
         };
         let mut tab = left(" When is\nhigh tide?");
         assert_eq!(tab.title(), "When is high tide?");
-        assert!(tab.holds_something() && !tab.may_have_text() && !tab.can_reload());
+        assert!(tab.holds_something() && !tab.may_have_text());
         assert!(matches!(tab.render(), PageView::Conversation));
         ask(&mut tab, "Where?");
         assert_eq!(tab.title(), "Where?");
@@ -4280,8 +4323,11 @@ mod tests {
             "127.0.0.1:11434: the service answered 429: Slow down"
         );
         assert_eq!(
-            fails(AiError::Network("offline".into())),
-            "127.0.0.1:11434: the service was not reached: offline"
+            fails(AiError::Network(FetchError::new(
+                FetchErrorKind::Other,
+                "offline"
+            ))),
+            "127.0.0.1:11434: no answer came: offline"
         );
         // However long.
         let long = fails(said(&"é".repeat(5000)));
@@ -4328,7 +4374,7 @@ mod tests {
         let _nav = tab.open(at("https://a.test/x"));
         assert!(tab.conversation().is_none() && tab.conversation_mut().is_none());
         assert!(!tab.answering());
-        assert_ne!(tab.badge(), Some(Badge::Service(ProviderId::Local)));
+        assert_ne!(tab.badge(), Some(Badge::Service(ProviderId::Local.into())));
         assert_eq!(tab.title(), "x · a.test");
         assert_ne!(tab.revision(), shown);
         assert_eq!(tab.history().entries().len(), 1);
@@ -4404,6 +4450,7 @@ mod tests {
             address: to.clone(),
             from: String::new(),
             site: SiteContext::CrossSiteNavigation,
+            words: BTreeSet::new(),
         };
         assert_eq!(link, expected);
         assert!(tab.conversation().is_some());
@@ -4475,6 +4522,27 @@ mod tests {
         assert_eq!(tab.load_state(), LoadState::Conversation);
         assert_eq!(tab.revision(), shown);
         assert!(net.0.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_title_is_the_start_of_the_text_on_one_line() {
+        for (raw, title) in [
+            ("", ""),
+            (" \n\u{200b} ", ""),
+            ("\n  A  felt\t\u{202e}hat\u{0} \n", "A felt hat"),
+            ("a\u{200b}b", "ab"),
+        ] {
+            assert_eq!(shown_title(raw), title, "{raw:?}");
+        }
+        // At the most it has, wherever a word or a letter ends there.
+        for start in ["", "a", "ab"] {
+            for word in ["é", "to ", "a\n\n", &"b".repeat(400)] {
+                let raw = format!("{start}{}", word.repeat(300));
+                let line = crate::ai::one_line(&shown(&raw));
+                let title = cut(&line, MAX_TITLE_BYTES).trim_end();
+                assert_eq!(shown_title(&raw), title, "{start}{word}");
+            }
+        }
     }
 
     #[test]

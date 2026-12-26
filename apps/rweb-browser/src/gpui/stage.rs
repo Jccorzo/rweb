@@ -1,10 +1,11 @@
 //! The stage: the squares of the desk in front, where each is, and what follows from a move of it.
 //!
-//! Every tab, square and desk moves through [`BrowserWindow::apply_stage`]. It needs no window: what
-//! does is made by the next frame. Where the squares go is worked out from the window's size and
-//! never measured, so the first frame after a move is right, and what is dragged is told what it is over
-//! before there is one. The bar has its room at its edge first ([`BrowserWindow::bar_and_room`]), and
-//! nothing else takes it from the window.
+//! Every tab, square and desk moves through [`BrowserWindow::apply_stage`], but for what opens for a query,
+//! an address or a link ([`BrowserWindow::opened`]). What is left to the window of either is
+//! [`BrowserWindow::carry_out`]'s. None of it needs a window: what does is made by the next frame. Where the
+//! squares go is worked out from the window's size and never measured, so the first frame after a move is
+//! right, and what is dragged is told what it is over before there is one. The bar has its room at its edge
+//! first ([`BrowserWindow::bar_and_room`]), and nothing else takes it from the window.
 //!
 //! What moves is [`StageMotion`]'s, by the one time each frame is drawn for ([`BrowserWindow::clock`]).
 //! A square on its way is drawn where it is by then, and what is in it as large as it will be once it
@@ -77,6 +78,9 @@ enum Place {
 pub(super) struct Before {
     on_screen: Vec<TabKey>,
     front: Option<TabKey>,
+    /// The user does not bring what comes on the stage with it: the browser starts, or its window has another
+    /// width.
+    by_itself: bool,
 }
 
 /// The stage of a frame ([`BrowserWindow::settle_stage`]).
@@ -122,7 +126,10 @@ impl BrowserWindow {
             // Its history is kept, to have the tab again.
             self.before_leaving(*tab, cx);
         }
-        let before = self.before();
+        let before = Before {
+            by_itself: matches!(mv, StageMove::Resized(_)),
+            ..self.before()
+        };
         let by_itself = mv.opens_by_itself();
         let moved = match cx.reduce_motion() {
             true => self.tabs.apply_at_once(mv)?,
@@ -150,6 +157,7 @@ impl BrowserWindow {
         Before {
             on_screen: self.tabs.desks().on_screen(),
             front: self.front(),
+            by_itself: false,
         }
     }
 
@@ -161,6 +169,7 @@ impl BrowserWindow {
         let before = Before {
             on_screen: Vec::new(),
             front: None,
+            by_itself: true,
         };
         self.carry_out(Moved::default(), before, cx);
     }
@@ -208,8 +217,9 @@ impl BrowserWindow {
         let came = on_screen.iter().filter(|t| !before.on_screen.contains(t));
         for tab in came.clone() {
             // One that an earlier run of the browser left loads when it is on screen first, whatever brings
-            // it there.
-            if self.tabs.tab(*tab).is_some_and(BrowserTab::waits) {
+            // it there. But for a search the user has to ask, or to bring it there themselves.
+            let asks = before.by_itself && self.tabs.asks_a_search(*tab, &self.services.registry);
+            if !asks && self.tabs.tab(*tab).is_some_and(BrowserTab::waits) {
                 self.navigate_with(*tab, cx, BrowserTab::reopen);
             }
         }
@@ -744,8 +754,8 @@ impl BrowserWindow {
             .into_any_element()
     }
 
-    /// The browser's rows above the page of tab `id`, in a square `width` pixels wide and `height` high inside of
-    /// its frame: the header first, and then what is to be answered before what is only to be read.
+    /// The browser's rows above the page of tab `id`, in a square `width` pixels wide and `height` high
+    /// inside of its frame: the header first, and then what is to be answered before what is only to be read.
     fn rows_above(
         &mut self,
         id: TabKey,
@@ -818,7 +828,7 @@ impl BrowserWindow {
         let colors = on_paper();
         let card = |id: TabKey| {
             let (pose, tab) = (self.motion.flight(id, now)?, self.tabs.tab(id)?);
-            let badge = tab.badge().map(|badge| {
+            let badge = self.badge_of(id).map(|badge| {
                 div()
                     .flex_none()
                     .px(px(5.))

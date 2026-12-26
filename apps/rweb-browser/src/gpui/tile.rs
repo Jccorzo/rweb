@@ -27,6 +27,7 @@ use super::theme::{
 };
 use super::{BrowserWindow, TabModels, images, page, scroll};
 use crate::address::{Address, Security};
+use crate::ai::Act;
 use crate::bsp::TileRect;
 use crate::desks::{DockEdge, StageMove};
 use crate::header::{
@@ -34,7 +35,7 @@ use crate::header::{
 };
 use crate::scroll::{AreaId, Axis};
 use crate::tab::{BrowserTab, LoadState, PageOutput, PageView, said_in_a_row};
-use crate::urlbar::{Label, UrlBar};
+use crate::urlbar::{Badge, Label, UrlBar};
 use crate::web::{TabKey, WebSurfaces};
 
 /// How much paper there is around an interactive page, in pixels.
@@ -117,8 +118,9 @@ impl BrowserWindow {
         };
         if let (PageView::Conversation, Some(conversation)) = (&view, tab.conversation()) {
             ui.show_conversation(conversation, revision.talk, cx);
-            let document = ui.document.clone();
-            return self.with_offer(id, document, cx);
+            // It waits with what came while the user selects in it.
+            ui.drawn = ui.shows_talk(revision.talk).then_some(revision);
+            return self.render_talk(id, cx);
         }
         ui.leave_conversation(cx);
         let (page, output) = match view {
@@ -324,8 +326,8 @@ impl BrowserWindow {
             _ => None,
         };
         let address_px = room.for_address(width, several);
-        // A host that is a little too long for that takes some of the room that is kept to take hold of the square,
-        // and so does what is said before it when that is longer than usual.
+        // A host that is a little too long for that takes some of the room that is kept to take hold of the
+        // square, and so does what is said before it when that is longer than usual.
         let label = tab.label().filter(|_| room.has(HeaderPart::Security));
         let longer = label.map_or(0.0, |label| longer_px(label.says()));
         let missing = tab
@@ -411,8 +413,8 @@ impl BrowserWindow {
         );
         let stop = self.stop_in_header(id);
         let mut buttons = Vec::new();
-        let again = tab.conversation().is_some();
-        if !again {
+        let conversation = tab.conversation();
+        if conversation.is_none() {
             let back = quiet(back.tab_index(stop), history.can_go_back(), colors);
             buttons.push(back.into_any_element());
             if room.has(HeaderPart::Forward) {
@@ -424,24 +426,24 @@ impl BrowserWindow {
             buttons.push(self.stop_button(id, cx));
             return buttons;
         }
-        // Without its key nothing comes of asking a service again.
-        let lacks_key = tab
-            .conversation()
-            .is_some_and(|c| self.services.lacks(c.provider()).is_some());
-        let can_reload = tab.can_reload() && !lacks_key;
-        if again && !can_reload {
+        let can_reload = self.tabs.can_reload(id);
+        if let Some(conversation) = conversation {
+            // Without its key nothing comes of asking a service again.
+            let lacks_key = self.services.lacks(conversation.provider()).is_some();
+            if can_reload && !lacks_key {
+                let again =
+                    plain_sign("reload", "↻", Act::TryAgain.label(), colors).on_click(cx.listener(
+                        move |this, event, window, cx| this.again_pressed(id, event, window, cx),
+                    ));
+                buttons.push(quiet(again.tab_index(stop), true, colors).into_any_element());
+            }
             return buttons;
         }
-        let says = if again { "Ask again" } else { "Reload" };
-        let reload = plain_sign("reload", "↻", says, colors).on_click(cx.listener(
-            move |this, click: &ClickEvent, window, cx| {
+        let reload = plain_sign("reload", "↻", "Reload", colors).on_click(cx.listener(
+            move |this, click: &ClickEvent, _, cx| {
                 // The first click of a double click may have stopped a load here.
-                if goes_on(click) {
-                    return;
-                }
-                match again {
-                    true => this.again_pressed(id, click, window, cx),
-                    false => this.navigate_with(id, cx, BrowserTab::reload),
+                if !goes_on(click) {
+                    this.navigate_with(id, cx, BrowserTab::reload);
                 }
             },
         ));
@@ -460,6 +462,13 @@ impl BrowserWindow {
             .into_any_element()
     }
 
+    /// The badge of tab `id`. That of a conversation has the number that tells its answers from those that the
+    /// same service gave to the same question in another square.
+    pub(super) fn badge_of(&self, id: TabKey) -> Option<Badge> {
+        let of = self.tabs.name_of(id).map(Badge::Service);
+        of.or_else(|| self.tabs.tab(id)?.badge())
+    }
+
     /// Which engine shows the page, or, fainter, that one is asked for a page, or which service answers: what
     /// is known of it opens with it.
     fn engine_badge_button(
@@ -469,7 +478,8 @@ impl BrowserWindow {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let colors = self.colors();
-        let (badge, is_reached) = (tab.badge()?, tab.is_reached());
+        let badge = self.badge_of(id)?;
+        let is_reached = tab.is_reached();
         let about = format!("About This Page: {}", badge.meaning(is_reached));
         Some(
             chrome_button("engine-badge", badge.shown(is_reached), about, colors)
@@ -485,8 +495,8 @@ impl BrowserWindow {
     }
 
     /// The address of tab `id`: the field while the user types in it, else how the connection is protected or
-    /// that no page came ([`Label`]), the host and the path, in `width` pixels. What went wrong is told below the
-    /// header. A conversation has its first question there.
+    /// that no page came ([`Label`]), the host and the path, in `width` pixels. What went wrong is told below
+    /// the header. A conversation has its first question there.
     fn address_parts(
         &self,
         id: TabKey,
@@ -606,8 +616,8 @@ impl BrowserWindow {
         label.into_iter().chain([chip]).collect()
     }
 
-    /// What is done with square `id`, at the end of its header: with the page it shows to nobody else, and, where
-    /// there are `several`, with the square. One alone has the bar for that.
+    /// What is done with square `id`, at the end of its header: with the page it shows to nobody else, and,
+    /// where there are `several`, with the square. One alone has the bar for that.
     fn square_buttons(
         &self,
         id: TabKey,
@@ -675,10 +685,10 @@ impl BrowserWindow {
         buttons
     }
 
-    /// What the page of tab `id` asks for, with the answers, in a square with `room` below its header. It can be
-    /// read and answered however little that is: where there is not enough for all of it, what is asked scrolls,
-    /// with what allows it behind it, and beside that "Deny" stays in sight. So one can refuse at once, and
-    /// allow only what one went through. An answer the keyboard goes to is scrolled into sight.
+    /// What the page of tab `id` asks for, with the answers, in a square with `room` below its header. It can
+    /// be read and answered however little that is: where there is not enough for all of it, what is asked
+    /// scrolls, with what allows it behind it, and beside that "Deny" stays in sight. So one can refuse at
+    /// once, and allow only what one went through. An answer the keyboard goes to is scrolled into sight.
     pub(super) fn render_prompt(
         &mut self,
         id: TabKey,
@@ -849,9 +859,9 @@ impl BrowserWindow {
         )
     }
 
-    /// Whether `click` on an answer to request `asked` counts in the square of tab `id`: the request it was drawn
-    /// for is still the one that is asked there, and was in sight for [`READ_FOR`] when it was pressed. So a press
-    /// meant for the page, or for the request before, answers nothing.
+    /// Whether `click` on an answer to request `asked` counts in the square of tab `id`: the request it was
+    /// drawn for is still the one that is asked there, and was in sight for [`READ_FOR`] when it was pressed.
+    /// So a press meant for the page, or for the request before, answers nothing.
     fn is_read(&self, id: TabKey, asked: PromptId, click: &ClickEvent, cx: &App) -> bool {
         let Some(ui) = self.ui.get(&id) else {
             return false;
@@ -865,8 +875,8 @@ impl BrowserWindow {
     }
 
     /// Notes from when on what each page asks for is in sight, once per frame at `now`: from when its square
-    /// `rests` on the stage with it, at the place that says. One that took the place of another, whose square is
-    /// on its way, came to another place at once or is not on screen begins anew.
+    /// `rests` on the stage with it, at the place that says. One that took the place of another, whose square
+    /// is on its way, came to another place at once or is not on screen begins anew.
     pub(super) fn note_prompts(&mut self, now: Duration, rests: &BTreeMap<TabKey, TileRect>) {
         for (id, ui) in &mut self.ui {
             let prompt = self.tabs.tab(*id).and_then(BrowserTab::prompt);
@@ -1079,8 +1089,8 @@ const PROMPT_GAP_PX: f32 = 6.0;
 const PROMPT_PAD_PX: f32 = 6.0;
 const LOW_PROMPT_PAD_PX: f32 = 1.0;
 
-/// How high a prompt is in a square `width` pixels wide whose text is `letters` long, in pixels, with the answers
-/// `beside` that or below it: about, and no less.
+/// How high a prompt is in a square `width` pixels wide whose text is `letters` long, in pixels, with the
+/// answers `beside` that or below it: about, and no less.
 fn prompt_px(width: f32, letters: f32, beside: bool) -> f32 {
     let of = |rows: f32| rows * (WORD_BUTTON_PX + PROMPT_GAP_PX);
     let inside = (width - 2.0 * ROW_INSET_PX).max(1.0);
@@ -1101,10 +1111,10 @@ const CLOSE: &str = if cfg!(target_os = "macos") {
 };
 
 /// What has the browser ask for an address once more, wherever that is offered.
-pub(super) const TRY_AGAIN: &str = "Try again";
+const TRY_AGAIN: &str = "Try again";
 
-/// A button of the history: it stands back behind the address until the pointer or the keyboard is on it, and is
-/// fainter, and no stop of Tab, where it leads nowhere.
+/// A button of the history: it stands back behind the address until the pointer or the keyboard is on it, and
+/// is fainter, and no stop of Tab, where it leads nowhere.
 fn quiet<E: InteractiveElement + Styled>(button: E, leads: bool, colors: Colors) -> E {
     let button = button.text_color(colors.faint);
     match leads {
@@ -1129,15 +1139,20 @@ fn row_below(ground: Rgba, line: Rgba) -> Div {
         .text_size(px(ROW_TEXT_PX))
 }
 
-/// The row `id` that `says` why there is not what was asked for, with a mark of the colour `mark` at its side: of
-/// a page above it, of an answer below it. What can be done about that comes after the words.
-pub(super) fn strip(
+/// The mark at the side of a row that says why there is not what was asked for: `colour` says how bad that is.
+pub(super) fn side_mark(colour: Rgba) -> Div {
+    let side = div().absolute().left_0().top_0().bottom_0();
+    side.w(px(3.)).bg(colour)
+}
+
+/// The row `id` above a page that `says` why there is not what was asked for, with a mark of the colour `mark`
+/// at its side. What can be done about that comes after the words.
+fn strip(
     id: &'static str,
     says: SharedString,
     mark: Rgba,
     colors: Colors,
 ) -> impl StatefulInteractiveElement + Styled + ParentElement + IntoElement {
-    let side = div().absolute().left_0().top_0().bottom_0();
     row_below(colors.raised, colors.line_strong)
         .id(id)
         .test_support()
@@ -1145,7 +1160,7 @@ pub(super) fn strip(
         .aria_label(says.clone())
         .relative()
         .items_start()
-        .child(side.w(px(3.)).bg(mark))
+        .child(side_mark(mark))
         .child(
             div()
                 .flex_1()
