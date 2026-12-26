@@ -694,7 +694,7 @@ mod tests {
     fn a_desk_that_was_added_is_not_there_with_nothing_on_it() {
         let page_tab = || page(went(&[("/1", None)]), None);
         let with = |holds: Vec<Holds>| {
-            let tree = Some(BspNode::Leaf(0)).filter(|_| !holds.is_empty());
+            let tree = (!holds.is_empty()).then_some(BspNode::Leaf(0));
             DescribedDesk {
                 active: tree.as_ref().map(|_| 0),
                 tree,
