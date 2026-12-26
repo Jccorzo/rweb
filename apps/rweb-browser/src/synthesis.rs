@@ -364,7 +364,7 @@ pub fn page_text(output: &PageOutput) -> String {
 }
 
 /// The text of `document`, as far as a square is read: as copying all of it gives, without what
-/// stands for its images, and as the user sees it ([`seen`]).
+/// stands for its images, and as the user sees it.
 pub fn document_text(document: &Document) -> String {
     blocks_text(&document.blocks)
 }

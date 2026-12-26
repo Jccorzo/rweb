@@ -144,7 +144,7 @@ impl History {
     }
 
     /// Adds `address` after the current entry, dropping the entries forward of it. What was looked for
-    /// there goes along while that is on the same site ([`History::words_at`]).
+    /// there goes along while that is on the same site.
     pub fn push(&mut self, address: Address) {
         let words = self.words_at(None, &address);
         let keep = self.cursor.map_or(0, |c| c + 1);
