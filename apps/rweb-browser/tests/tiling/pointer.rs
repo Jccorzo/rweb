@@ -99,7 +99,7 @@ fn drag(h: &Harness, cx: &mut TestAppContext, from: Point<Pixels>, to: Point<Pix
 }
 
 /// The pointer goes to `to` with no button held.
-fn passes(h: &Harness, cx: &mut TestAppContext, to: Point<Pixels>) {
+pub(super) fn passes(h: &Harness, cx: &mut TestAppContext, to: Point<Pixels>) {
     let passes = MouseMoveEvent {
         position: to,
         ..Default::default()

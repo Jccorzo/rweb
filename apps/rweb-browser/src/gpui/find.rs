@@ -18,15 +18,15 @@
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, Element, Entity, EntityInputHandler as _, FontWeight, Role, SharedString,
-    Task, TestSupportExt as _, Window, div, px,
+    AnyElement, Context, Element, Entity, EntityInputHandler as _, FontWeight, MouseButton, Role,
+    SharedString, Task, TestSupportExt as _, Window, div, px,
 };
 use rweb_flow::gpui::DocumentFlow;
 
 use super::overlay::{Said, Told};
 use super::scroll::PageScrolls;
-use super::theme::{FIND_PX, chrome_button, on_paper};
-use super::{BrowserWindow, TabUi, has_focus};
+use super::theme::{FIND_PX, chrome_button, has_the_keyboard_go_to, on_paper};
+use super::{BrowserWindow, TabUi, has_focus, is_composing};
 use crate::find::{
     HitsTold, NotSearched, STAGE_FIND, Searched, StageFindEvent, StageSearch, StepTo, TYPING_RESTS,
 };
@@ -375,6 +375,10 @@ impl BrowserWindow {
                     false => self.look_for(&q, cx),
                 }
             }
+            // It says that what an input method composes is as it is to be, and that is searched for.
+            InputEvent::PressEnter { .. } if is_composing(state, window, cx) => {
+                self.end_composition(window, cx);
+            }
             InputEvent::PressEnter { shift, .. } => self.find_step(!shift, cx),
             // A press or Tab takes the focus by itself, and what is composed is searched for then.
             InputEvent::Blur => state.update(cx, |s, cx| s.unmark_text(window, cx)),
@@ -391,7 +395,9 @@ impl BrowserWindow {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if !self.find_has_row(window) {
-            return None;
+            // What has the focus for it meanwhile (`BrowserWindow::bring_focus_back`).
+            let place = || div().track_focus(&self.find_focus).into_any_element();
+            return self.find_is_open().then(place);
         }
         self.hint_find(window, cx);
         let colors = self.colors();
@@ -460,6 +466,7 @@ impl BrowserWindow {
                         .min_w(px(60.))
                         .text_color(on_paper().text)
                         .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                        .on_mouse_down(MouseButton::Left, has_the_keyboard_go_to(&self.find_input))
                         .child(Input::new(&self.find_input)),
                 )
                 .child(step(

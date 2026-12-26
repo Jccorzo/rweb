@@ -79,10 +79,16 @@ impl BrowserWindow {
     }
 
     /// The line below the header of square `id`, while the user types in its address field: what Enter
-    /// does, or why nothing came of it.
+    /// does, or why nothing came of it. A press elsewhere ends the typing at once, and this with the release
+    /// ([`super::gestures::Pointer::typed`]).
     pub(super) fn render_typed(&self, id: TabKey, cx: &mut Context<Self>) -> Option<AnyElement> {
         let colors = self.colors();
         let typing = self.tabs.tab(id)?.typing();
+        let mut pressed = self.pointer.typed.iter();
+        let typing = match pressed.find(|(tab, _)| *tab == id) {
+            Some((_, typed)) if !typing.is_text() => typed,
+            _ => typing,
+        };
         let typed = self.typed_as_address(typing.text()?);
         let registry = &self.services.registry;
         let says = match (typing, &typed) {
@@ -131,6 +137,7 @@ impl BrowserWindow {
             )
             .children(https.map(|https| {
                 chrome_button("url-https", "Open with https", "Open with https", colors)
+                    .tab_index(self.stop_in_header(id))
                     .text_size(px(12.))
                     .border_color(colors.line_strong)
                     .my(px(2.))

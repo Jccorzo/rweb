@@ -202,7 +202,7 @@ pub(super) fn click_at(w: &mut gpui_kit::Window, at: Point<Pixels>, count: usize
 }
 
 /// Double clicks at `at`: what the first click makes is drawn before the second one.
-fn double_click_at(h: &Harness, cx: &mut TestAppContext, at: Point<Pixels>) {
+pub(super) fn double_click_at(h: &Harness, cx: &mut TestAppContext, at: Point<Pixels>) {
     for count in [1, 2] {
         h.frame(cx, |w, cx| click_at(w, at, count, cx));
         cx.run_until_parked();

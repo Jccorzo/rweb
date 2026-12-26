@@ -130,3 +130,32 @@ async fn a_new_question_leaves_what_the_user_selected_before_it(cx: &mut TestApp
     // That line and the three blocks of the question, and nothing of the answer.
     assert_eq!(now - before, 4);
 }
+
+/// A service that is slow is told from one that hangs: after a while the square says for how long it was
+/// waited for, and goes on counting though nothing comes.
+#[gpui_kit::test]
+async fn a_square_says_how_long_it_waits(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    let part = service.answers(200);
+    launch(&h, cx, "When?", &[ProviderId::Local]);
+    let tab = active(&h, cx);
+    stands(&h, cx, tab, Standing::Waiting).await;
+    // The clock alone has the window draw.
+    let waits = |h: &Harness, cx: &mut TestAppContext, ms: u64| {
+        cx.executor().advance_clock(Duration::from_millis(ms));
+        cx.run_until_parked();
+        label(h, cx, tab, "answer-stands").unwrap()
+    };
+    assert_eq!(waits(&h, cx, 4_000), "Waiting for Local…");
+    assert_eq!(waits(&h, cx, 1_500), "Waiting for Local… 5 s");
+    assert_eq!(waits(&h, cx, 1_000), "Waiting for Local… 6 s");
+    assert_eq!(waits(&h, cx, 1_000), "Waiting for Local… 7 s");
+    part.send(&chat("At noon"));
+    stands(&h, cx, tab, Standing::Answering).await;
+    // The next one is waited for from its own start.
+    click_row(&h, cx, tab, "stop-answer");
+    let _part = service.answers(200);
+    click_row(&h, cx, tab, "ask-again");
+    stands(&h, cx, tab, Standing::Waiting).await;
+}

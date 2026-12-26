@@ -162,6 +162,7 @@ impl BrowserWindow {
         self.compare_answers(cx);
         if self.comparison.is_open() && window.last_input_was_keyboard() {
             self.release_native_focus();
+            self.focus_is_placed();
             self.take_focus(&self.comparison.text.clone(), window, cx);
         }
     }
@@ -518,6 +519,7 @@ impl BrowserWindow {
         let button = chrome_button("compare-open", TITLE, TITLE, colors)
             .border_color(colors.line_strong)
             .when(self.comparison.is_open(), |d| d.bg(colors.line))
+            .aria_expanded(self.comparison.is_open())
             .on_click(cx.listener(|this, _, _, cx| this.compare_answers(cx)));
         Some(button.into_any_element())
     }

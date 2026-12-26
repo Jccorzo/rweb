@@ -989,7 +989,8 @@ Nothing is on crates.io; every crate has `publish = false`.
     last ten, with their history and the place in each page, or their conversation, the lock, the squares
     they leave out, the desk and the place in the bar (`Tabs::to_reopen`, `StageMove::Reopen`,
     `BrowserTab::reopen`). It is in memory only. What was locked or left out by the key such a tab had is by
-    the one it has now, and the other way round (`Desks::is_locked`, `Desks::leaves_out`);
+    the one it has now, and the other way round (`Desks::is_locked`, `Desks::leaves_out`); what was picked of
+    it for a conversation, and what one was told of it, is of the tab it is now (`AiConversation::came_back`);
   - the right button, or `shift-f10`, opens a menu of what it is pressed on (`about`; `docs/BROWSER.md`,
     "The menus of the right button"): a tab in the bar, a page, a link in it. New for it are a tab that goes
     to another desk (`StageMove::MoveToDesk`) and a link that opens in a tab of its own, beside its square
@@ -1093,7 +1094,10 @@ Nothing is on crates.io; every crate has `publish = false`.
     line beside its button names the pages that can be (`Tabs::to_compare`), and the press sends that or
     nothing. Two answers of one service have a number each (`synthesis::Answerer`);
   - the results of a search for a selected passage are locked with the square it is from, and a search is told
-    only what the user sees of what they typed, pasted or selected.
+    only what the user sees of what they typed, pasted or selected;
+  - the chip of a conversation names its service, by the number a comparison gives it, and so does the line on
+    what a service has where two conversations began with one question. The rows below the field show whole or
+    not at all, and a press on a chip moves none.
 - `apps/rweb-browser`: the model of searches and AI services, which needs no window (`docs/BROWSER.md`,
   "Search and AI services"; `docs/SECURITY.md`, "AI services"):
   - `providers`: Kagi, Google, DuckDuckGo and a search of the user's own; Claude, Gemini, ChatGPT and a
@@ -1127,6 +1131,9 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `apps/rweb-browser`: `https` has the colour of a connection that is protected only once something came
   back from the site, and until then the badge says that there is no page yet (`EngineBadge::meaning`).
 - `apps/rweb-browser`: the second click of a double click on reload does not stop the load any more.
+- `apps/rweb-browser`: a press beside the text of the address field, or of that of find, has the caret in it: it
+  went to a frame that takes no text. A load that is sent on elsewhere, or a page that goes to another one by
+  itself, does not end the typing of an address any more.
 - `apps/rweb-browser`: the row of tabs is one stop of Tab, with keys of its own from there (`around::Step`).
   Every tab was one, and the button that closes it another.
 - `apps/rweb-browser`: the browser's own buttons, tabs, prompts and notices have roles, so assistive

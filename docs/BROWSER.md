@@ -731,8 +731,9 @@ It is a new tab: its desk comes to the front, it is at its place in the bar, or 
 is, and it shows beside the squares on the stage, or in the place of the only one. It is locked before
 anything loads, if it was. A conversation is there as it was, with what waits to be asked about and what the
 user picked for it. An answer that was under way was stopped when it was closed, and its service is asked
-nothing until the user asks. A square that leaves the tab out leaves it out still, and a lock that is put on
-it now holds back what a conversation was told of it before it was closed.
+nothing until the user asks. For all others it is the tab it was: a square that leaves it out leaves it out
+still, what the user picked of it for a conversation is picked, and a lock that is put on it now holds back
+what a conversation was told of it before it was closed (`AiConversation::came_back`).
 
 In any other tab the page it showed is loaded, as going back to it from another origin does, and is scrolled
 where it was left; back and forward go where they went. Nothing that ran in the closed tab is kept. Its pages,
@@ -1116,7 +1117,7 @@ closed, web views shown and hidden, timers set, a search result loaded.
   that may be for the page has the active square land at once, and then does there what it does: what is typed
   or pasted right after a click on a pill reaches the page that was called, and Tab goes on from what had the
   focus in it. The browser's own shortcuts leave it on its way, but for those that bring the user into it (its
-  address, find, a prompt). A key held down since before the square took off does nothing in it.
+  address, find, a prompt, `f6` to a part of it). A key held down since before the square took off does nothing in it.
   An address half typed is there again too.
 - **An empty stage** has no active square: the active tab is one in the bar, which nobody sees. No key
   scrolls its page or copies from it, closes it or stops its load. A command for a page (reload, back,
@@ -1130,7 +1131,7 @@ closed, web views shown and hidden, timers set, a search result loaded.
   from an address that is being typed or a button, and not under an overlay. Tab goes on from it to the
   next square, or to what is the browser's.
 - **`f6`** goes to the next part of the window, and round: from the page to "Deny" of what it asks for, to
-  the address, to the field of find while that is open, to the active tab in the bar, to the field for the
+  the address, to the field of find while its row is there, to the active tab in the bar, to the field for the
   next question of a conversation, and to the page again, where the focus was, or to what a conversation
   says. `shift-f6` goes the other way. It is there wherever the focus is, also in a
   dialog of a page that keeps Tab, but for a web view, which has every key without `secondary` for itself.
@@ -1238,7 +1239,8 @@ Until Enter is pressed nobody is asked anything: there are no suggestions, and n
 for what is typed. Then an address or one service opens in the active tab if that is empty, else in a
 square beside it. Several services take the stage, a square each, and the squares that were there go to the
 bar. "On a fresh desk" has it open on a desk with nothing on it, a new one if there is none. The focus goes
-to the new square. When it is refused, the composer stays, with the reason and with what was typed.
+to the new square, wherever it was before: into the page, or into the field for the next question. So it does
+from the popover of the badge. When it is refused, the composer stays, with the reason and with what was typed.
 
 A question can have several lines: Shift and Enter make one, and what is pasted keeps its own. The field
 grows with them, up to six and as long as the window has room. The Enter by which an input method ends a
@@ -1256,6 +1258,11 @@ that what is typed takes its place; `secondary-l` again selects what is typed. A
 one in a text: it places the caret, and nothing is selected any more. An empty tab opens its field
 by itself when it becomes the active one, unless the composer opens over it, and once that is closed. What is
 typed there stays while the user presses in that empty tab or goes to its button with Tab.
+
+What is typed is the user's until they go somewhere: by Enter in the field, back and forward, or a reload.
+A redirect of the load, or a page that goes to another one by itself, takes neither the field nor what is in
+it. A press beside the field ends the typing at once. The line below the header goes with it only when the
+button is let go, for the page moves up then, and what the user pressed is still under the pointer until that.
 
 What is typed there is an address, a search or a question, as `ComposerInput::parse` says with the user's
 own search selected, and `Tabs::says` puts in a line below the header what Enter does with it, by the same
@@ -1316,7 +1323,7 @@ window says them in a line below the field of the next question.
 
 | It stands | What is said | What can be done |
 |---|---|---|
-| nothing has come yet | "Waiting for Claude…", after 5 seconds with the seconds | Stop |
+| nothing has come yet | "Waiting for Claude…", after 5 seconds with the seconds, which go on while nothing comes | Stop |
 | the answer comes | "Claude is answering…", and with text in the field what Enter does | Stop |
 | the user stopped it | "You stopped this answer." | Try again |
 | the service was not reached | whether to look at the connection or, for a service on this computer, where nothing answers | Try again |
@@ -1328,7 +1335,8 @@ window says them in a line below the field of the next question.
 "Try again" (`retry`) asks the last question again when it has no whole answer. What there is of one goes
 then, whether the user stopped it, it broke off, or it was cut at the longest the service gives or the browser
 keeps; a whole answer is never dropped. When the question cannot be asked, for its key or for a square that
-was locked or left out since, what there is stays.
+was locked or left out since, what there is stays. While the key is missing it is not offered, here or in the
+header.
 
 `secondary-r`, its command and the button in the header do the same, except for an answer that was cut at the
 longest (`can_reload`): there they do nothing, and the button is not there. That is a long text which does not
@@ -1360,7 +1368,11 @@ one that was closed while it was locked, unless that was [had again](#closed-tab
 ### What goes with a question
 
 Over the field of the next question in a conversation is a chip for each square beside it, which says
-whether its text goes along (`Tabs::chips`). A press has it go, or not any more (`Tabs::press_chip`).
+whether its text goes along (`Tabs::chips`). A press has it go, or not any more (`Tabs::press_chip`). The
+second click of a double click never has it go: the chip can have come there since the first one, as when a
+passage was taken out beside it. The chip of a conversation says before its title which service it is with, by
+the name and number that a [comparison](#several-answers) gives it ("ChatGPT 2: When is high tide?"): several
+that were asked the same have one title.
 
 - **For a service on this computer** the squares go from the start, and a press leaves one out.
 - **Over the internet** none does before the user pressed its chip. That is said by the address the request
@@ -1393,9 +1405,16 @@ conversation and the text of 2 squares." It is made of one count (`Tabs::goes`) 
 of. From the second question on everything said before goes again, with the text of the pages that went with
 it. When the service has the text of a page from before of which nothing goes now, because its square is
 locked, left out, not picked any more, in the bar, closed or at another page, a second line names it: "Claude
-has the text of shop.test/orders from before, and gets it again." The button beside that, "Start another",
+has the text of shop.test/orders from before, and gets it again." A conversation is named by its first
+question, and with its service where another one began with the same. The button beside that, "Start another",
 opens a conversation with the same service that is told nothing of this one, and takes what is typed along.
 Without a key it says "Nothing is sent while the key is missing."
+
+All that is below what was said is on the ground of the chrome, also in a square whose document is on paper.
+In a low square its rows go one by one, and each shows whole or not at all: the line that names what a service
+has goes first, then what went wrong, then who gets what, then the chips. The field stays. What a press on a
+chip changes in these lines moves neither the chips nor the field: the lines keep the height they have until
+the pointer has left all of this, or the user types.
 
 ### Several answers
 
@@ -1481,7 +1500,9 @@ marked.
   searched.` A tab without a page is none that was left out.
 - **A prompt comes first.** In a short window the row can take the last room a prompt needs. It is left out
   then until the page has its answer, or the window is higher. Find stays open meanwhile and what it found
-  stays marked; `escape` closes it. What is typed goes into no page.
+  stays marked; `escape` closes it. The keyboard is find's still, and what is typed goes into no page and
+  presses nothing in one; the field has it again with its row. `f6` goes past find meanwhile, and Tab to the
+  prompt.
 - **While the user types** the active square goes to its first match from where they are reading: from
   the match they are at while that is in view, so that a word is found where its first letters were, and
   else from the first line in view. It is the first of all when there is none from there on, and one that
@@ -1490,7 +1511,8 @@ marked.
   input method is composing in the field is searched for once it stands, at the latest when the field loses
   the focus: then nothing scrolls, for a press in a page is about what is under the pointer.
 - **Enter and shift-enter** in the field, or the buttons of the row, go to the next and the previous
-  match, through the squares in their order and round. The square it is in scrolls to it, the active one
+  match, through the squares in their order and round. The Enter by which an input method ends a composition
+  only does that. The square it is in scrolls to it, the active one
   stays the active one, and the focus stays in the field. In a page they go through the hits that are kept.
   There is one current match on the whole stage: a
   document's own keys for the next and the previous one (`secondary-g`, `secondary-shift-g`) move the

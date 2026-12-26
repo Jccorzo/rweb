@@ -1241,7 +1241,7 @@ impl BrowserTab {
     /// bar then, with why.
     pub fn submit(&mut self, text: &str) -> Option<Nav> {
         match Address::parse(text) {
-            Ok(address) => Some(self.go(address, How::Push, Start::user(Undo::Discard))),
+            Ok(address) => Some(self.open(address)),
             Err(refused) => {
                 self.typing.apply(TypingEvent::Refused {
                     text: text.to_owned(),
@@ -1254,6 +1254,7 @@ impl BrowserTab {
 
     /// Opens `address` as a new entry (as the user would).
     pub fn open(&mut self, address: Address) -> Nav {
+        self.typing.apply(TypingEvent::Navigated);
         self.go(address, How::Push, Start::user(Undo::Discard))
     }
 
@@ -1517,6 +1518,7 @@ impl BrowserTab {
 
     fn traverse(&mut self, delta: isize) -> Option<Nav> {
         let address = self.history.go(delta)?.address.clone();
+        self.typing.apply(TypingEvent::Navigated);
         Some(self.go(
             address,
             How::Traverse(delta),
@@ -1536,6 +1538,12 @@ impl BrowserTab {
     /// shows it is decided again. `None` where there is no entry, as in a conversation: its last
     /// question is asked again by [`AiConversation::retry`].
     pub fn reload(&mut self) -> Option<Nav> {
+        let nav = self.load_again()?;
+        self.typing.apply(TypingEvent::Navigated);
+        Some(nav)
+    }
+
+    fn load_again(&mut self) -> Option<Nav> {
         let address = self.address()?.clone();
         Some(self.go(address, How::Reload, Start::user(Undo::Stay)))
     }
@@ -1621,7 +1629,6 @@ impl BrowserTab {
         meanwhile: Meanwhile,
     ) -> Nav {
         self.generation += 1;
-        self.typing.apply(TypingEvent::Navigated);
         self.notice = None;
         self.restarted = false;
         if how == How::Push {
@@ -2988,7 +2995,7 @@ impl BrowserTab {
                     self.stale_marks.pop_front();
                 }
                 self.stale_marks.push_back(module);
-                let nav = self.reload()?;
+                let nav = self.load_again()?;
                 self.notice = Some("The site was updated; the page was loaded again.".to_owned());
                 Some(nav)
             }
