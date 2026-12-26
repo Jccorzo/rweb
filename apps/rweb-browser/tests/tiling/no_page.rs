@@ -854,4 +854,8 @@ async fn what_is_said_is_as_large_as_a_page_there_would_be(cx: &mut TestAppConte
     click(&h, cx, tab, "page-details");
     assert!(told(&h, cx, tab, "page-details-text").is_some());
     assert_goes_with_the_size(&h, cx, tab, "one that failed");
+    // Behind a menu of the browser's no web view is seen, and what stands in its place is.
+    let (h, [(tab, _)]) = super::web_views::html_tabs(cx, &server).await;
+    assert!(draws(&h, cx, tab, "page-web-title"));
+    assert_goes_with_the_size(&h, cx, tab, "the place of a web view");
 }

@@ -7,9 +7,10 @@ use rweb_browser::gpui::{ToggleMenu, ToggleShortcuts};
 use rweb_browser::text_size::TextSize;
 use rweb_webview::scripted::{Call, ScriptedFactory, ScriptedSurface};
 
-use super::bar::{at, double_click_at, label, resize, tab_to};
+use super::bar::{at, border, double_click_at, label, resize, tab_to};
 use super::commands::{act, called, offered};
 use super::find::said;
+use super::gestures::typing;
 use super::web_views::{generation, html_squares, html_tabs, html_tabs_by, native};
 use super::*;
 
@@ -108,6 +109,20 @@ async fn another_size_has_the_window_drawn_anew(cx: &mut TestAppContext) {
     }
 }
 
+/// Presses the key that is called `key` with the secondary one, which types `types` by itself.
+fn press_typing(h: &Harness, cx: &mut TestAppContext, key: &str, types: &str) {
+    h.frame(cx, |w, cx| {
+        let os = cx.platform_info().os;
+        let held = Keystroke::parse_with_os("secondary-x", os).unwrap();
+        let pressed = Keystroke {
+            key: key.to_owned(),
+            key_char: Some(types.to_owned()),
+            ..held
+        };
+        w.dispatch_keystroke(pressed, cx);
+    });
+}
+
 /// Plus is a key of its own on some keyboards, on many it needs Shift, which GPUI leaves out where a sign comes
 /// of it, and the pad with the digits has one that is called otherwise and says what it types.
 #[gpui_kit::test]
@@ -119,16 +134,7 @@ async fn plus_and_minus_are_those_of_the_pad_with_the_digits_too(cx: &mut TestAp
         ("subtract", "-", 110),
         ("0", "0", 100),
     ] {
-        h.frame(cx, |w, cx| {
-            let os = cx.platform_info().os;
-            let held = Keystroke::parse_with_os("secondary-x", os).unwrap();
-            let pressed = Keystroke {
-                key: key.to_owned(),
-                key_char: Some(types.to_owned()),
-                ..held
-            };
-            w.dispatch_keystroke(pressed, cx);
-        });
+        press_typing(&h, cx, key, types);
         assert_eq!(percent(&h, cx, tab), is, "{key}");
     }
 }
@@ -466,4 +472,161 @@ async fn the_sheet_and_the_menu_have_the_commands_with_their_keys(cx: &mut TestA
         assert_eq!(normal, not_now);
         h.press(cx, "escape", 1);
     }
+}
+
+/// Whether a page shows or none came, and the one from before does: what is there is as large as the header says.
+#[gpui_kit::test]
+async fn the_header_says_the_size_of_what_is_there_without_a_page(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    resize(&h, cx, 1200., 700.);
+    let tab = active(&h, cx);
+    let refused = scripted::GuestSpec::page("/x").without_module();
+    let refused = refused.error(500, "out of paper").encode().all();
+    for of_before in [false, true] {
+        set(&h, cx, tab, 150);
+        server.answer("/x", scripted::Answer::frames(&refused));
+        go(&h, cx, "/x");
+        h.until(cx, "the failure", |w, _| match w.active().load_state() {
+            LoadState::Failed { last_good, .. } => last_good == of_before,
+            _ => false,
+        })
+        .await;
+        assert_eq!((percent(&h, cx, tab), can(&h, cx)), (150, [true; 3]));
+        assert_eq!(
+            label(&h, cx, tab, "text-size"),
+            "Text 150%, back to normal",
+            "{of_before}"
+        );
+        server.answer("/doc", scripted::Answer::frames(&doc_bytes("/doc", "Doc")));
+        go(&h, cx, "/doc");
+        h.ready(cx).await;
+    }
+}
+
+/// The path is where the button was after the first click of two: the second one opens no address.
+#[gpui_kit::test]
+async fn a_double_click_on_the_size_opens_no_address(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let path = "/orders/of/this/week/and/of/all/the/weeks/before/it";
+    server.answer(path, scripted::Answer::frames(&long_document(path)));
+    let (h, _) = squares(cx, &server, &["/draft"]).await;
+    let tab = beside(&h, cx, path).await;
+    // In a header that has room to be taken hold of, and in narrower ones, which keep none for that.
+    for width in [1400., 870., 850., 830.] {
+        resize(&h, cx, width, 700.);
+        set(&h, cx, tab, 125);
+        let there = at(&h, cx, tab, "text-size").expect("the button").center();
+        double_click_at(&h, cx, there);
+        rest(&h, cx);
+        assert_eq!(percent(&h, cx, tab), 100);
+        assert!(!typing(&h, cx, tab), "{width}");
+        let on_path = at(&h, cx, tab, "url").unwrap().contains(&there);
+        assert_eq!(on_path, width < 1000., "{width}");
+        // One click there does.
+        let path = at(&h, cx, tab, "url").unwrap().center();
+        press_at(&h, cx, path);
+        assert!(typing(&h, cx, tab), "{width}");
+        h.press(cx, "escape", 1);
+    }
+}
+
+/// The button has the room of the path wherever that is enough for it, however wide the header is and however long
+/// the host.
+#[gpui_kit::test]
+async fn the_button_is_there_where_the_path_has_room_for_it(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    let path = "/orders/of/this/week/and/of/all/the/weeks/before/it";
+    let mut tabs = Vec::new();
+    // Not every length has a width of the header with just so much room.
+    for site in [
+        "https://app.test",
+        "https://my.app.test",
+        "https://orders.shop.test",
+    ] {
+        let address = format!("{site}{path}");
+        server.answer_url(&address, scripted::Answer::frames(&long_document(path)));
+        if !tabs.is_empty() {
+            stage(&h, cx, StageMove::Open { beside: None });
+        }
+        h.update(cx, |w, cx| w.submit(&address, cx));
+        h.ready(cx).await;
+        tabs.push(active(&h, cx));
+    }
+    let (mut seen, mut left_out) = ([0, 0], Vec::new());
+    for tab in tabs {
+        // A narrow window shows the active one alone.
+        resize(&h, cx, 1400., 700.);
+        stage(&h, cx, StageMove::Focus(tab));
+        for width in (640..1100).step_by(10) {
+            resize(&h, cx, width as f32, 700.);
+            set(&h, cx, tab, 100);
+            let path = at(&h, cx, tab, "url-path").map(|path| path.size.width);
+            set(&h, cx, tab, 125);
+            let button = at(&h, cx, tab, "text-size").is_some();
+            seen[usize::from(button)] += 1;
+            // A little more than it is wide, with the gap before it.
+            let needs = px(41. + rweb_browser::header::GAP_PX);
+            if !button && path.is_some_and(|path| path >= needs) {
+                left_out.push((width, path));
+            }
+        }
+    }
+    assert!(left_out.is_empty(), "{left_out:?}");
+    assert!(seen.iter().all(|n| *n > 3), "{seen:?}");
+}
+
+/// The keys of commands do what they do while something is dragged, and the plus of the pad with the digits is one.
+#[gpui_kit::test]
+async fn the_pad_with_the_digits_is_heard_while_something_is_dragged(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft", "/tall"]).await;
+    resize(&h, cx, 1200., 700.);
+    let tab = tabs[1];
+    let from = at(&h, cx, tab, "handle").unwrap().center();
+    mouse(&h, cx, from, MouseButton::Left, true);
+    for dx in [4., 20., 60.] {
+        h.frame(cx, |w, cx| {
+            let event = MouseMoveEvent {
+                position: from + gpui_kit::point(px(-dx), px(40.)),
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            };
+            w.dispatch_event(event.to_platform_input(), cx);
+        });
+    }
+    for (key, types, is) in [("+", "+", 110), ("add", "+", 125), ("subtract", "-", 110)] {
+        assert!(h.frame(cx, |w, _| w.try_find("drag").is_some()));
+        press_typing(&h, cx, key, types);
+        assert_eq!(percent(&h, cx, tab), is, "{key}");
+    }
+}
+
+/// Tab goes from an address that is typed over the buttons beside it.
+#[gpui_kit::test]
+async fn tab_comes_to_the_size_right_after_the_address(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft", "/tall"]).await;
+    resize(&h, cx, 1600., 700.);
+    let tab = tabs[0];
+    stage(&h, cx, StageMove::Focus(tab));
+    set(&h, cx, tab, 125);
+    h.press(cx, "secondary-l", 1);
+    h.types(cx, "abc");
+    h.press(cx, "tab", 1);
+    assert!(border(&h, cx, tab, "text-size") > 0.99);
+    assert!(typing(&h, cx, tab));
+}
+
+/// With nothing on the stage the active tab is one in the bar, which nobody sees: its size changes in sight.
+#[gpui_kit::test]
+async fn a_tab_in_the_bar_comes_on_the_empty_stage_for_its_size(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/draft"]).await;
+    empty_stage(&h, cx, tabs[0]);
+    h.press(cx, "secondary-=", 1);
+    rest(&h, cx);
+    let on_screen = h.update(cx, |w, _| w.tabs().desks().on_screen());
+    assert_eq!((percent(&h, cx, tabs[0]), on_screen), (110, tabs));
 }

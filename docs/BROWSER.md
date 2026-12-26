@@ -589,8 +589,10 @@ the devtools drawer are the window's.
    (`rweb_browser::header::HeaderRoom`): the button for the bar, that for the square alone, the room, the
    button that closes it, the path, forward, how the connection is protected, back with reload, and last the
    button that stops a load. The size of the text and what find found have the room of the path, where that
-   is enough for them, and none of the host's: else the one behind is left out, and then the other. The badge, the host as far as it goes, and the lock are always there. The
-   second click of a double click on reload does not stop the load that the first one started.
+   is enough for them, and none of the host's: else the one behind is left out, and then the other. The badge,
+   the host as far as it goes, and the lock are always there. The second click of a double click on reload does
+   not stop the load that the first one started, and that of one on the size of the text does not open the
+   address, which is there then.
 4. **URL bar.** Shows which engine shows the page (a badge, `Rust` or `HTML`), a word or two for how the page
    came (`rweb_browser::urlbar::Label`), the host in bold and the path after it. A host with less room than it
    needs is cut at its beginning, for its end says whose site it is and anyone can choose how theirs begins.
@@ -779,9 +781,11 @@ host leaves none, the button is left out, and the command does the same.
   and on another desk it stays. A tab that was closed has it again when it is [reopened](#closed-tabs).
 - **A new tab** has the size of the one it is opened from: for a link, wherever that opens and however it was
   opened, a result of a search or the source of an answer; for a passage that is looked for or asked about, the
-  same question to another service, and what is typed in the address field of a conversation. Who needs larger
-  text in the one needs it there too. An empty tab, and what is asked for in [the composer](#the-composer), begins
-  at 100. The next result of a search opens in the tab of the last one, which keeps the size it has.
+  same question to another service, and what is asked in its address field and opens beside it. Who needs larger
+  text in the one needs it there too. An empty tab, and one for what is asked for in
+  [the composer](#the-composer), or of several services at once, begins at 100. A tab that is there already
+  keeps the size it has: the next result of a search opens in that of the last one, and the composer goes to an
+  empty one.
 - **An HTML page** is shown larger or smaller by its web view, pictures and all. A web view that is made for the
   tab later, for a reload or after it slept, is so from its first page on. Not every platform has web views
   that can do that ([`WEBVIEW.md`](WEBVIEW.md#per-platform)): there the three commands are shown and cannot be
@@ -793,8 +797,8 @@ host leaves none, the button is left out, and the command does the same.
   each length it says of a node, its images and controls, and what the browser adds, the room in a button or
   a tooltip, its dialogs, popovers and menus. A line that is there stays a pixel thick at the least. The
   page is told nothing of it. `page::Draw::at` is the one place where its lengths become those of the
-  window. Of the toolkit's controls a few lengths are in pixels and stay: the line around a field, and the
-  switch, of which the nearest of its three sizes is taken. The corners of a checkbox are as round at every
+  window. Of the toolkit's controls a few lengths are in pixels and stay: the line around a field
+  and its corners, and the switch, of which the nearest of its three sizes is taken. The corners of a checkbox are as round at every
   size, so it gets no smaller than at 80 percent: it would be a circle then, as a radio button is. A field of
   several lines that nobody is writing in is as far into its text as it was.
 - **A scene** stays as it is. What the browser says over it goes with the size. So does all that it says

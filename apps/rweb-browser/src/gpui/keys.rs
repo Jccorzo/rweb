@@ -19,8 +19,8 @@ use std::rc::Rc;
 use gpui_kit::component::input;
 use gpui_kit::{
     Action, App, Context, Entity, EntityInputHandler as _, FocusHandle, Focusable as _, KeyBinding,
-    KeyBindingContextPredicate, KeyContext, KeyDownEvent, Keystroke, KeystrokeEvent, Menu,
-    MenuItem, OsAction, Window, actions,
+    KeyBindingContextPredicate, KeyContext, KeyDownEvent, KeybindingKeystroke, Keystroke,
+    KeystrokeEvent, Menu, MenuItem, OsAction, Window, actions,
 };
 use rweb_flow::gpui::{
     DocumentFlow, ScrollLineDown, ScrollLineUp, ScrollPageDown, ScrollPageUp, ScrollToBottom,
@@ -474,9 +474,11 @@ fn unnamed_keys() -> impl Iterator<Item = &'static str> {
     all.filter(|keys| !is_reserved(keys) && *keys != LEFT_TO_PAGES)
 }
 
-/// Whether the user pressed `keys`.
+/// Whether the user pressed `keys`, by the rule GPUI finds a binding with. A key can be called otherwise than
+/// what it types: the plus and the minus of the pad with the digits are.
 pub(super) fn is_pressed(keys: &str, pressed: &Keystroke, cx: &App) -> bool {
-    keystroke(keys, cx).is_some_and(|k| k.key == pressed.key && k.modifiers == pressed.modifiers)
+    let bound = keystroke(keys, cx).map(KeybindingKeystroke::from_keystroke);
+    bound.is_some_and(|bound| pressed.should_match(&bound))
 }
 
 /// Whether `pressed` is a key of a command.

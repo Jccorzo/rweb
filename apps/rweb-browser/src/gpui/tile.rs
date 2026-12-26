@@ -595,7 +595,13 @@ impl BrowserWindow {
             .rounded(px(5.))
             .cursor_text()
             .hover(move |s| s.bg(colors.line))
-            .on_click(cx.listener(move |this, _, window, cx| this.focus_url_of(id, window, cx)))
+            .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
+                // One opens it, so there is no second: the first one of a double click may have been on the size
+                // of the text, in whose place the path is then.
+                if !goes_on(click) {
+                    this.focus_url_of(id, window, cx);
+                }
+            }))
             .children(about)
             .children(host)
             .children(path)
@@ -1156,9 +1162,16 @@ fn web_placeholder(
         .test_support()
         .role(Role::Group)
         .aria_label(SharedString::from(label))
-        .child(heading(title, size))
         .child(
             div()
+                .id("page-web-title")
+                .test_support()
+                .child(heading(title, size)),
+        )
+        .child(
+            div()
+                .id("page-web-address")
+                .test_support()
                 .text_color(on_paper().faint)
                 .child(SharedString::from(format!(
                     "This page is HTML, shown by the web view: {url}"

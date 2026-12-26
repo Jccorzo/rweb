@@ -543,6 +543,11 @@ impl BrowserWindow {
         cx: &Context<Self>,
     ) -> AnyElement {
         let has_path = room.has(HeaderPart::Path);
+        // A narrow header keeps no room to be taken hold of, whatever is said in it.
+        let handle = match room.has(HeaderPart::Handle) {
+            true => LEAST_HANDLE_PX,
+            false => 0.0,
+        };
         // All of the address but the path is as wide as this, which is not seen: its words, and what is
         // around them. By that it is seen what fits beside it.
         let words = tab.asked().zip(tab.label()).map(|(address, label)| {
@@ -552,7 +557,7 @@ impl BrowserWindow {
                 .h(px(0.))
                 .whitespace_nowrap()
                 .font_weight(FontWeight::BOLD)
-                .pr(px(ADDRESS_PX + LEAST_HANDLE_PX))
+                .pr(px(ADDRESS_PX + handle))
                 .child(format!("{label}{}", address.host()))
         });
         let address = div()

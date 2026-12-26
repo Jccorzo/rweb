@@ -214,7 +214,12 @@ pub(super) fn double_click_at(h: &Harness, cx: &mut TestAppContext, at: Point<Pi
 }
 
 /// How strong the border around button `id` of square `tab` is: 1 while the keyboard has it.
-fn border(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: impl Into<ElementId>) -> f32 {
+pub(super) fn border(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    tab: TabKey,
+    id: impl Into<ElementId>,
+) -> f32 {
     drawn(h, cx);
     h.frame(cx, |w, _| {
         let at = w.within(("square", tab)).find(id).bounds();
