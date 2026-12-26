@@ -1,6 +1,8 @@
 //! Conversations with AI services in the window, against a service on a loopback port: what opens for a
 //! question, how its answer is drawn, what ends its request, and the field of the next one.
 
+use std::pin::Pin;
+
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::{KeyDownEvent, Keystroke, Modifiers, ScrollDelta, ScrollEvent, point};
 use rweb::doc::{DocBlock, Document, InlineSpan};
@@ -19,6 +21,7 @@ use rweb_browser::web::{WebProfile, WebSurfaces};
 use rweb_flow::fenwick::{ScrollAlign, ScrollAnchor};
 use rweb_flow::selection::{DocPos, SelectionRange};
 use rweb_flow::units::Lu;
+use rweb_runtime::transport::{self, FetchError, Response};
 use rweb_webview::policy::WebFallbackMode;
 use rweb_webview::scripted::ScriptedFactory;
 
@@ -5467,4 +5470,81 @@ async fn squares_that_were_asked_the_same_are_told_apart(cx: &mut TestAppContext
     let label = chip(&h, cx, squares[1], empty).unwrap();
     assert!(label.ends_with(": Claude"), "{label}");
     assert_eq!(label.matches("Claude").count(), 1, "{label}");
+}
+
+/// A network whose answers have `left` parts, each of them `part` and all there at once, and no end. It counts
+/// how many are taken one after the other in one of the `turns` of the window's thread.
+#[derive(Clone)]
+struct AtOnce {
+    part: &'static str,
+    left: Rc<Cell<usize>>,
+    turns: Rc<Cell<usize>>,
+    /// In which turn the last one was taken, how many were by then, and the most in any.
+    taken: Rc<Cell<(usize, usize, usize)>>,
+}
+
+impl Stream for AtOnce {
+    type Item = Result<Vec<u8>, FetchError>;
+
+    fn poll_next(self: Pin<&mut Self>, _: &mut std::task::Context<'_>) -> Poll<Option<Self::Item>> {
+        if self.left.get() == 0 {
+            return Poll::Pending;
+        }
+        self.left.set(self.left.get() - 1);
+        let ((turn, count, most), now) = (self.taken.get(), self.turns.get());
+        let count = if turn == now { count + 1 } else { 1 };
+        self.taken.set((now, count, most.max(count)));
+        Poll::Ready(Some(Ok(self.part.into())))
+    }
+}
+
+impl Fetcher for AtOnce {
+    fn fetch(&self, request: transport::Request) -> LocalFuture<Result<Response, FetchError>> {
+        Box::pin(std::future::ready(Ok(Response {
+            reused: None,
+            url: request.url,
+            status: 200,
+            headers: Vec::new(),
+            body: Box::pin(self.clone()),
+        })))
+    }
+}
+
+#[gpui_kit::test]
+async fn an_answer_leaves_the_window_its_turns_whatever_its_parts_say(cx: &mut TestAppContext) {
+    for part in [
+        "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{}}]}\n\n",
+        ": still thinking\n\n",
+    ] {
+        let net = AtOnce {
+            part,
+            left: Rc::new(Cell::new(500)),
+            turns: Rc::default(),
+            taken: Rc::default(),
+        };
+        let (registry, network) = (Service::start().registry(), Rc::new(net.clone()));
+        let with = move |w: BrowserWindow, _| {
+            let w = w.with_services(registry, Rc::new(Keys));
+            w.with_ai_network(network)
+        };
+        let pages = Rc::new(scripted::Server::default());
+        let h = open_made(cx, pages, RuntimeLimits::DEFAULT, |rt| rt, with);
+        // What else waits for its turn there, each time.
+        let (turns, left) = (net.turns.clone(), net.left.clone());
+        let other = h.update(cx, |_, cx| {
+            cx.spawn(async move |_, _| {
+                while left.get() > 0 {
+                    turns.set(turns.get() + 1);
+                    rweb_runtime::tab::yield_now().await;
+                }
+            })
+        });
+        launch(&h, cx, "When?", &[ProviderId::Local]);
+        cx.run_until_parked();
+        drop(other);
+        assert_eq!(net.left.get(), 0);
+        let (_, _, most) = net.taken.get();
+        assert!(most <= 2, "{most} of “{part}” in one turn");
+    }
 }

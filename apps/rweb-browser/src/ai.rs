@@ -52,6 +52,7 @@ use std::time::Duration;
 
 use rweb::doc::{DocBlock, Document, InlineSpan};
 use rweb_runtime::native::{NativeConfig, NativeFetcher, NativeLimits};
+use rweb_runtime::tab::yield_now;
 use rweb_runtime::transport::{
     Body, FetchError, FetchErrorKind, Fetcher, LocalFuture, Request, Response,
 };
@@ -1210,7 +1211,8 @@ impl fmt::Debug for AnswerStream {
 
 impl AnswerStream {
     /// The next event: text as it comes, then one that says how the answer ended, then `None`.
-    /// A call that is dropped before it returns loses nothing.
+    /// A call that is dropped before it returns loses nothing. A part of the answer that says nothing, as that
+    /// the service still thinks, ends no call, and lets whatever else is on the thread have its turn.
     pub async fn next(&mut self) -> Option<AiEvent> {
         loop {
             match &mut self.state {
@@ -1244,6 +1246,7 @@ impl AnswerStream {
                         }
                     };
                     let text = self.without_key(&part.text, part.over.is_some());
+                    let goes_on = part.over.is_none();
                     match part.over {
                         None => {}
                         Some(Ok(ending)) => {
@@ -1259,6 +1262,9 @@ impl AnswerStream {
                             generation: self.generation,
                             text,
                         });
+                    }
+                    if goes_on {
+                        yield_now().await;
                     }
                 }
                 Answering::Failing { status, body, read } => match chunk(body).await {
