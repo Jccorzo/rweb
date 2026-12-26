@@ -1,0 +1,373 @@
+//! The tips of the browser's own buttons in the window ([`crate::tips`] says which shows, and where).
+//!
+//! What has a tip is made by [`BrowserWindow::tipped`], which hangs an element in it that shows nothing and
+//! notes where that is in each frame. The tip is drawn by one element after the bar and the squares, from
+//! what this very frame noted: it goes where its button goes, and there is none without its button. What
+//! that says is what its button is called to who cannot see it, and for them it is not said again.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    AnyElement, App, AvailableSpace, Context, DispatchPhase, Div, Element, Hitbox, HitboxBehavior,
+    MouseExitEvent, MouseMoveEvent, Role, ScrollEvent, SharedString, Task, TestSupportExt as _,
+    WeakEntity, Window, accesskit, canvas, div, point, px, size,
+};
+
+use super::overlays::written;
+use super::stage::window_rect;
+use super::theme::Colors;
+use super::topbar::tile;
+use super::{Back, BrowserWindow, CloseTab, Command, Forward, OnStage, Reload, SearchOrAsk, Stop};
+use crate::address::{Address, PATH_CHARS};
+use crate::bsp::TileRect;
+use crate::commands::StageCommand;
+use crate::desks::{DockEdge, StageMove};
+use crate::tab::shown_title;
+use crate::tips::{ButtonTips, HIGH_PX, Room, Tip};
+use crate::web::TabKey;
+
+/// How far apart what a tip says is, and how far that is from its sides, in pixels.
+const BETWEEN_PX: f32 = 8.0;
+
+/// What the window knows of its tips.
+#[derive(Default)]
+pub(super) struct Tips {
+    /// Which one shows.
+    which: ButtonTips,
+    /// The wait until the pointer rested.
+    wait: Option<Task<()>>,
+    /// What the tip of the frame being made is of.
+    shows: Option<Tip>,
+    /// What that is called, once it was made for the frame.
+    called: RefCell<Option<SharedString>>,
+    /// All that has a tip and is drawn in the last frame, what is in something else after it.
+    noted: Rc<RefCell<Vec<Noted>>>,
+    drawn: Rc<RefCell<Option<TipDrawn>>>,
+}
+
+/// Something with a tip as a frame drew it.
+struct Noted {
+    tip: Tip,
+    over: Hitbox,
+}
+
+/// A tip as it was drawn.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TipDrawn {
+    /// What it is of.
+    pub tip: Tip,
+    /// What it says of that. Nothing of a tab whose page has no title of its own, but its address.
+    pub says: SharedString,
+    /// The address after that, of a tab that has one: the origin, and the path.
+    pub address: Option<[SharedString; 2]>,
+    /// The key that does the same.
+    pub key: Option<SharedString>,
+    /// Where it is in the window.
+    pub place: TileRect,
+}
+
+impl BrowserWindow {
+    /// The tip that shows, as last drawn.
+    pub fn tip_drawn(&self) -> Option<TipDrawn> {
+        self.tips.drawn.borrow().clone()
+    }
+
+    /// A frame is made for `now`.
+    pub(super) fn begin_tips(&mut self, now: Duration) {
+        self.tips.shows = self.tips.which.shown(now);
+        self.tips.called.take();
+        self.tips.drawn.take();
+        self.tips.noted.borrow_mut().clear();
+    }
+
+    /// Has `button` have the tip `tip`, which says what it is called. What is in it and has one too is put
+    /// in it after this.
+    pub(super) fn tipped<E: Element + ParentElement>(&self, tip: Tip, button: E) -> E {
+        if self.tips.shows == Some(tip) {
+            let mut node = accesskit::Node::new(Role::Button);
+            button.write_a11y_info(&mut node);
+            let called = node.label().map(|label| label.to_owned().into());
+            *self.tips.called.borrow_mut() = called;
+        }
+        let noted = self.tips.noted.clone();
+        let here = canvas(
+            move |bounds, window, _| {
+                let over = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+                noted.borrow_mut().push(Noted { tip, over });
+            },
+            |_, (), _, _| (),
+        );
+        // Its border too.
+        button.child(here.absolute().inset(px(-1.)))
+    }
+
+    /// The pointer is on `on` now, or on nothing that has a tip. While a button of it is `held` it comes to
+    /// nothing.
+    fn tip_pointed(&mut self, on: Option<Tip>, held: bool, cx: &mut Context<Self>) {
+        let now = self.clock(cx);
+        let tips = &mut self.tips;
+        let on = on.filter(|_| !held || tips.which.pointed() == on);
+        if !tips.which.pointer(on, now) {
+            return;
+        }
+        tips.wait = tips.which.due(now).map(|left| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(left).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+        });
+        if tips.which.shown(now) != tips.shows {
+            cx.notify();
+        }
+    }
+
+    /// The user does something else now: no tip is in the way.
+    pub(super) fn button_tip_sent_away(&mut self, cx: &mut Context<Self>) {
+        let now = self.clock(cx);
+        self.tips.which.send_away(now);
+        self.tips.wait = None;
+        if self.tips.shows.is_some() {
+            cx.notify();
+        }
+    }
+
+    /// The tip that shows in the frame made for `now`, if one does, and what hears where the pointer is on
+    /// all that has one. It comes after all of that, and takes nothing of the pointer.
+    pub(super) fn render_tip(
+        &self,
+        now: Duration,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let on = self.tips.which.pointed();
+        let shows = self.tips.shows.zip(self.tips.called.take());
+        let mut shows = shows.map(|(tip, called)| {
+            let says = self.said_of(tip, called, window, cx);
+            (says, self.room_of_tip(tip, now, window))
+        });
+        let (view, colors) = (cx.weak_entity(), self.colors());
+        let (noted, drawn) = (self.tips.noted.clone(), self.tips.drawn.clone());
+        let heard = (view.clone(), noted.clone());
+        let place = move |_, window: &mut Window, cx: &mut App| {
+            let noted = noted.borrow();
+            let at = noted.iter().find(|n| Some(n.tip) == on);
+            let at = at.map(|n| (n.over.bounds, n.over.content_mask.bounds));
+            // What moved away under the pointer has it no more, nor when it comes back there.
+            let pointer = window.mouse_position();
+            let at = at.filter(|(button, clip)| button.intersect(clip).contains(&pointer));
+            if on.is_some() && at.is_none() {
+                let _ = view.update(cx, |w, cx| w.tip_lost(cx));
+            }
+            let ((button, clip), (mut says, room)) = (at?, shows.take()?);
+            let room = room.unwrap_or(Room::Row(tile(clip)));
+            let whole = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
+            let mut alone = line(&says, colors).into_any_element();
+            let wide = alone.layout_as_root(whole, window, cx).width;
+            let place = room.place(tile(button.intersect(&clip)), f32::from(wide).ceil())?;
+            says.place = place;
+            let line = line(&says, colors).id("tip").test_support();
+            let mut tip = line.w(px(place.w)).into_any_element();
+            let at = point(px(place.x), px(place.y));
+            tip.prepaint_as_root(at, whole, window, cx);
+            *drawn.borrow_mut() = Some(says);
+            Some(tip)
+        };
+        let paint = move |_, tip: Option<AnyElement>, window: &mut Window, cx: &mut App| {
+            if let Some(mut tip) = tip {
+                tip.paint(window, cx);
+            }
+            hears(heard, window);
+        };
+        canvas(place, paint).absolute().into_any_element()
+    }
+
+    /// What the pointer was on is not under it any more.
+    fn tip_lost(&mut self, cx: &App) {
+        let now = self.clock(cx);
+        self.tips.which.pointer(None, now);
+        self.tips.wait = None;
+    }
+
+    /// Where the tip `tip` may be in the frame made for `now`: `None` for what is seen of the row that its
+    /// button is in.
+    fn room_of_tip(&self, tip: Tip, now: Duration, window: &Window) -> Option<Room> {
+        match tip {
+            Tip::Desk(_) | Tip::Pill(_) | Tip::Close(_) | Tip::NewTab | Tip::Spread | Tip::Menu => {
+                let (bar, _) = self.bar_and_room(window);
+                let window = window_rect(window);
+                Some(match self.tabs.desks().bar_edge() {
+                    DockEdge::Top => Room::Below { bar, window },
+                    DockEdge::Bottom => Room::Row(bar),
+                    DockEdge::Left | DockEdge::Right => Room::Rail(bar),
+                })
+            }
+            Tip::Back(tab)
+            | Tip::Forward(tab)
+            | Tip::Reload(tab)
+            | Tip::Stop(tab)
+            | Tip::Badge(tab)
+            | Tip::Lock(tab)
+            | Tip::Solo(tab)
+            | Tip::Dock(tab) => self.header_rect(tab, now).map(Room::Row),
+            Tip::Dismiss(_) | Tip::FindPrevious | Tip::FindNext | Tip::FindClose => None,
+        }
+    }
+
+    /// What `tip` says of something that is `called` this: that, and what its sign can not say.
+    fn said_of(
+        &self,
+        tip: Tip,
+        called: SharedString,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> TipDrawn {
+        let desks = self.tabs.desks();
+        let mut key = self.key_of(tip, window, cx).map(SharedString::from);
+        let mut address = None;
+        let says = match tip {
+            Tip::Desk(desk) => match desks.all().get(desk).map_or(0, |desk| desk.len()) {
+                0 => format!("{called} · no tabs").into(),
+                1 => format!("{called} · 1 tab").into(),
+                tabs => format!("{called} · {tabs} tabs").into(),
+            },
+            Tip::Lock(tab) => match desks.is_locked(tab) {
+                true => format!("{called}: this page may go to AI services").into(),
+                false => format!("{called}: keep this page from AI services").into(),
+            },
+            Tip::Pill(tab) => {
+                address = self.tabs.tab(tab).and_then(|tab| tab.address());
+                // A page without a title of its own is called by its address, which is said once.
+                let by_it = address.map(|a| shown_title(&format!("{}{}", a.host(), a.path)));
+                match by_it.as_deref() == Some(&*called) {
+                    true => "".into(),
+                    false => called,
+                }
+            }
+            Tip::FindPrevious | Tip::FindNext | Tip::FindClose => {
+                // These are called by their keys too.
+                let own = called.strip_suffix(')').and_then(|c| c.rsplit_once(" ("));
+                match own.map(|(says, own)| (says.to_owned(), own.to_owned())) {
+                    Some((says, own)) => {
+                        key = Some(own.into());
+                        says.into()
+                    }
+                    None => called,
+                }
+            }
+            _ => called,
+        };
+        TipDrawn {
+            tip,
+            says,
+            address: address.map(in_two),
+            key,
+            place: TileRect::default(),
+        }
+    }
+
+    /// The key that does now what a click on `tip` does, if one does.
+    fn key_of(&self, tip: Tip, window: &Window, cx: &Context<Self>) -> Option<String> {
+        use StageCommand as Does;
+        let desks = self.tabs.desks();
+        // A command is for the active square.
+        let is_front = |tab: TabKey| self.front() == Some(tab);
+        // One of the stage does the same where it is the same move.
+        let on_stage = |does: Does, click: Option<StageMove>| {
+            let is_same = click.is_some() && self.stage_move(does, window) == click;
+            is_same.then(|| Command::of(&OnStage(does))).flatten()
+        };
+        let command = match tip {
+            Tip::NewTab => Command::of(&SearchOrAsk),
+            Tip::Close(tab) => Command::of(&CloseTab).filter(|_| is_front(tab)),
+            Tip::Back(tab) => Command::of(&Back).filter(|_| is_front(tab)),
+            Tip::Forward(tab) => Command::of(&Forward).filter(|_| is_front(tab)),
+            Tip::Reload(tab) => Command::of(&Reload).filter(|_| is_front(tab)),
+            Tip::Stop(tab) => Command::of(&Stop).filter(|_| is_front(tab)),
+            Tip::Desk(desk) => on_stage(Does::ShowDesk(desk), Some(StageMove::SwitchDesk(desk))),
+            Tip::Spread => on_stage(Does::AloneOrSpread, desks.spread_or_solo()),
+            Tip::Solo(tab) => on_stage(Does::AloneOrSpread, desks.solo_or_spread(tab)),
+            Tip::Dock(tab) => on_stage(Does::DockOrPull, Some(StageMove::DockToBar(tab))),
+            _ => None,
+        };
+        let command = command.filter(|command| (command.offered)(self, window, cx));
+        let key = command?.keys.first()?;
+        Some(written([*key], cx))
+    }
+}
+
+/// The address of a page as a tip says it: the origin, which tells whose page it is, and the path.
+fn in_two(address: &Address) -> [SharedString; 2] {
+    let all = address.cut_to(PATH_CHARS);
+    let (origin, path) = all.split_at(address.origin.len());
+    [origin, path].map(|part| part.to_owned().into())
+}
+
+/// The one line of a tip that `says` this. Where it is too long the path of an address gives way first, then
+/// the words, and the origin last: that at its start, for its end says whose page it is.
+fn line(says: &TipDrawn, colors: Colors) -> Div {
+    let words = |id: &'static str, text: &SharedString| {
+        let words = div().id(id).test_support().min_w_0().truncate();
+        words.child(text.clone())
+    };
+    let gap = || div().flex_none().w(px(BETWEEN_PX));
+    let own = Some(&says.says).filter(|own| !own.is_empty());
+    let address = says.address.as_ref().map(|[origin, path]| {
+        let origin = words("tip-origin", origin).text_ellipsis_start();
+        let origin = origin.when(own.is_some(), |d| d.text_color(colors.faint));
+        let path = words("tip-path", path).flex_shrink(1e9);
+        let gap = own.map(|_| gap());
+        (gap, origin, path.text_color(colors.faint))
+    });
+    let key = says.key.as_ref().map(|key| {
+        let key = words("tip-key", key).flex_none();
+        (gap(), key.text_color(colors.faint))
+    });
+    div()
+        .h(px(HIGH_PX))
+        .px(px(BETWEEN_PX))
+        .flex()
+        .flex_row()
+        .items_center()
+        .overflow_hidden()
+        .bg(colors.raised)
+        .border_1()
+        .border_color(colors.line_strong)
+        .rounded(px(5.))
+        .text_color(colors.text)
+        .text_size(px(12.))
+        .children(own.map(|own| words("tip-says", own).flex_shrink(1e4)))
+        .when_some(address, |d, (gap, origin, path)| {
+            d.children(gap).child(origin).child(path)
+        })
+        .when_some(key, |d, (gap, key)| d.child(gap).child(key))
+}
+
+/// Has the window hear what of all that is `noted` the pointer is on, wherever that goes.
+fn hears((view, noted): (WeakEntity<BrowserWindow>, Rc<RefCell<Vec<Noted>>>), window: &mut Window) {
+    let (left, turned) = (view.clone(), view.clone());
+    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+        if phase == DispatchPhase::Bubble {
+            let on = {
+                let noted = noted.borrow();
+                // What is in something else is after it.
+                let mut last = noted.iter().rev();
+                last.find(|n| n.over.is_hovered(window)).map(|n| n.tip)
+            };
+            let held = event.pressed_button.is_some();
+            let _ = view.update(cx, |w, cx| w.tip_pointed(on, held, cx));
+        }
+    });
+    window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+        if phase == DispatchPhase::Bubble {
+            let _ = left.update(cx, |w, cx| w.tip_pointed(None, false, cx));
+        }
+    });
+    window.on_mouse_event(move |_: &ScrollEvent, phase, _, cx| {
+        if phase == DispatchPhase::Capture {
+            let _ = turned.update(cx, |w, cx| w.button_tip_sent_away(cx));
+        }
+    });
+}

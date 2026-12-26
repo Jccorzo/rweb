@@ -466,6 +466,19 @@ impl BrowserWindow {
         (square.w - frame, (square.h - frame - HEADER_PX).max(0.0))
     }
 
+    /// Where in the window the header of square `id` is at `now`, while the square is drawn.
+    pub(super) fn header_rect(&self, id: TabKey, now: Duration) -> Option<TileRect> {
+        let (at, to) = self.look_of(id, now)?;
+        let (rect, frame) = (at.rect, border_px(to.radius));
+        let wide = rect.w.min(to.rect.w) - 2.0 * frame;
+        Some(TileRect::new(
+            rect.x + frame,
+            rect.y + frame,
+            wide,
+            HEADER_PX,
+        ))
+    }
+
     /// The pages of the squares that are drawn at `now`.
     pub(super) fn render_pages(
         &mut self,

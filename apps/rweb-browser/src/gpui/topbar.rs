@@ -15,8 +15,8 @@ use std::time::Duration;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AccessibleAction, AnyElement, App, AvailableSpace, Bounds, BoxShadow, ClickEvent, Context,
-    Hsla, Orientation, Pixels, Rgba, Role, ScrollHandle, SharedString, TestSupportExt as _, Window,
-    canvas, div, px, rgba, size,
+    Element, Hsla, Orientation, Pixels, Rgba, Role, ScrollHandle, SharedString,
+    TestSupportExt as _, Window, canvas, div, px, rgba, size,
 };
 
 use super::BrowserWindow;
@@ -28,6 +28,7 @@ use crate::bsp::TileRect;
 use crate::desks::{DockEdge, MobileStageMode, StageMove};
 use crate::layers::Overlay;
 use crate::tabs::Meanwhile;
+use crate::tips::Tip;
 use crate::web::TabKey;
 
 /// How high a pill is, and how wide at most in a bar, in pixels. In a rail it is as wide as that.
@@ -94,8 +95,8 @@ pub(super) struct PillShows {
 }
 
 /// What a pill is made on.
-trait Pill: StatefulInteractiveElement + Styled + ParentElement + IntoElement {}
-impl<E: StatefulInteractiveElement + Styled + ParentElement + IntoElement> Pill for E {}
+trait Pill: StatefulInteractiveElement + Styled + ParentElement + Element {}
+impl<E: StatefulInteractiveElement + Styled + ParentElement + Element> Pill for E {}
 
 /// How wide the pill of a tab is in a bar, and what that was found for.
 #[derive(Clone, Debug, PartialEq)]
@@ -220,7 +221,7 @@ impl BrowserWindow {
             .on_click(cx.listener(|this, _, _, cx| this.open_composer(cx)));
         bar.child(self.render_desks(window, cx))
             .child(row)
-            .child(new_tab)
+            .child(self.tipped(Tip::NewTab, new_tab))
             .child(div().flex_1())
             .children(self.one_or_two_button(cx))
             .children(self.spread_button(cx))
@@ -486,6 +487,7 @@ impl BrowserWindow {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let _ = this.apply_stage(StageMove::SwitchDesk(desk), cx);
                 }))
+                .map(|button| self.tipped(Tip::Desk(desk), button))
                 .child(ring)
         });
         div()
@@ -552,7 +554,7 @@ impl BrowserWindow {
                     .focus_visible(move |s| s.opacity(1.).border_color(written.text))
             });
         let close = does(
-            close,
+            self.tipped(Tip::Close(id), close),
             cx.listener(move |this, click: &ClickEvent, window, cx| {
                 if this.closes(click) {
                     this.close_tab_of(id, window, cx);
@@ -588,7 +590,8 @@ impl BrowserWindow {
             }
             PillLook::Active => element.bg(colors.text),
         };
-        let element = element
+        let element = self
+            .tipped(Tip::Pill(id), element)
             .text_color(written.text)
             // One with the pointer is told from a drag first ([`super::gestures`]).
             .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
@@ -677,13 +680,14 @@ impl BrowserWindow {
                 let _ = this.apply_stage(mv, cx);
             }
         }));
-        Some(button.into_any_element())
+        Some(self.tipped(Tip::Spread, button).into_any_element())
     }
 
     /// Opens the menu, and closes it. It is the last one at every edge, where the menu stands beside it
     /// ([`BrowserWindow::menu_place`]).
     fn menu_button(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        sign_button("menu-button", "···", "Menu", self.colors())
+        let button = sign_button("menu-button", "···", "Menu", self.colors());
+        self.tipped(Tip::Menu, button)
             .on_any_mouse_down(cx.listener(|this, _, _, _| this.opener_pressed()))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_overlay(Overlay::Menu, cx)))
     }
@@ -745,7 +749,7 @@ fn caught(left: f32, colors: Colors) -> impl IntoElement {
         .border_color(color)
 }
 
-fn tile(at: Bounds<Pixels>) -> TileRect {
+pub(super) fn tile(at: Bounds<Pixels>) -> TileRect {
     TileRect::new(
         f32::from(at.origin.x),
         f32::from(at.origin.y),
