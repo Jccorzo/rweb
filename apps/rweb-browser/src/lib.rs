@@ -26,6 +26,7 @@ pub mod bsp;
 pub mod cli;
 pub mod closed;
 pub mod commands;
+mod data_file;
 pub mod desks;
 pub mod devtools;
 pub mod drag;
