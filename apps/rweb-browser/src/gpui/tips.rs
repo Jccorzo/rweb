@@ -224,12 +224,11 @@ impl BrowserWindow {
             | Tip::Solo(tab)
             | Tip::Dock(tab)
             | Tip::CloseSquare(tab) => self.header_rect(tab, now).map(Room::Row),
-            // The drawer is at the end of this, and has the button in its first row.
-            Tip::CloseDevtools => Some(Room::Row(self.bar_and_room(window).1)),
             Tip::Dismiss(_)
             | Tip::FindPrevious
             | Tip::FindNext
             | Tip::FindClose
+            | Tip::CloseDevtools
             | Tip::CloseBadge
             | Tip::BarAt(_)
             | Tip::Service(_) => None,
@@ -263,10 +262,9 @@ impl BrowserWindow {
             }
             Tip::Pill(tab) => {
                 let tab = self.tabs.tab(tab);
-                let page = tab.filter(|tab| tab.conversation().is_none());
-                address = page.and_then(BrowserTab::asked);
+                address = tab.and_then(BrowserTab::asked);
                 // A page without a title of its own is called by its address, which is said once.
-                match address.is_some() && !page.is_some_and(BrowserTab::calls_itself) {
+                match address.is_some() && !tab.is_some_and(BrowserTab::calls_itself) {
                     true => "".into(),
                     false => called,
                 }

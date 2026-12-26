@@ -958,6 +958,14 @@ async fn a_tip_has_no_key_that_would_do_something_else(cx: &mut TestAppContext) 
         let (says, key) = says(&h, cx, tip);
         assert_eq!((&*says, key.as_deref()), (words, Some(by)));
     }
+    // So is the one that closes a square, but its key closes the active one.
+    for (tab, is_front) in [(one, false), (two, true)] {
+        let (called, _) = find(&h, cx, Tip::CloseSquare(tab)).unwrap();
+        let (words, by) = called.split_once(" (").unwrap();
+        let by = by.strip_suffix(')').filter(|_| is_front);
+        let (says, key) = says(&h, cx, Tip::CloseSquare(tab));
+        assert_eq!((&*says, key.as_deref()), (words, by));
+    }
 }
 
 #[gpui_kit::test]
@@ -1388,6 +1396,53 @@ async fn what_a_page_calls_itself_leaves_its_address_to_be_read(cx: &mut TestApp
             assert_eq!(origin(&h, cx), whole, "{case}");
         }
     }
+}
+
+#[gpui_kit::test]
+async fn a_tip_calls_a_tab_as_its_pill_does_and_says_where_it_is(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, [(one, view), (two, other)]) = html_tabs::<2>(cx, &server).await;
+    let tip = |cx: &mut TestAppContext, tab| {
+        let (called, _) = find(&h, cx, Tip::Pill(tab)).unwrap();
+        let tip = rests_on(&h, cx, Tip::Pill(tab));
+        let address = tip.address.unwrap().map(|part| part.to_string());
+        (called, tip.says.to_string(), address.concat())
+    };
+    // Two of one name are told apart, on the pill as in the tip.
+    for view in [&view, &other] {
+        view.set_title("Orders");
+    }
+    cx.run_until_parked();
+    let is = |called: &str, says: &str, address: &str| {
+        (called.to_owned(), says.to_owned(), address.to_owned())
+    };
+    for (tab, says, address) in [
+        (one, "Orders · 1", "http://localhost:4000/1"),
+        (two, "Orders · 2", "http://localhost:4000/2"),
+    ] {
+        assert_eq!(tip(cx, tab), is(says, says, address));
+    }
+    // So are two at one address that say nothing of themselves: that address is said once in each tip.
+    stage(&h, cx, StageMove::Focus(two));
+    let page = scripted::Answer::full(200, "text/html", b"<p>a page</p>");
+    server.answer_url("http://localhost:4000/1", page);
+    h.update(cx, |w, cx| w.submit("localhost:4000/1", cx));
+    cx.run_until_parked();
+    view.set_title("");
+    cx.run_until_parked();
+    let (called, says, address) = tip(cx, one);
+    assert_eq!(called, "1 · localhost:4000 · 1");
+    assert_eq!((&*says, &*address), ("", "http://localhost:4000/1"));
+    // Where another site was led to, it is that one's: what comes is not the first one's.
+    let away = "http://localhost:4000/away";
+    let (answer, _body) = scripted::Answer::awaited();
+    server.answer_url(away, answer);
+    let moved = scripted::Answer::full(302, "text/plain", b"").header("location", away);
+    server.answer("/moved", moved);
+    go(&h, cx, "/moved");
+    cx.run_until_parked();
+    let (_, says, address) = tip(cx, two);
+    assert_eq!((&*says, &*address), ("", away));
 }
 
 #[gpui_kit::test]
