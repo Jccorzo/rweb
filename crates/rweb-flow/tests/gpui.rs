@@ -361,6 +361,98 @@ fn a_drag_that_is_ended_follows_no_link_and_scrolls_no_more(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
+fn a_drag_goes_on_from_the_same_words_at_another_size(cx: &mut TestAppContext) {
+    let link = InlineSpan::link("/card", "the card that was ordered");
+    let mut doc = article(3_000);
+    let line = DocBlock::paragraph([InlineSpan::text("See "), link]);
+    doc.blocks.insert(3, line);
+    let (handle, view) = open(cx, doc);
+    let frames = std::rc::Rc::<std::cell::Cell<usize>>::default();
+    let asked = frames.clone();
+    cx.update(|cx| cx.observe(&view, move |_, _| asked.set(asked.get() + 1)))
+        .detach();
+    let pointer = |cx: &mut TestAppContext, event: gpui_kit::PlatformInput| {
+        cx.update_window(any(handle), |_, window, cx| {
+            window.dispatch_event(event, cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+    };
+    let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+    let down = |position| MouseDownEvent {
+        button,
+        position,
+        modifiers,
+        click_count: 1,
+        first_mouse: false,
+    };
+    let moved = |position| MouseMoveEvent {
+        position,
+        pressed_button: Some(button),
+        modifiers,
+    };
+    let up = |position| MouseUpEvent {
+        button,
+        position,
+        modifiers,
+        click_count: 1,
+    };
+    let resize = |cx: &mut TestAppContext, percent: i64| {
+        let theme = Theme::default().scaled(percent, 100);
+        view.update(cx, |v, cx| v.set_theme(theme, cx));
+        frame(cx, handle);
+    };
+    let anchor = |cx: &mut TestAppContext| {
+        view.read_with(cx, |v, _| v.flow().selection().range().map(|r| r.anchor))
+    };
+    let clicks = |cx: &mut TestAppContext| {
+        let events = cx.read(|cx| handle.read(cx).unwrap().events.clone());
+        let is_click = |e: &&DocumentFlowEvent| matches!(e, DocumentFlowEvent::LinkClicked { .. });
+        events.iter().filter(is_click).count()
+    };
+    view.update(cx, |v, cx| v.scroll_by(Lu::whole_px(40), cx));
+    frame(cx, handle);
+    let on_link = SelectionRange::new(DocPos::new(3, 8), DocPos::new(3, 9));
+    let at = point_of(cx, &view, on_link) - point(px(2.), px(0.));
+    // Pressed on a link, the text gets larger, and the pointer selects from the letter that was pressed.
+    pointer(cx, down(at).to_platform_input());
+    resize(cx, 150);
+    let held = view.read_with(cx, |v, _| v.drag_state().clone());
+    assert!(matches!(held, DragState::PressedLink { .. }), "{held:?}");
+    let to = at + point(px(-90.), px(60.));
+    pointer(cx, moved(to).to_platform_input());
+    assert_eq!(anchor(cx), Some(DocPos::new(3, 8)));
+    // It goes on in the text of yet another size, to where the pointer is.
+    resize(cx, 67);
+    assert_eq!(anchor(cx), Some(DocPos::new(3, 8)));
+    let held = view.read_with(cx, |v, _| v.drag_state().clone());
+    assert_eq!(held, DragState::Selecting { pointer: to });
+    let to = to + point(px(5.), px(5.));
+    pointer(cx, moved(to).to_platform_input());
+    let (range, under) = view.update(cx, |v, _| {
+        let flow = v.flow_mut();
+        let under = flow.hit_test(Lu::px(f32::from(to.x)), Lu::px(f32::from(to.y)));
+        (flow.selection().range().unwrap(), under.unwrap().pos)
+    });
+    assert_eq!(range, SelectionRange::new(DocPos::new(3, 8), under));
+    pointer(cx, up(to).to_platform_input());
+    assert_eq!(clicks(cx), 0);
+    // A press that does not move is a click, whatever is under the pointer now.
+    resize(cx, 100);
+    let at = point_of(cx, &view, on_link);
+    pointer(cx, down(at).to_platform_input());
+    resize(cx, 200);
+    pointer(cx, up(at).to_platform_input());
+    assert_eq!(clicks(cx), 1);
+    // A theme asks for a frame when it is another one.
+    let before = frames.get();
+    resize(cx, 200);
+    assert_eq!(frames.get(), before);
+    resize(cx, 100);
+    assert_eq!(frames.get(), before + 1);
+}
+
+#[gpui_kit::test]
 fn find_jumps_to_a_far_match_and_highlights_it(cx: &mut TestAppContext) {
     let mut doc = article(25_000);
     doc.blocks.push(DocBlock::text("the last needle"));
@@ -1724,4 +1816,82 @@ fn a_text_shows_its_marks_and_says_where_the_current_one_is(cx: &mut TestAppCont
         let (_, quads, at) = draw(cx, &[past], Some(0));
         assert_eq!((of(&quads), at), (vec![red, code, line], None), "{past:?}");
     }
+}
+
+/// A text with a tab and a link in it at the size of the element around it.
+struct AtSize {
+    views: TextViews,
+    size: f32,
+    /// How high its lines are.
+    line: gpui_kit::DefiniteLength,
+    /// Where its tab, its link and all of it are.
+    told: std::rc::Rc<std::cell::RefCell<Vec<Rect>>>,
+}
+
+impl Render for AtSize {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        use rweb_flow::flat::style::{CODE, LINK};
+        let told = self.told.clone();
+        let runs = [("a\t", CODE), ("link\n", LINK), ("struck", 0)];
+        let text = TextView::new(&self.views, None, runs).on_placed(move |text, _, _, _| {
+            let all = Rect::new(Lu::ZERO, Lu::ZERO, text.width(), text.height());
+            *told.borrow_mut() = [text.rects(1..2), text.rects(2..6), vec![all]].concat();
+        });
+        let around = div().text_size(px(self.size)).line_height(self.line);
+        div().flex().child(around.child(text))
+    }
+}
+
+#[gpui_kit::test]
+fn all_of_a_text_is_as_large_as_the_text_around_it(cx: &mut TestAppContext) {
+    let told = std::rc::Rc::<std::cell::RefCell<Vec<Rect>>>::default();
+    let t = told.clone();
+    let handle = cx.open_window(size(px(W), px(H)), move |window, _| AtSize {
+        views: TextViews::new(window),
+        size: 64.,
+        line: px(102.4).into(),
+        told: t,
+    });
+    let line = gpui_kit::Hsla::from(gpui_kit::rgba(Theme::default().colors.link.0));
+    // Where its parts are, and the line under the link.
+    let draw = |cx: &mut TestAppContext, size: f32, line_height: gpui_kit::DefiniteLength| {
+        let set = handle.update(cx, |s, _, cx| {
+            (s.size, s.line) = (size, line_height);
+            cx.notify();
+        });
+        set.unwrap();
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            let scale = w.scale_factor();
+            let quads = w.painted_quads();
+            let under = quads
+                .iter()
+                .find(|q| q.background.as_solid() == Some(line))
+                .unwrap();
+            let y = under.bounds.origin.y.0 / scale;
+            (told.borrow().clone(), y, under.bounds.size.height.0 / scale)
+        })
+        .unwrap()
+    };
+    let (parts, below, thick) = draw(cx, 64., px(102.4).into());
+    assert_eq!((parts.len(), thick), (3, 4.), "{parts:?}");
+    // Its share of that, also where a line of it is no whole number of pixels high.
+    for size in [48, 24, 20, 16, 12, 9] {
+        let (there, y, line) = draw(cx, size as f32, px(1.6 * size as f32).into());
+        for (a, b) in parts.iter().zip(&there) {
+            let near = |a: Lu, b: Lu| (a.scale(size, 64) - b).0.abs() <= 8;
+            let is_its_share = near(a.x, b.x) && near(a.y, b.y) && near(a.w, b.w) && near(a.h, b.h);
+            assert!(is_its_share, "{a:?} {b:?} at {size}");
+        }
+        // Boxes are drawn at whole pixels of the display, and a line is never thinner than one of the page.
+        let share = |of: f32| of * size as f32 / 64.;
+        assert!((y - share(below)).abs() <= 0.5, "{y} at {size}");
+        let expected = share(thick).max(1.);
+        assert!((line - expected).abs() <= 0.25, "{line} at {size}");
+    }
+    // As a share of the text's size it is what the toolkit's own texts make of that, a whole number. The
+    // theme has it in whole percents of the size.
+    let (parts, ..) = draw(cx, 15., gpui_kit::relative(1.7));
+    let off = parts[2].h - Lu::whole_px(26) * 2;
+    assert!(off.0.abs() <= 10, "{off:?}");
 }

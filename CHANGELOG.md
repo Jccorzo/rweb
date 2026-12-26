@@ -1077,6 +1077,10 @@ Nothing is on crates.io; every crate has `publish = false`.
     keyboard is at, and can click it. The view itself is told as what has the focus: the whole window was;
   - `Flow` and `DocumentFlow`: `step_link`, `leave_link` and `keyboard_link_target`; `Flow::come_back`,
     `come_to_link`, `keyboard_link` and `links_in_view`; the module `links`; `Colors::link_ring` and `link_ground`.
+- `rweb-flow`: a document in larger or smaller text (`docs/FLOW.md`, "Another size of the text").
+  `Theme::scaled` is a theme at another size, with every length of it, the width of the column too.
+  `Theme` has `marker_gap`, `underline_width`, `underline_offset` and `link_ring_width`, which were numbers
+  in the layout and in what paints.
 - `apps/rweb-browser`: what goes with a question to an AI service is the user's to say, and is said before
   it goes (`docs/BROWSER.md`, "What goes with a question"):
   - over the internet nothing of an open page goes unless its chip was pressed for that conversation: the
@@ -1197,6 +1201,14 @@ Nothing is on crates.io; every crate has `publish = false`.
   be others: then who types past the last one stays where they are. The descriptions of images are not
   searched. A frame marks what is in view, not all that was found or selected in a long block, the current
   match over those that overlap it, and nothing where a cell's text is cut.
+- `rweb-flow`: the reader stays at the line they are at when a document is shown in another theme, and is
+  there again when the theme comes back: it kept the block and about the part of it. `set_theme` of `Flow`
+  and `DocumentFlow` does nothing for the theme there is.
+- `rweb-flow`: a drag that begins on a link selects from the letter that was pressed, also when the text
+  under the pointer is another one by then (`DragState::PressedLink` has `pos`).
+- `rweb-flow`: the tab stops and the underlines of a `gpui::TextView` go with the size of the text around
+  it: they had the size they have in a document. A line height that is given as a length is not rounded to
+  whole pixels.
 - `rweb-flow`: escape in a document view where nothing is selected goes on to what is around the view. In
   the browser it closes find there.
 - `rweb-flow`: a table whose longest words do not fit beside each other breaks those that need the most

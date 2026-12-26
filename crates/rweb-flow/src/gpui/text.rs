@@ -6,8 +6,9 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::{
-    AnyElement, App, AvailableSpace, Bounds, Element, ElementId, FontStyle, GlobalElementId, Hsla,
-    InspectorElementId, IntoElement, LayoutId, Pixels, Point, Rgba, Style, Window, point, px, size,
+    AnyElement, App, AvailableSpace, Bounds, DefiniteLength, Element, ElementId, FontStyle,
+    GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, Pixels, Point, Rgba, Style,
+    Window, point, px, size,
 };
 
 use super::{GpuiPainter, GpuiShaper, lu, to_px};
@@ -125,12 +126,13 @@ impl TextView {
     }
 
     /// The theme its text is laid out with: a document's, at the size and in the font and
-    /// colour of the text around it.
+    /// colour of the text around it. The tab stops and the lines under links are at that size too.
     fn theme(&self, window: &Window) -> Theme {
         let s = window.text_style();
         let rem = window.rem_size();
-        let mut theme = Theme::default();
         let around = f32::from(s.font_size.to_pixels(rem));
+        let of_document = Theme::default();
+        let mut theme = of_document.scaled(Lu::px(around).0, of_document.body_size.0);
         let level = self.heading.map(|l| usize::from(l.clamp(1, 6)) - 1);
         let scale = match level {
             Some(l) if !self.sized => HEADING_SCALE[l],
@@ -139,10 +141,14 @@ impl TextView {
         theme.body_font.family = s.font_family.to_string();
         theme.body_font.weight = s.font_weight.0.clamp(100.0, 900.0) as u16;
         theme.body_font.italic = s.font_style != FontStyle::Normal;
-        theme.body_size = Lu::px(around);
         theme.code_size = Lu::px(around * CODE_SCALE);
         theme.heading_sizes = [Lu::px(around * scale); 6];
-        let line = f32::from(s.line_height_in_pixels(rem));
+        // As a share of the text's size it is a whole number of pixels, as that of the toolkit's own texts
+        // beside it is. As a length it is not rounded so: an embedder can have it go with the size.
+        let line = f32::from(match s.line_height {
+            DefiniteLength::Absolute(line) => line.to_pixels(rem),
+            DefiniteLength::Fraction(_) => s.line_height_in_pixels(rem),
+        });
         theme.line_height_percent =
             (line * 100.0 / around.max(1.0)).round().clamp(1.0, 1000.0) as u16;
         theme.colors.text = color(s.color);
