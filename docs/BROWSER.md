@@ -1028,8 +1028,8 @@ nothing while nothing comes, but for the seconds of a long wait.
 **In a low square** the conversation gives way to what is below it, and then the rows of that go, one after
 the other (`rweb_browser::footer`): first what the service has from before, who gets what and why a question
 was not taken, then the chips, then how it stands, unless there is a button with that: then it goes after the
-chips. The field is always there. No row is drawn in part. Of how it stands as many lines are there as there
-is room for beside the others.
+chips. The field is always there. No row is drawn in part, and the keyboard comes to nothing in one that is
+not drawn. Of how it stands as many lines are there as there is room for beside the others.
 
 - An answer is read as Markdown: headings, lists, tables, code, quotations and links to addresses the
   browser opens. HTML in it is text, and an image is a link, never loaded

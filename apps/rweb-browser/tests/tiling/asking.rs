@@ -1358,6 +1358,36 @@ async fn no_half_of_a_line_is_drawn_where_a_square_is_low(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+async fn the_keyboard_comes_to_nothing_that_a_low_square_has_no_room_for(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));
+    document(&h, cx, &server, "/hats", &["A felt hat"]).await;
+    let (tab, _part) = answered(&h, cx, &service, "When?", "At noon").await;
+    // Which of the chip of the page and the button in the strip is seen, and to how many things Tab comes
+    // before it is in the field again.
+    let stops = |h: &Harness, cx: &mut TestAppContext, height| {
+        resize(h, cx, 1000., height);
+        let seen = in_square(h, cx, tab, |s, _| {
+            [s.find("chips"), s.find("stop-answer")].map(|row| row.visible())
+        });
+        click_row(h, cx, tab, "question");
+        let mut stops = 0;
+        loop {
+            h.press(cx, "tab", 1);
+            if question_with_focus(h, cx).is_some() {
+                return (seen, stops);
+            }
+            stops += 1;
+            assert!(stops < 80, "Tab does not come to the field again");
+        }
+    };
+    let (seen, all) = stops(&h, cx, 700.);
+    assert_eq!(seen, [true; 2]);
+    assert_eq!(stops(&h, cx, 185.), ([false, true], all - 1));
+    assert_eq!(stops(&h, cx, 150.), ([false; 2], all - 2));
+}
+
+#[gpui_kit::test]
 async fn enter_in_the_empty_field_asks_while_a_passage_waits(cx: &mut TestAppContext) {
     let (service, server) = (Service::start(), scripted::Server::default());
     let h = window_with(cx, &server, service.registry(), Rc::new(NoKeys));

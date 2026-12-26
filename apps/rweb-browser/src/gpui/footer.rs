@@ -47,7 +47,8 @@ impl IntoElement for FooterRows {
 impl Element for FooterRows {
     /// How high each row is with all that it says.
     type RequestLayoutState = Vec<(FooterRow, f32)>;
-    type PrepaintState = ();
+    /// How high it is now.
+    type PrepaintState = Vec<f32>;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -87,14 +88,15 @@ impl Element for FooterRows {
         whole: &mut Vec<(FooterRow, f32)>,
         window: &mut Window,
         cx: &mut App,
-    ) {
+    ) -> Vec<f32> {
         let mut at = bounds.origin;
         let heights = heights(whole, bounds.size.height.into());
-        for ((_, row), high) in self.rows.iter_mut().zip(heights) {
-            let room = size(self.width.into(), px(high).into());
+        for ((_, row), high) in self.rows.iter_mut().zip(&heights) {
+            let room = size(self.width.into(), px(*high).into());
             row.prepaint_as_root(at, room, window, cx);
-            at += point(px(0.), px(high));
+            at += point(px(0.), px(*high));
         }
+        heights
     }
 
     fn paint(
@@ -103,11 +105,13 @@ impl Element for FooterRows {
         _inspector_id: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
         _: &mut Vec<(FooterRow, f32)>,
-        _: &mut (),
+        heights: &mut Vec<f32>,
         window: &mut Window,
         cx: &mut App,
     ) {
-        for (_, row) in &mut self.rows {
+        // The keyboard comes to nothing that nobody sees: enter there would do something unseen.
+        let rows = self.rows.iter_mut().zip(heights);
+        for ((_, row), _) in rows.filter(|(_, high)| **high > 0.) {
             row.paint(window, cx);
         }
     }
