@@ -138,6 +138,9 @@ const HOST_OPACITY: f32 = 0.65;
 /// So much that the other loses nothing by it, for with a hair less than it needs it is cut.
 const GIVES_WAY: f32 = 1e9;
 
+/// The same of the host in a chip, which gives way after the title.
+const HOST_GIVES_WAY: f32 = 1e4;
+
 /// The most bytes of a selection that is read to see what can be done with it. Of a longer one that is
 /// known, for nobody looks for that much, and it would be read in each frame.
 const MAX_MEASURED_BYTES: usize = 8 * 1024;
@@ -385,7 +388,8 @@ impl BrowserWindow {
     }
 
     /// The button that asks the last question in tab `id` again was pressed. It is where the one is that
-    /// stops an answer: a press right after that ended was meant for the other.
+    /// stops an answer: a press right after that ended was meant for the other, and so was the second click of
+    /// a double click, whatever the first one was on.
     pub(super) fn again_pressed(
         &mut self,
         id: TabKey,
@@ -393,6 +397,9 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if goes_on(event) {
+            return;
+        }
         let now = cx.background_executor().now();
         let question = self.ui.get(&id).and_then(|ui| ui.question.as_ref());
         let is_meant = |question: &Question| question.offers.is_meant(&Act::TryAgain, now);
@@ -736,7 +743,9 @@ impl BrowserWindow {
         let refused = kept.or(said).filter(|why| !stands.says_why(why));
         let refused = refused.map(AskRefused::says);
         let link = self.link_to_follow(id, window, cx);
-        question.told.replace(link.clone());
+        // A low square has no row for it.
+        let is_said = |_: &_| question.below.get().has_goes;
+        question.told.replace(link.clone().filter(is_said));
         let line = |id: &'static str, text: String| {
             let text = SharedString::from(text);
             // Where it goes stands out from the rest.
@@ -1384,8 +1393,8 @@ impl ChipLook {
 
     /// Something the browser says in a chip. It begins with what matters most.
     fn state(&self, says: String) -> impl IntoElement + use<> {
-        // It is cut only where there is no title left beside it.
-        part("chip-state", says).italic()
+        // It is cut only where there is no title left beside it, and no host.
+        part("chip-state", says).flex_shrink(1.).italic()
     }
 
     /// The host of what a chip is about. It is fainter than the title, whatever is behind both, and there also
@@ -1393,7 +1402,8 @@ impl ChipLook {
     fn host(&self, host: Option<String>) -> Option<impl IntoElement + use<>> {
         let host = part("chip-host", host?).max_w(px(HOST_WIDE_PX));
         // The end of a host says whose it is, and anyone can choose how theirs begins.
-        Some(host.text_ellipsis_start().opacity(HOST_OPACITY))
+        let host = host.text_ellipsis_start().opacity(HOST_OPACITY);
+        Some(host.flex_shrink(HOST_GIVES_WAY))
     }
 
     /// The same of a page that is called nothing else: all of the chip is for that.

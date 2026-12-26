@@ -31,7 +31,7 @@ use rweb_browser::synthesis::{
     AiSquare, Answerer, ComparedBy, Consensus, ConsensusState, ContextRefused, MAX_SEARCHED_CHARS,
     ScreenSquareSource, Selected, collect_screen_context, select_passage,
 };
-use rweb_browser::tab::{Nav, PageView};
+use rweb_browser::tab::{Finished, Nav, PageView};
 use rweb_browser::tabs::{
     Chip, ChipState, Elsewhere, Extent, Followed, Goes, Had, Has, Launched, Moved, NotLaunched,
     Offer, Opens, Place, Quotable, Quotes, Tabs, ToCompare, says_instead,
@@ -3459,6 +3459,59 @@ fn what_was_looked_for_of_a_page_goes_nowhere_once_that_is_locked() {
     // Once the page is not locked any more they go again.
     w.go(StageMove::ToggleLock(page));
     assert!(!w.tabs.is_off_limits(results));
+}
+
+/// A search can lead to another site. The words are in the address there too, from when it is gone to and
+/// whatever comes of that.
+#[test]
+fn what_was_looked_for_is_kept_where_the_search_leads() {
+    let at = "/find?q=owe%20the%20bank%2094711";
+    let more = "/find?q=owe%20the%20bank%2094711&page=2";
+    let results = |to: &str| {
+        let spans = [
+            InlineSpan::text("Results for owe the bank 94711"),
+            InlineSpan::link("more", more),
+        ];
+        let page = Document::new().block(DocBlock::paragraph(spans));
+        Reply::frames(sites::data_page(to, page))
+    };
+    // Nothing came from there. The address is in the field of the square, and the user opens it once more.
+    let (mut w, other) = (Asking::new(), Site::start("localhost"));
+    w.site.answer("/find", Reply::redirect(302, &other.url(at)));
+    other.answer("/find", Reply::not_found());
+    let (page, found) = looks_for_a_passage(&mut w);
+    let asked = w.tabs.tab(found).unwrap().asked().unwrap().clone();
+    assert_eq!(asked.url(), other.url(at));
+    other.answer("/find", results("/find"));
+    let opened = w.tabs.open(asked, Place::Here(found)).unwrap();
+    assert_eq!(w.load(&opened), found);
+    let talk = w.talk(ProviderId::Local);
+    assert_eq!(w.state(talk, found), ChipState::Goes);
+    w.go(StageMove::ToggleLock(page));
+    assert!(w.tabs.is_off_limits(found));
+    assert_eq!(w.state(talk, found), ChipState::Locked);
+
+    // It came, and the user goes on in it before the browser has done with the load.
+    let mut w = Asking::new();
+    w.site.answer("/find", Reply::redirect(302, &other.url(at)));
+    let page = w.page("/bank", "I owe the bank 94711 EUR");
+    let quote = || "owe the bank 94711".to_owned();
+    let found = w.tabs.search_passage(page, quote, &w.registry).unwrap();
+    let [(found, LaunchTarget::Results(address))] = &found.opens[..] else {
+        panic!("{found:?}")
+    };
+    let tab = w.tabs.tab_mut(*found).unwrap();
+    let nav = tab.open(address.clone());
+    let result = block_on(nav.future);
+    let Finished::Continue(nav) = tab.finished(nav.generation, result) else {
+        panic!("it leads elsewhere")
+    };
+    block_on(nav.future).unwrap();
+    let next = tab.follow_link(more).unwrap();
+    settle(tab, next);
+    assert_eq!(tab.address().unwrap().url(), other.url(more));
+    w.go(StageMove::ToggleLock(page));
+    assert!(w.tabs.is_off_limits(*found));
 }
 
 #[test]

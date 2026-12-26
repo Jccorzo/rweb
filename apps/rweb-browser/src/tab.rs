@@ -957,6 +957,22 @@ impl BrowserTab {
         self.words = Some(words);
     }
 
+    /// The passages of other squares that `to` can have, which is gone to from what the tab shows
+    /// ([`History::words_at`]). A redirect can have led to another site: until something lands there the
+    /// entry is still at the address before, and its words are at both.
+    fn words_for(&self, to: &Address) -> BTreeSet<Piece> {
+        let mut words = self.history.words_at(self.shown_address().as_ref(), to);
+        if self
+            .led_to
+            .as_ref()
+            .is_some_and(|led| led.origin == to.origin)
+        {
+            let entry = self.history.current().into_iter();
+            words.extend(entry.flat_map(|entry| entry.words.iter().cloned()));
+        }
+        words
+    }
+
     /// The passages of other squares that were looked for in what the tab shows, or is about to show.
     pub(crate) fn looked_for(&self) -> BTreeSet<Piece> {
         let shown = self.shown_address();
@@ -1621,9 +1637,7 @@ impl BrowserTab {
                 Decision::Blocked(reason) => return Err(reason.explain().to_owned()),
             }
         };
-        let words = self
-            .history
-            .words_at(self.shown_address().as_ref(), &address);
+        let words = self.words_for(&address);
         Ok(PageLink {
             address,
             from,
@@ -1817,10 +1831,10 @@ impl BrowserTab {
         self.notice = None;
         self.restarted = false;
         if how == How::Push {
+            let words = self.words.take();
+            let words = words.unwrap_or_else(|| self.words_for(&address));
             self.history.push(address.clone());
-            if let Some(words) = self.words.take() {
-                self.history.looks_for(words);
-            }
+            self.history.looks_for(words);
         }
         self.led_to = (how == How::Redirect).then(|| address.clone());
         let entry = self.history.current().cloned();

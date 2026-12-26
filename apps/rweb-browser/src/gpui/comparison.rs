@@ -31,7 +31,7 @@ use gpui_kit::{
 };
 
 use super::BrowserWindow;
-use super::theme::{Colors, chrome_button, told};
+use super::theme::{Colors, chrome_button, goes_on, told};
 use crate::bsp::TileRect;
 use crate::press::Stood;
 use crate::providers::AiService;
@@ -514,7 +514,12 @@ impl BrowserWindow {
         let ask = chrome_button("ask-to-compare", says.clone(), says, colors)
             .track_focus(&self.comparison.ask)
             .border_color(colors.line_strong)
-            .on_click(cx.listener(move |this, _, _, cx| this.ask_to_compare(&told, cx)));
+            .on_click(cx.listener(move |this, event, _, cx| {
+                // The second click of a double click is for what the first one was on.
+                if !goes_on(event) {
+                    this.ask_to_compare(&told, cx);
+                }
+            }));
         // It is at the right, behind what its service gets, or below that where they are not on one line. At
         // the left was the button that opened all this.
         row.child(goes(&service, gets))

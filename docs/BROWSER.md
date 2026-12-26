@@ -1443,10 +1443,10 @@ how it stands, where the user can do nothing about that, then the chips, and las
 button for it. The field is always there. No row is drawn in part, and the keyboard comes to nothing in one
 that is not drawn. Of how it stands as many lines are there as there is room for beside the others.
 
-What a press on a chip changes is said below the field, and moves neither the chips nor the field: there is
-room for the longest that the line on who gets what can come to say, and all of that part stays as high as it
-is until the pointer has left what is below the conversation, the user types or asks, or the conversation leaves
-the stage.
+What a press on a chip changes is said below the field, and moves neither that nor the chip that was pressed:
+there is room for the longest that the line on who gets what can come to say, and all of that part stays as
+high as it is until the pointer has left what is below the conversation, the user types or asks, or the
+conversation leaves the stage.
 
 ### What goes with a question
 
@@ -1457,7 +1457,8 @@ Over the field is a chip for each of these squares, which says whether its text 
 A press has it go, or not any more (`Tabs::press_chip`). The second click of a double click never has one go:
 it can have come there since the first, as when a passage was taken out beside it. Then it does nothing to one
 that goes either. The chip of a page has its title, or the end of its path, and always its host, for a page can
-call itself anything: the title is cut before the host, and that at its beginning. Pages whose chips can look
+call itself anything: the title is cut before the host, and that at its beginning, where it is long. What the
+browser says in a chip is cut last. Pages whose chips can look
 the same where there is little room are told apart by the last part of their paths where that is short ("Order
 /42"), or by a number behind a dot, in the order of the squares. On that of another conversation its service
 stands before the question, as several can have been asked the same: "ChatGPT: When is high tide?", with the

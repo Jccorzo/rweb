@@ -9,7 +9,7 @@ use gpui_kit::{
 
 use super::BrowserWindow;
 use super::stops::Parts;
-use super::theme::{ROW_INSET_PX, ROW_TEXT_PX, sign_button, word_button};
+use super::theme::{ROW_INSET_PX, ROW_TEXT_PX, sign_button, told, word_button};
 use crate::address::{Address, Security};
 use crate::devtools::{Snapshot, bytes_text};
 use crate::urlbar::{Badge, EngineBadge};
@@ -183,9 +183,13 @@ impl BrowserWindow {
                 false => d.flex_col().overflow_y_scroll(),
             })
             .children(columns);
-        // Which page all of it is about.
-        let address = self.tabs.active().asked();
-        let host = address.map_or("No page", Address::host).to_owned();
+        // Which page all of it is about, or whose conversation.
+        let active = self.tabs.active();
+        let (address, with) = (active.asked(), self.tabs.name_of(self.active_id()));
+        let host = match with {
+            Some(service) => format!("Conversation with {service}"),
+            None => address.map_or("No page", Address::host).to_owned(),
+        };
         let path = address.map(|address| {
             let path = div()
                 .id("devtools-path")
@@ -206,9 +210,7 @@ impl BrowserWindow {
             .pl(px(ROW_INSET_PX))
             .pr(px(4.))
             .child(
-                div()
-                    .id("devtools-host")
-                    .test_support()
+                told(div().id("devtools-host").test_support(), host.clone())
                     .flex_none()
                     .font_weight(FontWeight::BOLD)
                     .child(SharedString::from(host)),
