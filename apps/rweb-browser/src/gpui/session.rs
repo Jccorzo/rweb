@@ -4,9 +4,10 @@
 //! No command says that it changed something of this: whatever did, the next frame shows it. A page that is
 //! scrolled for long is another place in each frame, so the file is written a while after the first change
 //! it does not have, whatever changes meanwhile. What changed with no frame after it is found when the
-//! browser quits.
+//! browser quits. What a page calls itself it can change by itself, and as often as it likes, with nobody
+//! there: where that is all that is new it can wait longer ([`WRITE_LATER_AFTER`]).
 //!
-//! A write that failed is tried again after some time, also when nothing changes: there may be room on the
+//! A write that failed is tried again after that time too, also when nothing changes: there may be room on the
 //! disk by then. And what is open is written at once as the user is asked whether to quit, for they are told
 //! whether it is there at the next start ([`BrowserWindow::keeps`]), and that is known only then.
 //!
@@ -25,8 +26,9 @@ use crate::session_file::SessionFile;
 use crate::tabs::Holds;
 use crate::window_file::{WRITE_AFTER, complain};
 
-/// How long after a write that failed the next one is tried, where nothing changes.
-pub const WRITE_AGAIN_AFTER: Duration = Duration::from_secs(15);
+/// How long after a write that failed the next one is tried, where nothing changes; and how long a title waits
+/// that is all that did.
+pub const WRITE_LATER_AFTER: Duration = Duration::from_secs(15);
 
 /// What a window has whose tabs are there again at the next start.
 pub(super) struct Session {
@@ -39,10 +41,10 @@ pub(super) struct Session {
 
 /// What the file is written after.
 enum Wait {
-    /// Something changed.
-    Changed { _task: Task<()> },
-    /// It could not be written.
-    Failed { _task: Task<()> },
+    /// [`WRITE_AFTER`]: something changed.
+    Soon { _task: Task<()> },
+    /// [`WRITE_LATER_AFTER`]: it could not be written, or only a title changed.
+    Later { _task: Task<()> },
 }
 
 impl BrowserWindow {
@@ -91,31 +93,43 @@ impl BrowserWindow {
         })
     }
 
-    /// Looks at what is open now, and has the file say that, once it is written: whether it is something
-    /// else than before.
-    pub(super) fn keep_session(&mut self, cx: &App) -> bool {
-        if self.session.is_none() {
-            return false;
-        }
+    /// Looks at what is open now, and has the file say that, once it is written. Returns what was open before,
+    /// if that is something else.
+    pub(super) fn keep_session(&mut self, cx: &App) -> Option<Described<Holds>> {
+        self.session.as_ref()?;
         let now = self.what_is_open(cx);
-        let Some(session) = self.session.as_mut().filter(|s| s.seen != now) else {
-            return false;
-        };
+        let session = self.session.as_mut().filter(|s| s.seen != now)?;
         session.file.keep(now.clone());
-        session.seen = now;
-        true
+        Some(std::mem::replace(&mut session.seen, now))
     }
 
     /// The same for each frame: what changed is written [`WRITE_AFTER`] the first change of it.
     pub(super) fn watch_session(&mut self, cx: &mut Context<Self>) {
-        if !self.keep_session(cx) {
+        let before = self.keep_session(cx);
+        let (Some(before), Some(session)) = (before, &self.session) else {
+            return;
+        };
+        if matches!(session.wait, Some(Wait::Soon { .. })) {
             return;
         }
-        if let Some(session) = &mut self.session
-            && !matches!(session.wait, Some(Wait::Changed { .. }))
-        {
+        match untitled(&before) == untitled(&session.seen) {
+            true => self.write_session_later(cx),
+            false => self.write_session_soon(cx),
+        }
+    }
+
+    fn write_session_soon(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = &mut self.session {
             let _task = Self::write_after(WRITE_AFTER, cx);
-            session.wait = Some(Wait::Changed { _task });
+            session.wait = Some(Wait::Soon { _task });
+        }
+    }
+
+    /// Has the file written in some time, unless it is anyway.
+    fn write_session_later(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = self.session.as_mut().filter(|s| s.wait.is_none()) {
+            let _task = Self::write_after(WRITE_LATER_AFTER, cx);
+            session.wait = Some(Wait::Later { _task });
         }
     }
 
@@ -144,7 +158,7 @@ impl BrowserWindow {
             let is_failing = written.await;
             let _ = this.update(cx, |w, cx| {
                 if is_failing {
-                    w.write_session_again(cx);
+                    w.write_session_later(cx);
                 }
                 if is_failing != was_failing {
                     cx.notify();
@@ -152,14 +166,6 @@ impl BrowserWindow {
             });
         })
         .detach();
-    }
-
-    /// Has the file written again in some time, unless it is anyway: it could not be written.
-    fn write_session_again(&mut self, cx: &mut Context<Self>) {
-        if let Some(session) = self.session.as_mut().filter(|s| s.wait.is_none()) {
-            let _task = Self::write_after(WRITE_AGAIN_AFTER, cx);
-            session.wait = Some(Wait::Failed { _task });
-        }
     }
 
     /// What it keeps of the tabs there are, as every frame says that asks whether to quit.
@@ -171,4 +177,14 @@ impl BrowserWindow {
             Some(session) => Keeps::Kept(kept(&session.seen)),
         }
     }
+}
+
+/// The same without what the pages call themselves.
+fn untitled(described: &Described<Holds>) -> Described<Holds> {
+    described.clone().pick(|mut holds| {
+        if let Holds::Page { title, .. } = &mut holds {
+            *title = None;
+        }
+        Some(holds)
+    })
 }

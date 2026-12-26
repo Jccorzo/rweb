@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use rweb_browser::desks::{Described, Desks, DockEdge, NARROW_PX};
-use rweb_browser::gpui::{Back, Reload, WRITE_AGAIN_AFTER};
+use rweb_browser::gpui::{Back, Reload, WRITE_LATER_AFTER};
 use rweb_browser::providers::{ProviderId, ProviderRegistry, SecretLookup};
 use rweb_browser::session::from_text;
 use rweb_browser::session_file::{FILE, SessionFile};
@@ -1119,6 +1119,31 @@ async fn an_html_page_waits_with_its_title_and_comes_where_it_was(test: &mut Tes
         text.contains(r#""title":"Tides of today""#) && text.contains(r#""y":40.0"#),
         "{text}"
     );
+    // A title that a page changes by itself, over and over, has the file written far less often.
+    let part = Duration::from_secs(1);
+    let mut ticks = 0;
+    let mut tick = |cx: &mut TestAppContext| {
+        ticks += 1;
+        view.set_title(&format!("Tides {ticks}"));
+        settle(&h, cx);
+        pass(cx, part);
+    };
+    while on.folder.text().as_ref() == Some(&text) {
+        tick(cx);
+    }
+    let written = on.folder.text().unwrap();
+    assert!(written.contains(r#""title":"Tides 15""#), "{written}");
+    // With something else that is new it is written as soon as that is.
+    tick(cx);
+    view.scroll_to(Scroll { x: 0., y: 60. });
+    tick(cx);
+    assert_eq!(on.folder.text().as_ref(), Some(&written));
+    tick(cx);
+    let written = on.folder.text().unwrap();
+    assert!(written.contains(r#""title":"Tides 18""#) && written.contains(r#""y":60.0"#));
+    view.scroll_to(Scroll { x: 0., y: 40. });
+    view.set_title("Tides of today");
+    settle(&h, cx);
     stage(&h, cx, StageMove::Solo(html));
     quit(now, h);
     // It is on screen at once in the next one, under nothing.
@@ -1274,8 +1299,8 @@ async fn what_could_not_be_written_is_tried_again_by_itself(test: &mut TestAppCo
     std::fs::write(&on.folder.0, "").unwrap();
     pass(cx, WRITE_AFTER);
     // More than once, if it must.
-    pass(cx, WRITE_AGAIN_AFTER);
-    pass(cx, WRITE_AGAIN_AFTER - Duration::from_millis(1));
+    pass(cx, WRITE_LATER_AFTER);
+    pass(cx, WRITE_LATER_AFTER - Duration::from_millis(1));
     std::fs::remove_file(&on.folder.0).unwrap();
     std::fs::create_dir(&on.folder.0).unwrap();
     cx.run_until_parked();
@@ -1284,7 +1309,7 @@ async fn what_could_not_be_written_is_tried_again_by_itself(test: &mut TestAppCo
     assert_eq!(on.folder.says().expect("it is written").len(), 1);
     // That was it.
     on.folder.write("touched");
-    pass(cx, WRITE_AGAIN_AFTER * 10);
+    pass(cx, WRITE_LATER_AFTER * 10);
     assert_eq!(on.folder.text().as_deref(), Some("touched"));
     quit(now, h);
 }

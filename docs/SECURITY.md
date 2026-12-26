@@ -466,8 +466,9 @@ The browser keeps which tabs are open in a file of its data folder, `session.jso
 tabs. **It tells where the user was**: the addresses of the histories of all open tabs, whole, with their
 queries. An address can hold what signs somebody in, as a link from a mail does, or what was looked for. **A
 passage that was selected in a page and looked for is in the address of its results, word for word**, also
-when that page is locked. The file has the titles HTML pages gave themselves, which can name the user, and the
-first question of each conversation with an AI service, in clear, as it was typed. A locked tab is in it as
+when that page is locked. The file has what the page of each tab calls itself, which is its title or its first
+heading and can name the user, and the first question of each conversation with an AI service, in clear, as it
+was typed. A locked tab is in it as
 any other: the lock keeps a square from services, not from this disk. A conversation that was told of a locked
 tab is not in it, for its question can say what that tab does. The file has no answer of a service, no other
 text of a page, no later question, nothing typed and not sent, no cookie and no key.

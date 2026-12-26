@@ -249,7 +249,7 @@ pub use keys::{
     ToggleMenu, ToggleShortcuts, init, menus, shortcut, shortcuts,
 };
 use overlays::{Held, Rows};
-pub use session::WRITE_AGAIN_AFTER;
+pub use session::WRITE_LATER_AFTER;
 use smoke::Smoke;
 pub use smoke::SmokeReport;
 use stops::Stops;

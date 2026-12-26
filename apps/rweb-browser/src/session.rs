@@ -34,8 +34,8 @@
 //!   has, whose halves are the same again. A desk with an empty stage has none.
 //! - Of a tab with pages: where it was, oldest first, and which of them it is `at`. Each has the place it
 //!   was scrolled to, where that is known: `block` and `offset`, in sixty-fourths of a pixel
-//!   ([`ScrollAnchor`]), or `x` and `y`, in pixels, of an HTML page ([`Scroll`]). The `title` is the one an
-//!   HTML page gave itself.
+//!   ([`ScrollAnchor`]), or `x` and `y`, in pixels, of an HTML page ([`Scroll`]). The `title` is what the page it
+//!   is at calls itself ([`crate::title`]).
 //! - Of a conversation: the `service`, and its first `question`.
 //! - A tab with neither was nowhere yet.
 //! - Of any tab: whether it is `locked`, and which tabs it `leaves_out`, by their numbers through all desks
@@ -43,13 +43,12 @@
 //! - Of a page that is the results for a passage, and of a conversation: the tabs it has text of (`text_of`),
 //!   by their numbers too ([`crate::desks::TextOf`]).
 //!
-//! Nothing else is in it: nothing of what a page shows or was given, no answer, no question but the first
+//! Nothing else is in it: nothing else of what a page shows or was given, no answer, no question but the first
 //! and nothing that went with it. What was looked for is in the address of its results.
 //!
 //! What is read may be anything. A field that makes no sense is as one that is not there, but for `locked`,
 //! which locks the tab whatever it says except `false`. What is left says what it says; fields nobody knows are
-//! passed over. A tab of which nothing makes sense is left out,
-//! as if it had been closed.
+//! passed over. A tab of which nothing makes sense is left out, as if it had been closed.
 //!
 //! The text has at most [`MOST_BYTES`]. What does not fit is left out before it is written ([`fitting`]).
 

@@ -776,14 +776,15 @@ Started without an address, the browser has the desks and tabs again that were o
 They are as they were left: the desks and which is in front, the tabs of each in the order of the bar, the
 squares on its stage with their sizes, the active one, which tabs are locked, and which squares each leaves
 out. Of a tab its history is there, with the place in every page it was left at, so back and forward go
-where they went.
+where they went. A desk with a single tab has that on its stage. One that the user added is not there with
+nothing on it, unless it was in front.
 
 - **What loads.** The squares of the desk in front, and in a narrow window only those that show. Every other
   tab waits, and loads when it is on screen for the first time; until then nothing is asked of its site. A
   page is loaded as going back to it is, and scrolled to where it was left, also when it does not come at
-  first and is loaded once more. A pill has the title that an HTML page gave itself, or the host and path,
-  until the page is there, also while it loads and when it does not come. A locked tab is locked before
-  anything of it loads.
+  first and is loaded once more ([Scrolling](#scrolling)). A tab is called what its page
+  [called itself](#titles), or by where that is, until the page is there, also while it loads and when it does
+  not come. A locked tab is locked before anything of it loads.
 - **Where a site leads elsewhere**, as to the page to sign in at, the tab shows that page from its top, and
   its header and pill say what is there. The page it was left at is not lost by that: with its place and its
   title it is what is kept for the next start, however many there are, what is loaded again (`secondary-r`),
@@ -795,11 +796,12 @@ where they went.
   web view on macOS [keeps its own](#storage)). Nor do the [closed tabs](#closed-tabs), what a desk
   remembers of the stage before, and what is typed in the browser's own fields.
 - **A conversation** comes back as one with the same service in which nothing was asked. Its first question
-  is in its field, on one line, and nothing is sent before the user presses Enter. The answers are gone, the
-  questions after the first too, and what went with them. One that was told of a tab that is locked, or was
-  when it was closed, does not come back: what was asked in it can say what that tab does. For the same
-  reason one that does is off limits with the tabs it was told of, as before: when the user locks one of them
-  now, nothing of it goes to another service, and it does not come back the next time.
+  is in [its field](#conversations-and-answers), on one line, and nothing is sent before the user presses
+  Enter. The answers are gone, the questions after the first too, and what went with them. One that was told
+  of a tab that is locked, or was when it was closed, does not come back: what was asked in it can say what
+  that tab does. For the same reason one that does is off limits with the tabs it was told of, as before:
+  when the user locks one of them now, nothing of it goes to another service, and it does not come back the
+  next time.
 - **The results of a search** for a passage that was selected in a tab are off limits with that tab, as
   before, also when it is locked only now. What they are for is in their address, so that goes for them
   wherever they are. Where the search is one of the user's own that is not there any more, it goes for the
@@ -979,7 +981,8 @@ Below the question is what becomes of the tabs (`quitting::afterwards`):
   how many are: "Only 5 of them open again the next time you start rweb.";
 - "They are closed for good." of a window that keeps nothing, because it was started with an address, or
   while another browser had the tabs;
-- "They may not open again: what is open could not be saved." while the file cannot be written.
+- "They may not open again: what is open could not be saved." while the file cannot be written. It is written
+  as the question comes up, so that this is known.
 
 - "Cancel" has the focus and shows it, so Enter cancels, as Escape and a click beside the question do. The
   focus is then where it was: in the page, in find, on an answer to a prompt or on a button of the browser's.
@@ -1476,11 +1479,11 @@ disclosure, dialog or menu hides, what stands for an image, or what is in a text
 a page in a web view have none the browser reads; the snapshot names them. While another page is on its
 way to a square, it is the one still there that is read, and it is told with its own address.
 
-A conversation knows the squares it was told of (`AiConversation::squares`), and is locked and left out
-with them. It also asks nothing that would give its service text of a locked square for the first
-time. `Desks::is_locked` says of any tab's id whether it is locked, on screen or not, and still yes for
-one that was closed while it was locked, unless that was [had again](#closed-tabs) since and is not; a
-`ScreenSquareSource`, an `AiSquare` and `ask` are given it.
+A conversation knows the squares it was told of (`AiConversation::squares`), also in [an earlier
+run](#starting) of the browser, and is locked and left out with them. It also asks nothing that would give
+its service text of a locked square for the first time. `Desks::is_locked` says of any tab's id whether it
+is locked, on screen or not, and still yes for one that was closed while it was locked, unless that was [had
+again](#closed-tabs) since and is not; a `ScreenSquareSource`, an `AiSquare` and `ask` are given it.
 
 ### What goes with a question
 
@@ -1914,7 +1917,7 @@ start](#starting) shows:
 - the desks and which is in front, and of each the tabs in their order, the tree of its squares with their
   sizes, and the active tab;
 - of each tab the addresses of its history, which of them is the current one, where each page was scrolled
-  to, whether it is locked, which tabs it leaves out, and the title that an HTML page gave itself;
+  to, whether it is locked, which tabs it leaves out, and what its page [calls itself](#titles), if it does;
 - of a page that is the results of a search for a passage, of which tabs that passage is. If one of them was
   closed while it was locked, nobody could say so any more, and the tab with the results is locked itself;
 - of a conversation the service, the first question, in the user's words, and of which tabs it was told. One
@@ -1927,10 +1930,12 @@ its results. A locked tab is there as any other ([`SECURITY.md`](SECURITY.md#wha
 
 - **Writing.** As the other file: a new one takes its place, for this user alone, about two seconds after a
   change and when the browser quits, and never on the thread that draws the window but then. A change is the
-  user's or a page's: a tab, a square, an address, a place a page is scrolled to. If it cannot be written,
-  that is said once on the standard error, the file from before stays whole, and it is tried again. When
-  something else removed the file while the browser runs, or put another in its place, what is open is
-  written there again, at the latest when the browser quits.
+  user's or a page's: a tab, a square, an address, a place a page is scrolled to. A title alone is written
+  after a quarter of a minute, for a page can change that as often as it likes. If the file cannot be
+  written, that is said once on the standard error, the one from before stays whole, and it is tried again
+  as long after that, and as the browser asks whether to quit. When something else removed the file while
+  the browser runs, or put another in its place, what is open is written there again, at the latest when the
+  browser quits.
 - **Reading.** Once, before the window opens: a regular file of at most 4 MiB. It has a version. What makes
   no sense in it is left out and the rest stands: a tab without an address the browser opens, a square of no
   tab, a desk past the ninth. A file that cannot be made sense of is as none, with one line on the standard
