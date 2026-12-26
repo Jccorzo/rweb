@@ -66,6 +66,7 @@ use rweb_flow::gpui::{DocumentFlow, DragState};
 use rweb_flow::selection::{DocPos, SelectionRange};
 use rweb_flow::units::{Lu, Rect};
 use rweb_runtime::tab::yield_now;
+use rweb_runtime::transport::{FetchError, FetchErrorKind};
 
 use super::footer::FooterRows;
 use super::keys::Dismiss;
@@ -231,6 +232,11 @@ impl TabUi {
                 square: drawn.square,
             });
         });
+    }
+
+    /// Whether the view shows a conversation as it was at `at` ([`crate::tab::Revision`]).
+    pub(super) fn shows_talk(&self, at: u64) -> bool {
+        self.talk.is_some_and(|talk| talk.at == at)
     }
 
     /// Whether the document view still goes to the last question of the conversation in it: it is not there
@@ -442,7 +448,7 @@ impl BrowserWindow {
         let mut stream = match self.services.net() {
             Ok(net) => ask.send(&*net),
             Err(why) => {
-                let error = AiError::Network(why);
+                let error = AiError::Network(FetchError::new(FetchErrorKind::Other, why));
                 takes(self, AiEvent::Failed { generation, error });
                 return None;
             }
@@ -612,7 +618,12 @@ impl BrowserWindow {
         let said = refused.filter(|why| !matches!(why, AskRefused::Full | AskRefused::Locked));
         let refused = kept.or(said).filter(|why| !stands.says_why(why));
         let refused = refused.map(AskRefused::says);
+        // The link under the pointer, else the one that Enter follows.
         let link = work.and_then(|work| Some(work.hover.as_ref()?.0.as_str()));
+        let document = ui.document.read(cx);
+        let has_keys = document.focus_handle(cx).is_focused(window);
+        let ringed = document.keyboard_link_target().filter(|_| has_keys);
+        let link = link.or(ringed).map(str::to_owned);
         let line = |id: &'static str, text: String| {
             let text = SharedString::from(text);
             // Where it goes stands out from the rest.
@@ -700,7 +711,7 @@ impl BrowserWindow {
         let goes = div()
             .relative()
             .child(goes.when(link.is_some(), |line| line.invisible()))
-            .children(link.and_then(|href| link_line(href, colors)));
+            .children(link.and_then(|href| link_line(&href, colors)));
         let had = had.map(|had| {
             row(div())
                 .flex()

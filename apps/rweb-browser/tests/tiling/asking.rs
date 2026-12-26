@@ -27,6 +27,7 @@ use super::bar::tab_to;
 use super::commands::{act, called, resize};
 use super::talk::{NoKey, Standing, stands};
 
+use super::find::query;
 use super::*;
 
 /// [`Keys`], once the user has set them.
@@ -1041,7 +1042,7 @@ async fn the_field_of_a_question_keeps_its_keys(cx: &mut TestAppContext) {
     assert_eq!(field_with_focus(&h, cx), field);
     assert!(!h.update(cx, |w, _| w.active().typing().is_text()));
 
-    // Tab goes on into it from the square before, which it makes the active one, and back.
+    // Tab goes on to it from the square before, which it makes the active one, and back.
     click(&h, cx, page, "draft");
     assert_eq!(active(&h, cx), page);
     let mut presses = 0;
@@ -1050,8 +1051,19 @@ async fn the_field_of_a_question_keeps_its_keys(cx: &mut TestAppContext) {
         presses += 1;
         assert!(presses < 6, "it never left the page");
     }
-    assert_eq!(active(&h, cx), tab);
+    // The answers come first, which the keyboard reads and goes from link to link in.
+    let reads = |h: &Harness, cx: &mut TestAppContext| {
+        assert_eq!(active(h, cx), tab);
+        let document = h.update(cx, |w, _| w.document_of(tab).unwrap().clone());
+        h.frame(cx, |w, cx| {
+            gpui_kit::Focusable::focus_handle(&document, cx).is_focused(w)
+        })
+    };
+    assert!(reads(&h, cx));
+    h.press(cx, "tab", 1);
     assert_eq!(field_with_focus(&h, cx), field);
+    h.press(cx, "shift-tab", 1);
+    assert!(reads(&h, cx));
     h.press(cx, "shift-tab", 1);
     assert_eq!(active(&h, cx), page);
 }
@@ -1204,7 +1216,11 @@ async fn a_page_and_a_conversation_leave_nothing_to_each_other(cx: &mut TestAppC
     go(&h, cx, "/next");
     drawn(&h, cx);
     assert_eq!(said(&h, cx, tab), "");
-    assert_eq!(h.update(cx, |w, _| w.find_bar().clone()), FindBar::Closed);
+    let found = |h: &Harness, cx: &mut TestAppContext| {
+        h.update(cx, |w, _| w.tabs().found_in(tab).map_or(0, |s| s.matches))
+    };
+    assert_eq!((query(&h, cx).as_deref(), found(&h, cx)), (Some("noon"), 0));
+    h.update(cx, |w, cx| w.close_find(cx));
     assert_eq!(selected(cx), "");
     assert_eq!(label(&h, cx, tab, "footer"), None);
     assert!(label(&h, cx, tab, "back").is_some());
@@ -1985,7 +2001,6 @@ async fn a_result_opens_beside_its_search_and_the_next_one_in_the_same_square(
     let search = active(&h, cx);
     shows(&h, cx, search, "Looked for tides").await;
     h.update(cx, |w, cx| w.find_text("tides", cx));
-    let find = |h: &Harness, cx: &mut TestAppContext| h.update(cx, |w, _| w.find_bar().clone());
 
     // Beside it, larger, and the user goes on in the list: find is still open there, and the keys are
     // its.
@@ -1998,7 +2013,7 @@ async fn a_result_opens_beside_its_search_and_the_next_one_in_the_same_square(
     assert_eq!((first, active(&h, cx)), (search, search));
     shows(&h, cx, companion, "The first result").await;
     assert_eq!(path(&h, cx, search), "/find?q=tides");
-    assert!(matches!(find(&h, cx), FindBar::Open { .. }));
+    assert_eq!(query(&h, cx).as_deref(), Some("tides"));
     let widths = [search, companion]
         .map(|tab| in_square(&h, cx, tab, |s, _| s.find("page").bounds().size.width));
     assert!(widths[0] < widths[1], "{widths:?}");
@@ -2040,7 +2055,7 @@ async fn a_result_opens_beside_its_search_and_the_next_one_in_the_same_square(
     shows(&h, cx, companion, "The third").await;
     stage(&h, cx, StageMove::ToggleLock(search));
 
-    // More results are no result: they open here, and that leaves what was searched.
+    // More results are no result: they open here, and find goes on in them.
     stage(&h, cx, StageMove::Focus(search));
     h.update(cx, |w, cx| w.find_text("tides", cx));
     results("/find?q=tides&page=2", "More of tides");
@@ -2049,7 +2064,8 @@ async fn a_result_opens_beside_its_search_and_the_next_one_in_the_same_square(
     press_at(&h, cx, at);
     shows(&h, cx, search, "More of tides").await;
     assert_eq!(on_screen(&h, cx), [search, companion]);
-    assert_eq!(find(&h, cx), FindBar::Closed);
+    let found = h.update(cx, |w, _| w.tabs().found_in(search).map(|s| s.matches));
+    assert_eq!((query(&h, cx).as_deref(), found), (Some("tides"), Some(2)));
 }
 
 #[gpui_kit::test]
@@ -2284,6 +2300,59 @@ async fn an_answer_s_link_opens_only_by_a_click_and_shows_its_address(cx: &mut T
     shows(&h, cx, opened, "The pier").await;
     assert!(said(&h, cx, tab).contains("See the pier"));
     assert_eq!(server.requests.borrow().len(), 1);
+}
+
+/// With the keyboard the same holds as with the pointer: who comes to a link reads where it leads before they
+/// press Enter, whatever the service calls it, and nothing is done ahead for it.
+#[gpui_kit::test]
+async fn an_answer_s_link_with_the_ring_shows_its_address_and_opens_beside(
+    cx: &mut TestAppContext,
+) {
+    let (service, net) = (Service::start(), Connects::default());
+    let (server, registry) = (net.server.clone(), service.registry());
+    let pages = Rc::new(net.clone());
+    let with = move |w: BrowserWindow, _| w.with_services(registry, Rc::new(NoKeys));
+    let h = open_made(cx, pages, RuntimeLimits::DEFAULT, |rt| rt, with);
+    let part = service.answers(200);
+    launch(&h, cx, "Where?", &[ProviderId::Local]);
+    let tab = active(&h, cx);
+    let named =
+        "Go to [https://bank.test](https://elsewhere.test/a) or [the pier](https://pier.test/b).";
+    part.send(&format!("{}{CHAT_END}", chat(named)));
+    h.until(cx, "its end", |w, _| !w.active().answering()).await;
+    let leads = |h: &Harness, cx: &mut TestAppContext| {
+        drawn(h, cx);
+        label(h, cx, tab, "link-leads")
+    };
+    // From the field up into the answer: the last link comes first.
+    field_with_focus(&h, cx);
+    assert_eq!(leads(&h, cx), None);
+    for link in ["https://pier.test/b", "https://elsewhere.test/a"] {
+        h.press(cx, "shift-tab", 1);
+        assert_eq!(leads(&h, cx).as_deref(), Some(link));
+    }
+    cx.executor().advance_clock(Duration::from_secs(10));
+    cx.run_until_parked();
+    assert!(net.ahead.borrow().is_empty() && server.requests.borrow().is_empty());
+    // The pointer is on another one: that is what a press would open.
+    let at = words(&h, cx, tab, "the pier").center();
+    rest_on(&h, cx, at);
+    assert_eq!(leads(&h, cx).as_deref(), Some("https://pier.test/b"));
+    let away = in_square(&h, cx, tab, |s, _| s.find("header").bounds().center());
+    rest_on(&h, cx, away);
+    assert_eq!(leads(&h, cx).as_deref(), Some("https://elsewhere.test/a"));
+
+    // What a locked conversation opens is locked too, and the conversation stays where it is.
+    stage(&h, cx, StageMove::ToggleLock(tab));
+    server.answer_url("https://elsewhere.test/a", lines("/a", &["Elsewhere"], &[]));
+    h.press(cx, "enter", 1);
+    let opened = active(&h, cx);
+    assert_eq!(on_screen(&h, cx), [tab, opened]);
+    shows(&h, cx, opened, "Elsewhere").await;
+    assert!(h.update(cx, |w, _| w.tabs().desks().is_locked(opened)));
+    assert_eq!(server.requests.borrow().len(), 1);
+    // The keyboard is in the other square now, and nothing says where Enter would lead here.
+    assert_eq!(leads(&h, cx), None);
 }
 
 // --- What goes with a question -----------------------------------------------------------------------
@@ -4785,7 +4854,7 @@ async fn the_comparison_is_there_for_the_keyboard(cx: &mut TestAppContext) {
     // Escape closes one thing at a time: find before it, and an address being typed after it.
     h.press(cx, "secondary-f", 1);
     h.press(cx, "escape", 1);
-    assert_eq!(h.update(cx, |w, _| w.find_bar().clone()), FindBar::Closed);
+    assert_eq!(query(&h, cx), None);
     assert!(below(&h, cx, "comparison-text").is_some());
     h.press(cx, "secondary-l", 1);
     h.types(cx, "a.test");

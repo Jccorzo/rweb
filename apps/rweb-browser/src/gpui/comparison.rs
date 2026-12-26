@@ -32,6 +32,7 @@ use gpui_kit::{
 
 use super::BrowserWindow;
 use super::theme::{Colors, chrome_button};
+use crate::bsp::TileRect;
 use crate::providers::AiService;
 use crate::scroll::LINE;
 use crate::synthesis::{
@@ -241,7 +242,12 @@ impl BrowserWindow {
     /// How high what is drawn of it is. In a low window it gives way to the squares, and the devtools drawer
     /// below it to both.
     pub(super) fn comparison_px(&self, window: &Window) -> f32 {
-        let most = self.bar_and_room(window).1.h * MOST_OF_ROOM;
+        self.comparison_in(self.bar_and_room(window).1)
+    }
+
+    /// The same where `room` is all there is for the stage and what is below it.
+    pub(super) fn comparison_in(&self, room: TileRect) -> f32 {
+        let most = room.h * MOST_OF_ROOM;
         match self.comparison.consensus.state() {
             ConsensusState::Hidden => 0.0,
             ConsensusState::Ready { .. } => STRIP_PX.min(most),

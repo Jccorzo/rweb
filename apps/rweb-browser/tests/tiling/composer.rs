@@ -668,6 +668,17 @@ async fn an_empty_desk_shows_the_composer_and_a_url_or_a_smoke_run_never_does(
     h.update(cx, |w, cx| w.apply_stage(StageMove::AddDesk, cx))
         .expect("one more");
     assert_eq!((is_open(&h, cx), desks(&h, cx).0), (true, 3));
+    // Not over a find that is open: what comes by itself takes nothing from who types there.
+    h.press(cx, "escape", 1);
+    h.press(cx, "secondary-f", 1);
+    h.types(cx, "or");
+    assert_eq!(to(&h, cx, "secondary-2"), (false, 1));
+    h.types(cx, "der");
+    assert_eq!(super::find::query(&h, cx).as_deref(), Some("order"));
+    h.press(cx, "secondary-f", 1);
+    h.press(cx, "escape", 1);
+    assert_eq!(super::find::query(&h, cx), None);
+    assert_eq!(to(&h, cx, "secondary-4"), (true, 3));
     // One that has an empty tab beside another is left as it was.
     h.press(cx, "escape", 1);
     h.new_tab(cx);

@@ -45,7 +45,9 @@ use rweb_runtime::guest::{
     GuestEngine, GuestModule as Compiled, NOT_LIVE, STARTED_AGAIN, StopReason, VerifiedModule,
 };
 use rweb_runtime::native::{NativeConfig, NativeFetcher};
-use rweb_runtime::transport::{FetchError, Fetcher, LocalFuture, Request, Response};
+use rweb_runtime::transport::{
+    FetchError, FetchErrorKind, Fetcher, LocalFuture, Request, Response,
+};
 use rweb_server::AppBundle;
 use rweb_server::http::{Server, ServerConfig};
 use rweb_server::pages::PageLimits;
@@ -353,7 +355,10 @@ impl Fetcher for Losing {
         Box::pin(async move {
             let answer = answer.await?;
             if lose {
-                return Err(FetchError("the connection failed".into()));
+                return Err(FetchError::new(
+                    FetchErrorKind::Other,
+                    "the connection failed",
+                ));
             }
             Ok(answer)
         })

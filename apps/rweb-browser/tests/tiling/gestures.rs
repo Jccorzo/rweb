@@ -5,6 +5,7 @@ use gpui_kit::base::active_focus_trap;
 use gpui_kit::{Keystroke, ScrollDelta, point};
 use rweb_webview::scripted::Call;
 
+use super::find::query;
 use super::web_views::{generation, html_squares, native};
 use super::*;
 
@@ -36,7 +37,7 @@ pub(super) fn typing(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> bool 
 
 /// Whether find is open.
 pub(super) fn finds(h: &Harness, cx: &mut TestAppContext) -> bool {
-    h.update(cx, |w, _| matches!(w.find_bar(), FindBar::Open { .. }))
+    query(h, cx).is_some()
 }
 
 /// Presses `key` with no frame but the one that was due anyway before it.
@@ -469,11 +470,7 @@ async fn a_command_that_goes_to_a_field_or_another_tab_closes_the_overlay(cx: &m
         h.types(cx, "a");
     };
     closed_by(&h, cx, "secondary-f");
-    let query = h.update(cx, |w, _| match w.find_bar() {
-        FindBar::Open { query, .. } => query.clone(),
-        FindBar::Closed => panic!("find is open"),
-    });
-    assert_eq!(query, "a");
+    assert_eq!(query(&h, cx).as_deref(), Some("a"));
     closed_by(&h, cx, "secondary-l");
     let typed = |h: &Harness, cx: &mut TestAppContext| {
         let field = field_with_focus(h, cx);

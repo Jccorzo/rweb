@@ -5,12 +5,14 @@
 //! What a frame draws is noted while it is drawn ([`PageScrolls`]): the areas on screen, where
 //! the element with the focus is, and the long lists with the rows they hold. The keys and the
 //! wheel move the areas of the last frame, and an element that got the focus with the keyboard is
-//! brought into view after the frame that first draws it so. After each frame the page is asked
-//! for the rows one of its lists needs, if one does (`BrowserWindow::page_viewport`): at most
-//! once a frame, by where that frame drew it.
+//! brought into view after the frame that first draws it so. While find is open, what of the texts of
+//! the page is ahead of the reader and where the current match is are noted too, and a match find went
+//! to is brought into view in the same way. After each frame the page is asked for the rows one of its
+//! lists needs, if one does (`BrowserWindow::page_viewport`): at most once a frame, by where that frame
+//! drew it.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 use gpui_kit::prelude::*;
@@ -30,7 +32,7 @@ use crate::kept::Kept;
 use crate::page::PageFrame;
 use crate::scroll::{AreaId, Axis, Key, LINE, Scrolls};
 
-fn lu(p: Pixels) -> Lu {
+pub(super) fn lu(p: Pixels) -> Lu {
     Lu::px(p.into())
 }
 
@@ -47,13 +49,31 @@ fn rect(b: Bounds<Pixels>) -> Rect {
     )
 }
 
+/// Where the last frame drew something of the page.
+#[derive(Clone, Debug)]
+struct Placed {
+    at: Rect,
+    /// The areas it is in, the innermost first.
+    within: Vec<AreaId>,
+}
+
 /// The element of the page with the focus, as the last frame drew it.
 #[derive(Clone, Debug)]
 struct Focused {
     node: NodeId,
-    at: Rect,
-    /// The areas it is in, the innermost first.
-    within: Vec<AreaId>,
+    place: Placed,
+}
+
+/// What is known of the page for find, while that is open.
+#[derive(Default)]
+struct Finding {
+    /// Of each text that the last frame drew with a line ahead of the reader the byte that one begins
+    /// with ([`Scrolls::ahead`]); `None` while no frame noted that.
+    ahead: Option<HashMap<NodeId, usize>>,
+    /// Where it drew the current match, or the place where that was.
+    at: Option<Placed>,
+    /// A match was gone to, and no frame was drawn since: it is brought into view after the next one.
+    gone_to: bool,
 }
 
 /// A long list in the frame being drawn.
@@ -83,6 +103,18 @@ struct State {
     stops: bool,
     /// The dialog that is open: the keys move nothing outside it.
     modal: Option<NodeId>,
+    /// While find is open.
+    finding: Option<Finding>,
+}
+
+impl State {
+    /// What the frame draws now at `bounds`, and the areas it is in.
+    fn placed(&self, bounds: Bounds<Pixels>) -> Placed {
+        Placed {
+            at: rect(bounds),
+            within: self.drawing.iter().rev().copied().collect(),
+        }
+    }
 }
 
 /// Where the page shown is scrolled to, and what its last frame drew. Cheap to clone: every
@@ -168,7 +200,10 @@ impl PageScrolls {
     pub(super) fn key(&self, key: Key) -> bool {
         let state = &mut *self.0.borrow_mut();
         let page = [state.modal.map_or(AreaId::Page, AreaId::Node)];
-        let within = state.focused.as_ref().map_or(&page[..], |f| &f.within);
+        let within = state
+            .focused
+            .as_ref()
+            .map_or(&page[..], |f| &f.place.within);
         state.scrolls.key(key, within)
     }
 
@@ -184,19 +219,109 @@ impl PageScrolls {
         self.0.borrow_mut().seen = Some(node);
     }
 
+    /// Find is `open` in this frame, or is not: only while it is is anything noted for it.
+    pub(super) fn finding(&self, open: bool) {
+        let finding = &mut self.0.borrow_mut().finding;
+        if open {
+            finding.get_or_insert_default();
+        } else {
+            *finding = None;
+        }
+    }
+
+    /// This frame draws the text of node `node` at `bounds`. Where the reader is in the middle of it,
+    /// `line_below` answers with which byte its first line from a height in the window on begins.
+    pub(super) fn text(
+        &self,
+        node: NodeId,
+        bounds: Bounds<Pixels>,
+        line_below: impl FnOnce(Pixels) -> Option<usize>,
+    ) {
+        let state = &mut *self.0.borrow_mut();
+        let Placed { at, within } = state.placed(bounds);
+        let Some(ahead) = state.finding.as_mut().and_then(|f| f.ahead.as_mut()) else {
+            return;
+        };
+        let from = state.scrolls.ahead(at, &within);
+        let from = from.and_then(|y| {
+            if y <= at.y {
+                Some(0)
+            } else {
+                line_below(to_px(y))
+            }
+        });
+        ahead.extend(from.map(|from| (node, from)));
+    }
+
+    /// This frame draws the place find is at in the page at `bounds`.
+    pub(super) fn find_at(&self, bounds: Bounds<Pixels>) {
+        let state = &mut *self.0.borrow_mut();
+        let placed = state.placed(bounds);
+        if let Some(finding) = &mut state.finding {
+            finding.at = Some(placed);
+        }
+    }
+
+    /// Whether a frame drew the page since find opened, so that [`PageScrolls::ahead`] and
+    /// [`PageScrolls::shows_place`] can be asked.
+    pub(super) fn is_known(&self) -> bool {
+        let state = self.0.borrow();
+        state.finding.as_ref().is_some_and(|f| f.ahead.is_some())
+    }
+
+    /// With which byte the first line of text `node` begins that is ahead of the reader.
+    pub(super) fn ahead(&self, node: NodeId) -> Option<usize> {
+        let state = self.0.borrow();
+        let ahead = state.finding.as_ref()?.ahead.as_ref()?;
+        ahead.get(&node).copied()
+    }
+
+    /// Whether the place find is at is in view.
+    pub(super) fn shows_place(&self) -> bool {
+        let state = self.0.borrow();
+        let at = state.finding.as_ref().and_then(|f| f.at.as_ref());
+        at.is_some_and(|at| state.scrolls.shows(at.at, &at.within))
+    }
+
+    /// Find went to a match: it is brought into view once a frame drew it, and stays where it is after
+    /// that.
+    pub(super) fn match_gone_to(&self) {
+        let finding = &mut self.0.borrow_mut().finding;
+        finding.get_or_insert_default().gone_to = true;
+    }
+
+    /// The match find went to does not count any more. If no frame drew it nobody saw it, and none scrolls
+    /// to where it is.
+    pub(super) fn match_left(&self) {
+        if let Some(finding) = &mut self.0.borrow_mut().finding
+            && std::mem::take(&mut finding.gone_to)
+        {
+            finding.at = None;
+        }
+    }
+
+    /// Whether a match was gone to that this frame draws. Of one gone to from now on a later one does.
+    fn draws_match(&self) -> bool {
+        let finding = &mut self.0.borrow_mut().finding;
+        (finding.as_mut()).is_some_and(|finding| std::mem::take(&mut finding.gone_to))
+    }
+
     /// The last frame is drawn, and the last thing the user did was with the keyboard or not.
     /// Whatever got the focus since the frame before is brought into view, unless the pointer
-    /// gave it: what was clicked stays under it. Returns whether something moved.
-    fn drawn(&self, keyboard: bool) -> bool {
+    /// gave it: what was clicked stays under it. So is the match that was `gone_to`, whatever the user
+    /// did, unless it is in view already. Returns whether something moved: then the page is to be drawn
+    /// again.
+    fn drawn(&self, keyboard: bool, gone_to: bool) -> bool {
         let state = &mut *self.0.borrow_mut();
-        let Some(f) = &state.focused else {
-            state.seen = None;
-            return false;
-        };
-        if state.seen.replace(f.node) == Some(f.node) {
-            return false;
+        let focused = state.focused.as_ref();
+        let before = std::mem::replace(&mut state.seen, focused.map(|f| f.node));
+        let new = focused.filter(|f| keyboard && before != Some(f.node));
+        let finding = state.finding.as_ref().filter(|_| gone_to);
+        if let Some(at) = finding.and_then(|f| f.at.as_ref()) {
+            return !state.scrolls.shows(at.at, &at.within)
+                && state.scrolls.reveal(at.at, &at.within);
         }
-        keyboard && state.scrolls.reveal(f.at, &f.within)
+        new.is_some_and(|to| state.scrolls.reveal(to.place.at, &to.place.within))
     }
 
     /// An element, as large as the one it is put in, that notes where node `id`, which has the
@@ -206,13 +331,10 @@ impl PageScrolls {
         canvas(
             move |bounds, _, _| {
                 let state = &mut *state.borrow_mut();
+                let mut place = state.placed(bounds);
                 // A scroll container with the focus is the first its keys move.
-                let within = std::iter::once(AreaId::Node(id));
-                state.focused = Some(Focused {
-                    node: id,
-                    at: rect(bounds),
-                    within: within.chain(state.drawing.iter().rev().copied()).collect(),
-                });
+                place.within.insert(0, AreaId::Node(id));
+                state.focused = Some(Focused { node: id, place });
             },
             |_, _, _, _| {},
         )
@@ -238,8 +360,8 @@ enum Note {
     Row { list: NodeId, index: u32 },
 }
 
-/// An element, as it is, whose place in the frame's layout is noted: the area it scrolls with
-/// reads it before it is drawn.
+/// An element, as it is, whose place in the frame's layout is noted, which the area it scrolls with
+/// reads before it is drawn.
 struct Noted {
     scrolls: PageScrolls,
     what: Note,
@@ -408,6 +530,10 @@ impl Element for Area {
                 state.drawing.clear();
                 state.drawn.clear();
                 state.focused = None;
+                if let Some(finding) = &mut state.finding {
+                    finding.ahead = Some(HashMap::new());
+                    finding.at = None;
+                }
             }
             state.drawing.push(self.id);
             state.drawn.push((self.id, hitbox));
@@ -447,13 +573,14 @@ impl Element for Area {
                 window: browser,
                 tab,
             } = self.around.clone();
-            // The focus moves once per press, and rows are asked for once per range, so most
-            // frames do nothing here.
+            let gone_to = scrolls.draws_match();
+            // The focus moves once per press, rows are asked for once per range, and find goes to one
+            // match per step, so most frames do nothing here.
             window.defer(cx, move |window, cx| {
                 if std::mem::take(&mut scrolls.0.borrow_mut().stops) {
                     let _ = browser.update(cx, |_, cx| cx.notify());
                 }
-                if scrolls.drawn(window.last_input_was_keyboard()) {
+                if scrolls.drawn(window.last_input_was_keyboard(), gone_to) {
                     let _ = browser.update(cx, |w, cx| w.page_scrolled(tab, cx));
                 } else if let Some((list, rows)) = scrolls.wanted() {
                     let _ = browser.update(cx, |w, cx| w.page_viewport(tab, list, rows, cx));

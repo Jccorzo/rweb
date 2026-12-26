@@ -33,9 +33,10 @@ use rweb_runtime::Runtime;
 use rweb_webview::surface::SurfaceGeneration;
 
 use crate::ahead::{Ahead, MayGo, NotAhead};
+use crate::bsp::TileRect;
 use crate::desks::{ContextRefused, Desks, StageEffect, StageMove, StageRefused};
 use crate::embedder::BrowserEmbedder;
-use crate::find::{StageFind, StageFindEvent, StageSearch};
+use crate::find::{Searched, StageFind, StageFindEvent, StageHits, StageSearch, StepTo};
 use crate::flight::{FlightDir, flights};
 use crate::providers::{ComposerInput, ComposerRefused};
 use crate::tab::{BrowserTab, Nav, Revision, Slot};
@@ -221,7 +222,7 @@ impl Tabs {
 
     /// The searches the window still has to make for the find through the stage: of each square on
     /// screen that was not searched for the query since what it shows may have changed. It answers
-    /// each with [`StageFindEvent::Summary`], also where nothing can be searched.
+    /// each with [`StageFindEvent::Summary`], also where there is nothing to search.
     pub fn to_search(&self) -> Vec<StageSearch> {
         self.find.to_search(&self.shown())
     }
@@ -231,9 +232,38 @@ impl Tabs {
         self.find.found_in(tab, &self.shown())
     }
 
-    /// What the find through the stage found in all of it ([`StageFind::total_label`]).
+    /// What came of searching square `tab` as it is now, once it was ([`StageFind::searched`]).
+    pub fn searched(&self, tab: TabKey) -> Option<Searched> {
+        self.find.searched(tab, &self.shown())
+    }
+
+    /// What the find through the stage found in all of it ([`StageFind::total`]).
+    pub fn find_total(&self) -> Option<StageHits> {
+        self.find.total(&self.shown())
+    }
+
+    /// The same in words; nothing while there is nothing to say.
     pub fn find_label(&self) -> String {
-        self.find.total_label(&self.shown())
+        self.find_total().map(|t| t.to_string()).unwrap_or_default()
+    }
+
+    /// Whether the find row gives its height up to a page that asks for something: where one of the
+    /// squares is `least` high, with which its prompt can be answered, on the stage `without` the row and
+    /// not on the one `with` it. In a square that is too low either way the row would give way for nothing.
+    pub fn find_gives_way(&self, with: TileRect, without: TileRect, least: f32) -> bool {
+        let [with, without] = [with, without].map(|stage| self.desks.layout(stage, false).rects);
+        let mut asks = without.into_iter().filter(|(id, _)| {
+            let tab = self.tab(*id);
+            tab.is_some_and(|tab| tab.prompt().is_some())
+        });
+        asks.any(|(id, rect)| rect.h >= least && with.get(&id).is_none_or(|rect| rect.h < least))
+    }
+
+    /// The match the find through the stage goes to next, or before that when not `forward`, and
+    /// the square it is in ([`StageFind::step`]).
+    pub fn find_step(&self, forward: bool) -> Option<(TabKey, StepTo)> {
+        let active = self.desks.current().active();
+        self.find.step(forward, active, &self.shown())
     }
 
     /// Opens an empty tab after the others and makes it active, alone on the stage; its index.
@@ -474,7 +504,9 @@ mod tests {
         ) -> rweb_runtime::transport::LocalFuture<
             Result<rweb_runtime::transport::Response, rweb_runtime::transport::FetchError>,
         > {
-            Box::pin(async { Err(rweb_runtime::transport::FetchError("offline".into())) })
+            let kind = rweb_runtime::transport::FetchErrorKind::Other;
+            let offline = rweb_runtime::transport::FetchError::new(kind, "offline");
+            Box::pin(async { Err(offline) })
         }
     }
 

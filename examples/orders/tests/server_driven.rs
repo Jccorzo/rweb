@@ -26,7 +26,9 @@ use rweb_example_orders::orders::{QUIET, SAID, TICK};
 use rweb_protocol::server_page::PAGE_PATH;
 use rweb_runtime::guest::{GuestPage, GuestState};
 use rweb_runtime::native::NativeFetcher;
-use rweb_runtime::transport::{FetchError, Fetcher, LocalFuture, Request, Response, TransferKind};
+use rweb_runtime::transport::{
+    FetchError, FetchErrorKind, Fetcher, LocalFuture, Request, Response, TransferKind,
+};
 use rweb_server::http::ServerConfig;
 use rweb_view::behaviour::Keystroke;
 use rweb_view::overlay::OverlayKey;
@@ -249,7 +251,10 @@ impl Fetcher for Loses {
         let answer = self.inner.fetch(request);
         Box::pin(async move {
             match answer.await {
-                Ok(_) if lose => Err(FetchError("the connection was reset".to_owned())),
+                Ok(_) if lose => Err(FetchError::new(
+                    FetchErrorKind::Other,
+                    "the connection was reset",
+                )),
                 answer => answer,
             }
         })

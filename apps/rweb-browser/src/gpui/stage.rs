@@ -13,7 +13,9 @@ use gpui_kit::{
 };
 
 use super::BrowserWindow;
-use super::theme::{BAR_PX, DEVTOOLS_PX, FRAME_PX, INK, PAGE_TEXT_PX, PAPER, RAIL_PX};
+use super::theme::{
+    ASKING_PX, BAR_PX, DEVTOOLS_PX, FIND_PX, FRAME_PX, INK, PAGE_TEXT_PX, PAPER, RAIL_PX,
+};
 use super::tile::page_area_reporter;
 use crate::bsp::{StageFrameMode, StageLayout, TileRect};
 use crate::desks::{StageEffect, StageMove, StageRefused};
@@ -57,9 +59,11 @@ impl BrowserWindow {
         let opened = effects.iter().any(|e| matches!(e, StageEffect::Opened(_)));
         self.carry_out(effects, before, cx);
         // The user is asked what is to be there, on a desk they come to that has nothing but an empty tab,
-        // and when they closed the last one. A smoke run has its URLs.
+        // and when they closed the last one. A smoke run has its URLs, and from who has find open nothing
+        // that comes by itself takes the place they type in.
         let comes = desk != self.tabs.desks().current_index() || by_itself && opened;
-        if comes && self.tabs.has_nothing() && self.smoke.is_none() {
+        let is_free = self.smoke.is_none() && !self.find_is_open();
+        if comes && self.tabs.has_nothing() && is_free {
             self.open_composer(cx);
         }
         Ok(())
@@ -112,7 +116,6 @@ impl BrowserWindow {
         }
         let front = self.front();
         if front != before.front {
-            self.close_find(cx);
             self.refocus = true;
             if front.is_none() || self.native_focus() != front {
                 self.release_native_focus();
@@ -169,31 +172,63 @@ impl BrowserWindow {
         self.tabs.desks().frame_mode(false) == StageFrameMode::FramedTiles
     }
 
-    /// Where the bar is in the window, at its edge ([`crate::desks::Desks::bar_edge`]), and the room it
-    /// leaves to the stage and to what is below that.
+    /// Where the bar is in the window, at its edge ([`crate::desks::Desks::bar_edge`]), and the room that
+    /// it, and the row of find while that has one, leave to the stage and to what is below that.
     pub(super) fn bar_and_room(&self, window: &Window) -> (TileRect, TileRect) {
+        let (bar, rest) = self.bar_and_rest(window);
+        let room = match self.find_has_row(window) {
+            true => below_find(rest),
+            false => rest,
+        };
+        (bar, room)
+    }
+
+    /// Where the bar is in the window, and all of the rest.
+    fn bar_and_rest(&self, window: &Window) -> (TileRect, TileRect) {
         let edge = self.tabs.desks().bar_edge();
         let bar = if edge.is_side() { RAIL_PX } else { BAR_PX };
         edge.cut(window_rect(window), bar)
     }
 
+    /// Whether find has its row: while it is open, but where that takes from a page that asks for
+    /// something the room to be answered in ([`crate::tabs::Tabs::find_gives_way`]).
+    pub(super) fn find_has_row(&self, window: &Window) -> bool {
+        if !self.find_is_open() {
+            return false;
+        }
+        let (_, rest) = self.bar_and_rest(window);
+        // The drawer gives way to the prompt of one square alone.
+        let stage = |room: TileRect| match self.is_framed() {
+            true => self.above_drawer(room),
+            false => room,
+        };
+        let (with, without) = (stage(below_find(rest)), stage(rest));
+        !self.tabs.find_gives_way(with, without, ASKING_PX)
+    }
+
     /// How high the devtools drawer is while the squares are framed: it gives way in a short window, and
-    /// to the comparison, so that half of what the bar leaves is the squares', whose toolbars and prompts
-    /// are the user's to reach.
+    /// to the comparison, so that half of what the rows above leave is the squares', whose toolbars and
+    /// prompts are the user's to reach.
     pub(super) fn drawer_px(&self, window: &Window) -> f32 {
+        self.drawer_in(self.bar_and_room(window).1)
+    }
+
+    fn drawer_in(&self, room: TileRect) -> f32 {
         if self.devtools.is_open() {
-            let half = self.bar_and_room(window).1.h / 2.0;
-            DEVTOOLS_PX.min(half - self.comparison_px(window))
+            DEVTOOLS_PX.min(room.h / 2.0 - self.comparison_in(room))
         } else {
             0.0
         }
     }
 
-    /// Where the stage is in the window while the squares are framed: all of it but the bar, the comparison
-    /// and the devtools drawer.
+    /// Where the stage is in the window while the squares are framed: all of it but the bar, the find
+    /// row, the comparison and the devtools drawer.
     fn stage_rect(&self, window: &Window) -> TileRect {
-        let (_, room) = self.bar_and_room(window);
-        let below = self.comparison_px(window) + self.drawer_px(window);
+        self.above_drawer(self.bar_and_room(window).1)
+    }
+
+    fn above_drawer(&self, room: TileRect) -> TileRect {
+        let below = self.comparison_in(room) + self.drawer_in(room);
         let h = (room.h - below).max(0.0);
         TileRect { h, ..room }
     }
@@ -223,7 +258,7 @@ impl BrowserWindow {
         self.layout = self.tabs.desks().layout(stage, false);
         // How high the stage can be at all, which the one square on it can not be more than.
         let most = px(self.bar_and_room(window).1.h);
-        let mut squares = Vec::new();
+        let mut pages = Vec::new();
         for id in self.tabs.desks().on_screen() {
             if let Some(rect) = self.layout.rects.get(&id) {
                 let at = TileRect::new(rect.x - stage.x, rect.y - stage.y, rect.w, rect.h);
@@ -231,9 +266,17 @@ impl BrowserWindow {
                     true => Place::Framed(at),
                     false => Place::Alone { width: at.w, most },
                 };
-                squares.push(self.render_square(id, place, window, cx));
+                pages.push((id, place, self.render_page(id, window, cx)));
             }
         }
+        // What the pages show now is searched before the browser's rows say what was found.
+        self.search_stage(cx);
+        self.go_after_frame(window, cx);
+        self.await_look(cx);
+        let squares: Vec<AnyElement> = pages
+            .into_iter()
+            .map(|(id, place, page)| self.render_square(id, place, page, window, cx))
+            .collect();
         div()
             .id("stage")
             .test_support()
@@ -250,24 +293,23 @@ impl BrowserWindow {
             .into_any_element()
     }
 
-    /// The square of tab `id`: the rows of the browser about it, and its page. Its id never says how the
+    /// The square of tab `id`: the rows of the browser about it, and its `page`. Its id never says how the
     /// squares lie, so that what GPUI keeps of a page by its id stays when the stage changes.
     fn render_square(
         &mut self,
         id: TabKey,
         place: Place,
+        page: AnyElement,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let colors = self.colors();
         let active = id == self.active_id();
-        let page = self.render_page(id, window, cx);
         let width = match place {
             Place::Framed(at) => at.w - 2.0 * FRAME_PX,
             Place::Alone { width, .. } => width,
         };
         let prompt = self.render_prompt(id, width, window, cx);
-        let find = active.then(|| self.render_find(cx)).flatten();
         let footer = self.render_footer(id, width, window, cx);
         let focus = self.ui.get(&id);
         let focus = focus.map(|ui| (ui.square_focus.clone(), ui.page_focus.clone()));
@@ -299,7 +341,6 @@ impl BrowserWindow {
             .children(prompt)
             .children(self.render_grants(id, cx))
             .children(self.render_notice(id, cx))
-            .children(find)
             .child(
                 div()
                     .id("page")
@@ -376,6 +417,12 @@ where
     .top_0()
     .left_0()
     .size_full()
+}
+
+/// What the find row, at the top of `rest`, leaves of it.
+fn below_find(rest: TileRect) -> TileRect {
+    let row = FIND_PX.min(rest.h);
+    TileRect::new(rest.x, rest.y + row, rest.w, rest.h - row)
 }
 
 /// Where in the window its content is: all of it, or what is inside the shadow and the frame where

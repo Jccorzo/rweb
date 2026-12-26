@@ -147,6 +147,14 @@ these pages, on a first load or a repeat (a repeat asks the server again); the U
 progress says `loading the page` until the data is in. A page whose render failed on the
 server comes as the server's error alone (`500`), which the error page shows.
 
+Tab and shift-Tab go through the links of a document in the order of its text, beginning with the first
+one in view, and going back with the last (`FLOW.md`, "Links with the keyboard"). Each is scrolled into
+sight and has the ring that what has the focus in an interactive page has, and Enter follows it as a
+click does, once however long it is held. After the last link, and before the first, Tab goes on to the
+browser's buttons or into the next square. When the focus comes back to the document, the link that had the
+ring has it still while it is in view. Else Tab goes to one near what is: what find found, or where the
+user scrolled to. Another page begins without a ring.
+
 A scene comes in the form any language can write ([`SCENE.md`](SCENE.md)) from a server that writes
 it, in Rust or in TypeScript, and as the encoding of the Rust SDK's type from any other; a scene that
 has no such form comes in the SDK's encoding from every server that can write one (`PROTOCOL.md`
@@ -163,7 +171,8 @@ window at a time, while the URL bar says `loading the rest of the page`. What th
 holds: the page does not move under a scroll, a selection stays, also while it is dragged, and an
 active find counts the matches of each part as it comes, without jumping to them. Going back to a page
 that comes again goes to the place it was left at once that much of it is here, unless the user
-scrolled before. A page whose rest does not come stays as far as it came, with a banner that says so.
+scrolled or went to a link or a match before. A page whose rest does not come stays as far as it came, with a
+banner that says so.
 
 Page code of a document or 3D page has nothing to do but produce its value: its function is
 synchronous and every capability method is `async`, so in Rust it can only build the value,
@@ -315,12 +324,15 @@ holds it, and the guest starts once it is compiled and bound. Each move is made 
   are not queued, nothing is retried by itself (beyond the module's address asked once for
   bytes the stream promised and did not bring), and loading the page again starts over. The
   page area shows the server's first frame when one came, marked not interactive, or else the
-  error page; the notice line says why, in plain words. One step each:
+  error page; the notice line says why, in plain words. One that the user stopped before there was a
+  first frame is a stopped page ([Where there is no page](#where-there-is-no-page)). One step each:
 
   | Step | When |
   | --- | --- |
-  | offer | The page came with no module and its server does not drive it, or it came with a module this browser cannot use: another contract, a newer vocabulary level, over the size limit |
-  | fetch | The module's address does not answer it (a status, a network error, more bytes than announced) |
+  | offer | The page came with no module and its server does not drive it, or it came with a module this browser cannot use: an older contract, over the size limit |
+  | newer | It came with a module that is made for a newer browser: a newer contract, a newer vocabulary level |
+  | request | The request for the module did not complete, with the kind of that failure ([RUNTIME.md](RUNTIME.md)) |
+  | fetch | The module's address answers with something else (a status) |
   | verify | Its bytes do not hash to the announced hash |
   | compile | It is not valid WebAssembly, imports what the host does not offer, lacks an export, or does not instantiate |
   | start | Its start call traps, gives up (a code other than 0), runs out of time or memory, or hands over output the view format refuses, before it returned: the guest stopped before its first frame |
@@ -344,7 +356,7 @@ holds it, and the guest starts once it is compiled and bound. Each move is made 
   every step writes with the epoch it began in: a tab closed or navigated while its module is
   fetched or compiled drops what the fetch or compile brings back, and the guest it was
   starting is stopped. A load stopped once the page was held fails as interrupted (above);
-  stopped before, the tab goes back to the page it showed.
+  stopped before, the tab goes back to the page it showed, if it still has that.
 
 **The server's first frame.** The stream of a guest page may carry the page's first frame, as
 the server rendered it (`FIRST_FRAME_ZSTD`, `PROTOCOL.md` section 4.8), after the route header
@@ -461,7 +473,8 @@ document's are, whether the page runs as a guest or on its server.
 - **Text.** A paragraph or heading is one text, laid out with the document view's shaping, line
   breaking and painting (`FLOW.md`): a word is broken over lines where a document's is, across
   its styles. White space is as in HTML. A heading takes a size from its level, relative to the text
-  around it, unless the page sets one. The text of a page cannot be selected or found.
+  around it, unless the page sets one. The text of a page can be found ([Find and copy](#find-and-copy)),
+  not selected.
 - **Links.** A click on a link, or Enter or Space on one with the focus, is followed by the browser
   as a document's link is, by the same call (`BrowserTab::follow_link`): the same checks, the same
   place in the history, another site as another site. The page is told nothing, not even that there
@@ -543,8 +556,8 @@ always does, and changes while you look.
 ## Chrome
 
 From the top of the window, where one tab shows. Where a [stage](#desks-and-the-stage) has several
-squares on screen, each has its own header, prompts, notice and page area, the active one has the
-find bar, and the bar and the devtools drawer are the window's.
+squares on screen, each has its own header, prompts, notice and page area, and the bar, the find row and
+the devtools drawer are the window's.
 
 1. **Bar.** The desks, a dot each, the one in front a longer one; then the tabs of that desk, a pill
    each, with the host and path (an HTML page's own title) and a button that closes it; and `+`, which
@@ -555,15 +568,21 @@ find bar, and the bar and the devtools drawer are the window's.
    the docked tabs on the stage, or gives the active square all of it; before it, in a narrow window with
    several squares on its stage, one that shows two of them or one. The bar is above the stage, and a
    program can put it below, or beside it as a rail.
-2. **Header.** One row, as high whatever it shows. Back, forward and reload, which show while the
+2. **Find row**, while find is open, which only the user closes: what was found, a field, previous,
+   next and close. It is above the stage, and beside the bar where that is a rail. While a page asks for
+   something in a square that would be too low for an answer with the row there, the row is left out. See
+   [Find and copy](#find-and-copy).
+3. **Header.** One row, as high whatever it shows. Back, forward and reload, which show while the
    pointer is on the header or the keyboard has them, and stop in the place of reload while something
-   loads; the URL bar; find and devtools; the lock (nothing of a locked page goes to a service); a
-   button that shows this square alone, or, when it is alone, the tabs in the bar beside it; and one
-   that puts the square in the bar. Of several squares the active one has the header that is easiest to
+   loads; the URL bar; find and devtools; while find is open, how much it found in this square
+   (`3 hits`, or `2 of 3`, or that it was `not searched`); the lock (nothing of a locked page goes to a service); a button that shows this square
+   alone, or, when it is alone, the tabs in the bar beside it; and one that puts the square in the bar. Of several squares the active one has the header that is easiest to
    read. In a narrow one parts are left out, one after the other (`rweb_browser::header::HeaderRoom`):
    find and devtools, the button for the bar, that for the square alone, the path, back, forward and
-   reload, the security state. The badge, the host as far as it goes, and the lock are always there.
-3. **URL bar.** Shows which engine shows the page (a badge, `Rust` or `HTML`), the security
+   reload, the security state. What find found has the room of the path, where that is enough for it, and
+   none of the host's: else it is left out. The badge, the host as far as it goes, and the lock are always
+   there.
+4. **URL bar.** Shows which engine shows the page (a badge, `Rust` or `HTML`), the security
    state (`https`, or `dev http` for plain HTTP to loopback), the host in bold and the path
    after it. The badge is derived from the tab each time it is drawn. Clicking it opens a
    popover naming the engine (`Rust page, shown by the Rust engine` or `HTML page, shown by the
@@ -578,16 +597,15 @@ find bar, and the bar and the devtools drawer are the window's.
      escape goes back.
    - `Loading { progress }`: connecting, then loading the page, then, for an interactive page,
      loading and starting the page's module (or loading the HTML page in a web surface), with
-     a line along the header's lower edge that says how far it has come.
+     a line along the header's lower edge that says how far it has come. While nothing came back that
+     is not known: a piece of the line runs along it, or stands where the system asks for less motion.
    - `Failed { error }`: why the load failed or the page was blocked, on one line in the place of the
      path, with Retry where there is room.
-4. **Permission prompt and pills** (see below).
-5. **Notice line.** Says that the site was updated and the page loaded again, or that the page
+5. **Permission prompt and pills** (see below).
+6. **Notice line.** Says that the site was updated and the page loaded again, or that the page
    is out of date (see [Guest pages](#guest-pages), Stale); why a page's module did not run;
    that an address opened in the system browser; that an HTML page's navigation or frame was
    not allowed.
-6. **Find bar**, while open. It closes when the tab goes to another page or another tab becomes the
-   active one, and what it marked in the page goes with it.
 7. **Page area.** An empty tab has a button there that opens [the composer](#the-composer). Documents scroll, their text in a column of at most 820 pixels; interactive pages are laid out in the area's flow, and scroll
    when they are taller ([Scrolling](#scrolling)); scenes fill it. An interactive page's renders arrive as view batches (a snapshot, then patches),
    which the tab applies to its tree (`rweb_runtime::view::ViewReader`) within the format's
@@ -599,21 +617,76 @@ find bar, and the bar and the devtools drawer are the window's.
    never changes what shows: the last good frame stays, with a banner saying why, and the tab
    reads as failed until a render draws again; a page past a limit on its first frame shows
    the error page. While the page has failed since it last showed, the last good version stays with a
-   banner saying what failed. A page with no good version shows an error page with Try again.
-   A stream of another protocol major is refused at its header, before any frame
-   (`PROTOCOL.md` section 6), so nothing of the page shows; the error page's heading says
-   which side is out of date: `This site is out of date` for an older major, with Try again
-   (the site may be updated meanwhile), or `This browser is out of date` for a newer one,
-   without it, above the runtime's message (`VersionSkew::message`). A tab whose last page was
-   good keeps that page, with the message as its banner. The heading and whether Try again is
-   offered are decided in one place, `rweb_browser::tab::error_heading`, which the window uses.
-   A page whose code panicked the browser shows "The page crashed"; other tabs are unaffected.
+   banner saying what failed, also when that is a stream of another protocol major, which is refused at
+   its header (`PROTOCOL.md` section 6). Where there is no page, the browser says why in plain words
+   ([Where there is no page](#where-there-is-no-page)).
    An HTML page shows in a web view placed exactly over the area (on macOS; elsewhere a page
    saying this build cannot show it); under the web view, and while it is hidden, the area
-   names the page's title and address. A page that was not shown names the address and why.
+   names the page's title and address.
 8. **Devtools drawer**, while open. In a short window it gives way to the rows above the page.
 
 Plain HTTP is refused off loopback, in the URL bar and in links and `Navigator.go`.
+
+### Where there is no page
+
+A document or a scene that the user leaves stays while the next page of its origin loads, and when that is
+stopped or fails. An interactive page does not, and neither does the page before it come back. Where
+there is no page to show, the page area is the browser's, in words that `rweb_browser::trouble` chooses, and
+nothing else does. It chooses them by the type of what happened (`TabError`, and in it the `FetchErrorKind`
+of a request that failed) and never by an error's text. The host in them is the one of the address the user
+went to, or of where a redirect led from there (`BrowserTab::asked`), and so is the path of a page that does
+not exist. What a server wrote is quoted as the server's, on one line of bounded length, in quotes that it
+cannot end.
+
+- **Waiting.** Nothing for the first second, so that a page that is there soon is not announced. Then
+  `Connecting to <host>…` while nothing came back, and `Loading…` once the server has answered, if only
+  with its status and headers. From ten seconds on without an answer `<host> has not answered yet.`, with a
+  button that stops the load. The time is that of the runtime's clock since the load began
+  (`BrowserTab::wait`). A redirect to another origin goes on with it, and it is that host which is waited for
+  then. A tab is drawn for this by a timer that is set to when the next change is due, and has none while
+  nothing would change or while it is not on screen.
+- **Stopped.** `You stopped this page` and which address was not loaded, with Try again, and Back where the
+  tab has somewhere to go back to. This is a state of the tab (`LoadState::Stopped`), not an empty tab:
+  reload loads the address, going anywhere else ends it, and the history is as it was. An HTML page in a
+  web view is not among these: whether its load can be stopped is up to the web view (`WEBVIEW.md`), and the
+  tab says what that reports.
+- **Failed.** A title, one sentence, what the server said, if it said anything, and Try again where that
+  can help. It cannot help where the same question gets the same answer: a page that does not exist, may
+  not be seen, is too large or is nothing this browser can show, a rule that keeps it out, a server that does
+  not prove to be the site, or a browser that is out of date itself. What kept an interactive page's module
+  from coming is said as if it had kept the page. Some of the titles:
+
+  | What happened | Title | Try again |
+  |---|---|---|
+  | Nothing listens at the address | `<host>` is not answering | yes |
+  | The name leads to no address | There is no site called `<name>` | yes |
+  | The answer, or the next part of it, did not come in time | `<host>` took too long | yes |
+  | Whoever answered has no certificate that is valid for the host and trusted | The connection to `<host>` is not secure | no |
+  | The connection broke or could not be made, or what came cannot be read | This page could not be loaded | yes |
+  | The server answers with a status that is no error, and with no page | This page could not be loaded | where it says that it is at work on it (202) |
+  | The server answers 404 or 410, or the page's stream says so | This page does not exist | no |
+  | 401 or 403 | You may not see this page | no |
+  | 500 to 599 | This site has a problem | yes |
+  | The site speaks an older protocol major | This site is out of date | yes |
+  | It speaks a newer one | This browser is out of date | no |
+  | The page's code failed before anything showed | This page did not start | yes |
+  | The page is made for a newer browser | This page cannot run here | no |
+  | It came with nothing that this browser can run | This page cannot run here | yes |
+  | The page is over a tab's memory bound | This page is too large | no |
+  | What came is no page of any kind the browser shows | This browser cannot show this page | no |
+  | The page made the browser panic, or a web page's process ended | This page crashed | yes |
+  | The [fallback policy](#html-pages) keeps it out, or redirects lead round in a circle or to where the browser does not go | This page was not opened | no |
+
+  Below them is a line, `Details`, that opens the text of the error as it was written. It is closed at
+  first, and again for every new error.
+
+  Where a connection is not secure nothing of the request was sent on it, and the browser offers no way
+  around that. `rweb_browser::trouble::is_not_secure` tells it from the other failures, for the header.
+
+All of it scrolls where a square is small, with the pointer or with the keys that scroll a page, and a button
+that Tab goes to is scrolled into sight. The focus comes back to such a button as it does to a control of a
+page, when its square is the active one again. Assistive technology is told the title and the sentence
+together, and each button by its name.
 
 ### History
 
@@ -636,13 +709,15 @@ browser's (`rweb_browser::scroll::Scrolls`): the page is not told, and cannot as
   where the view is while there is more than it shows; it cannot be dragged.
 - **The focus.** What gets the focus with the keyboard is brought into view, by the least it takes;
   so is a text field typed in after it was scrolled away. What the pointer pressed stays under it.
+- **Find.** A match gone to is brought into view in the same way, once, unless it is in view already:
+  whoever scrolls away from it is left there.
 - **Scroll containers** (`docs/VIEW.md`, section 16) scroll what is in them, up and down or from
   side to side. The wheel moves the innermost one under the pointer that scrolls its way and is
   not at its end, so at its end the next turn moves what is around it. The keys above do the same
   from what has the focus outwards; they move only what scrolls up and down. A container that
   holds more than it shows, and shows nothing that takes the focus, takes it itself, so it can be
-  reached and scrolled with the keyboard, Space included. The focus is brought into view in every
-  container around it. Where a container is scrolled to is not kept in the history.
+  reached and scrolled with the keyboard, Space included. The focus, or a match, is brought into view in
+  every container around it. Where a container is scrolled to is not kept in the history.
 - **History.** The place is kept when the page is left, and restored when the user goes back or
   forward to it, in its history entry, as a document's is. Any other visit begins at the top. In a
   page with long lists the place is a row and not a number of pixels.
@@ -693,7 +768,7 @@ tab comes back. The rules are in [`WEBVIEW.md`](WEBVIEW.md#in-the-browser).
 On macOS:
 
 - The window tells each web view where its tab's page area is on every frame, and moves it only
-  when the area or the display's scale changed: window resizes, a square's new size, the find bar,
+  when the area or the display's scale changed: window resizes, a square's new size, the find row,
   prompts and the devtools drawer change the area, never cover it. What is clipped of an area does
   not count.
 - Nothing but an [overlay](#overlays) of the browser's is drawn over a page area; while one is
@@ -802,11 +877,11 @@ screen, on whatever desk it is.
 closed, web views shown and hidden, timers set, a search result loaded.
 
 - **Drawing.** Every tab on screen is one square, with its header, its prompts and its page. One alone
-  fills all that the bar leaves of the window, as [Chrome](#chrome) says. Several are framed, where
+  fills all that the bar and the find row leave of the window, as [Chrome](#chrome) says. Several are framed, where
   `Desks::layout` says (`BrowserWindow::stage_layout` in the window). That is worked out from the window's
-  size and not measured, so the first frame after a move is right. The devtools drawer is below the stage
-  and takes at most half of what the bar leaves, so that in a short window too the headers and prompts
-  are there.
+  size and not measured, so the first frame after a move is right. The find row is above the stage and
+  has a fixed height. The devtools drawer is below it and takes at most half of what these leave, so that
+  in a short window too the headers and prompts are there.
 - **The bar** has a fixed height, or a fixed width as a rail (`Desks::bar_edge` says at which edge it is).
   Its pills are as wide as their titles, up to a limit, and as the rail; a title that does not fit is cut.
   Where there are more than fit they scroll, and the rest of the bar stays in sight. The pill of the
@@ -826,14 +901,16 @@ closed, web views shown and hidden, timers set, a search result loaded.
   there. Whatever it is on, a menu open in another square closes. One on a row or a button of the
   browser's leaves the focus where it is in the square, and only ends the typing of an address. A button
   in a header acts for its own square, also when the keyboard comes to it from another one.
-- **The keyboard** is the active square's. Tab goes from the last control of a square into the next one,
-  which is then the active one. When a square becomes active, or the active one is on screen again, the
+- **The keyboard** is the active square's. Tab goes from the last control of a square, or the last link of
+  a document, into the next one, which is then the active one. When a square becomes active, or the active
+  one is on screen again, the
   focus goes to where it was in it: a control, a field with its caret, the document. The page does not
   scroll for that, and stays where it was read. An address half typed is there again when the square was
   left with a key or a move of the stage; a press elsewhere ends the typing. A dialog that opened in a
   square that is not active stays in it and gets the focus when the square is made active, unless the
   user goes to something in it themselves. Text that an input method was composing stands as it is when
-  the field loses the focus.
+  the field loses the focus. While the user types in the find row no move of the stage takes the focus
+  from it.
 - **From the keyboard.** `secondary-alt` and an arrow go to the square on that side of the active one, and
   `secondary-d` docks it or brings a tab back. All else that can be done with squares is a
   [command](#commands): the active square moves to a side, or grows and gives way there, has the stage
@@ -891,7 +968,8 @@ A field for a search, a question or an address, over the squares. `+` opens it, 
 `secondary-k` where the page with the focus did not bind that key for itself, and the button of an empty
 tab. It is there too when the browser starts without a URL, and over a desk that has nothing but an empty
 tab when that comes to the front or its last tab was closed. A new tab with its address field is the
-command New Tab. Find closes for it (`BrowserWindow::open_composer`).
+command New Tab. Find closes for it when the user opens it (`BrowserWindow::open_composer`); while find
+is open it does not come by itself, for it would take the keyboard from who types there.
 
 Beside the field is a button that says what Enter does, in two words: "Open", "Search", "Ask Claude",
 "Ask 3". Below it is a row of web searches and one of AI services. A press on one chooses it alone. The
@@ -999,7 +1077,8 @@ changes, but not of each second.
 | nothing has come yet | "Waiting for Claude…", after 5 seconds with the seconds | Stop |
 | the answer comes | "Claude is answering…", and what Enter does when it would ask something: with text in the field, or a passage that waits | Stop |
 | the user stopped it | "You stopped this answer." | Try again |
-| the service was not reached | whether to look at the connection or, for a service on this computer, where nothing answers | Try again |
+| the request did not complete | what kept it from that (`FetchError::kind`): nothing answers there, no site has the name, it took too long, or the connection broke | Try again |
+| whoever answered did not prove to be the site that was asked | that, and that nothing was sent | |
 | the key is missing, or is none | the variable to set, and that nothing was sent | |
 | the service did not take the key, pointed elsewhere, declined, is too busy or had an error | which of these | Try again |
 | the answer broke off, has no text, cannot be read, or is longer than what is given or kept of one | which of these | Try again |
@@ -1034,6 +1113,8 @@ not drawn. Of how it stands as many lines are there as there is room for beside 
 - An answer is read as Markdown: headings, lists, tables, code, quotations and links to addresses the
   browser opens. HTML in it is text, and an image is a link, never loaded
   ([`SECURITY.md`](SECURITY.md#ai-services)).
+  Where a link leads stands in the place of the line on who gets what, while the pointer is on it or the
+  keyboard is at it: its address, whatever the answer calls it.
 - Without a key the question waits, and goes with the next one or with `retry` once there is one.
 - The requests go over a network thread of their own (`rweb_browser::ai::network`): the native
   fetcher and its TLS, as for pages, but with no cookie jar, and it waits up to five minutes for the
@@ -1145,23 +1226,67 @@ open dialog (one file, at most 4 MiB, as text).
 
 ## Find and copy
 
-`secondary-f` opens find for documents. Matches are counted as you type; enter and shift-enter
-(or the arrow buttons) go to the next and previous match, the first being the one nearest where
-you are reading. `secondary-c` copies the document's selection.
+`secondary-c` copies the selection of a document. `secondary-f` opens find, or gives its field the focus
+when it is open. What the field holds from before is selected, and is searched for at once when find
+opens.
 
-For a [stage](#desks-and-the-stage) there is one query for every square on screen (`Tabs::stage_find`,
-moved by `Tabs::apply_find`; the window has no bar for it yet), which finds characters whatever their
-case. Documents are searched by the document view, and interactive pages by `find::find_in_page`: in
-the texts the page shows, a paragraph's as one, and not in what is closed or what the user typed.
-HTML pages and scenes are not searched.
+There is one query for every square on the [stage](#desks-and-the-stage). It is looked for in each
+document and each interactive page on screen, whatever the case of the letters, and all that is found is
+marked.
 
-`Tabs::to_search` says which squares are still to be searched: those not searched for the query
-yet, and those where what shows may have changed since (another page, more of a page that comes in
-parts, an interactive page that drew, a part of it that was opened). The window answers each with
-what it found, or with `None` for a square that shows nothing it can search. That square counts for
-nothing, and is not asked for again until it changes. `Tabs::found_in` and `Tabs::find_label` count
-what was found in what the squares show now; a search that ends when its query, its square or its
-page is gone counts for nothing.
+- **What was found.** The find row says `3 of 7` where one square is on screen, or `7 hits` while none
+  is the current one; with several squares it says `3 of 7 hits · 2 squares`, counted through them in
+  their order. Each header says it of its own square: `2 of 3` where the current hit is, on a ground of
+  its own, and `3 hits` elsewhere. Without a hit (`No hits`) the buttons for the next and the previous
+  one do nothing. Of one page the first 100,000 are kept. Where there are as many there may be more, and
+  a number that this is about has a `+`: it is that or more (`100000+ hits`; of a hit in a square after such
+  a page, `100002+ of 100007+ hits · 2 squares`).
+- **What is read out.** A screen reader is told what the row says once the user has typed nothing for a
+  second (`find::HitsTold`), and else as it changes. What a header says is there to be read and is not told.
+- **What was not searched.** Find sees neither into an HTML page nor into a 3D scene. The header of such a
+  square says `not searched`, and the row adds how many there are, `2 web pages not searched`, so that
+  nobody takes them for pages without a hit. Where nothing else is on screen it says `This page cannot be
+  searched.` A tab without a page is none that was left out.
+- **A prompt comes first.** In a short window the row can take the last room a prompt needs. It is left out
+  then until the page has its answer, or the window is higher. Find stays open meanwhile and what it found
+  stays marked; `escape` closes it. What is typed goes into no page.
+- **While the user types** the active square goes to its first match from where they are reading: from
+  the match they are at while that is in view, so that a word is found where its first letters were, and
+  else from the first line in view. It is the first of all when there is none from there on, and one that
+  is in view already scrolls nothing. Where the hits that are kept of a page all come before the reader
+  nothing is gone to, for the next one may be one that is not kept. No other square scrolls. Text that an
+  input method is composing in the field is searched for once it stands, at the latest when the field loses
+  the focus: then nothing scrolls, for a press in a page is about what is under the pointer.
+- **Enter and shift-enter** in the field, or the buttons of the row, go to the next and the previous
+  match, through the squares in their order and round. The square it is in scrolls to it, the active one
+  stays the active one, and the focus stays in the field. In a page they go through the hits that are kept.
+  There is one current match on the whole stage: a
+  document's own keys for the next and the previous one (`secondary-g`, `secondary-shift-g`) move the
+  same. While there is none, as in a page the user came to since, they go from the first line in view.
+- **It stays open** until the user closes it, with escape or the button of its row. What comes on the
+  stage meanwhile is searched too: another page, another tab, another desk, more of a page that comes in
+  parts, an interactive page that changed. The current match stays that while it is still in the page, in
+  the same place of its text, and nothing scrolls for a page that changed. A page gone to has none, nor
+  does an interactive page that its server started again. What find marked goes when it closes, in every
+  tab, and the focus goes back to where it was in the active square if the field had it.
+
+In a document find looks through all of its text but the descriptions of images, which the images are
+drawn over. In an interactive page it looks through the texts the page shows: each paragraph, heading and
+block of code as one, each text that is by itself, the options of a select or of a group of radio buttons,
+and the description of a picture that has no source. Not in what is closed, what the user typed or what
+stands for an image that does not show; of a long list, in the rows that are there. The marks are drawn
+behind the text in a document's colours and move nothing on the page. The page is not told of any of it,
+but is asked for the rows of a long list that find scrolls to, as for any others.
+
+The model of it needs no window. `Tabs::stage_find` is the query with what was found, moved by
+`Tabs::apply_find`; `find::find_in_page` searches a page, and `find::PageFind` is what was found in one
+and where find is in it. `Tabs::to_search` says which squares are still to be searched: those not searched
+for the query yet, and those where what shows may have changed since. The window answers each with what
+came of it (`find::Searched`): what was found, that the page was left out, or that there is none. Then it
+is not asked for again until it changes. `Tabs::found_in` and `Tabs::find_label` count what was found in
+what the squares show now, and `Tabs::find_step` says which match is next, or only in which square where
+that has no current one: where the reader is in a page its window knows. A search that ends when its
+query, its square or its page is gone counts for nothing.
 
 ## Devtools
 
@@ -1250,12 +1375,16 @@ does in the active tab.
 | `secondary-t` | [The composer](#the-composer): search, ask, or open an address |
 | `secondary-k` | The same, where the page with the focus did not bind it |
 | `secondary-w` | Close tab |
-| `secondary-r` | Reload (retry after a failure). In a conversation [try again](#conversations-and-answers), unless that drops an answer cut at its longest |
+| `secondary-r` | Reload (try again after a failure or a stop). In a conversation [try again](#conversations-and-answers), unless that drops an answer cut at its longest |
 | `secondary-.` | Stop |
 | `secondary-[`, `alt-left` | Back |
 | `secondary-]`, `alt-right` | Forward |
 | `secondary-l` | Open the address field, with all of the address selected |
-| `secondary-f` | Find in page |
+| `secondary-f` | Find in every page on the stage |
+| `enter`, `shift-enter` | While typing in the find row: the next match, the previous one |
+| `tab`, `shift-tab` | In a document: the next link, the previous one; after the last and before the first, what comes next in the window |
+| `enter` | In a document: open the link with the ring; without one, while find is open, the next match |
+| `secondary-enter` | In a document: open the link with the ring in a square beside, as the middle button does |
 | `secondary-alt-i` | Devtools |
 | `secondary-?` | The sheet of shortcuts |
 | `secondary-d` | Dock the active square, or bring a tab back from the bar: with one square on the stage and a tab in the bar, that tab comes beside it |
@@ -1264,7 +1393,7 @@ does in the active tab.
 | `secondary-c` | Copy |
 | `secondary-x`, `secondary-v`, `secondary-a` | Cut, paste, select all, in a web page (macOS) |
 | `secondary-q` | Quit (macOS) |
-| `escape` | Close what is open, one thing at a time: a dialog, popover or menu of the page with the focus, an overlay of the browser's, find, the address being typed |
+| `escape` | Close what is open, one thing at a time: a dialog, popover or menu of the page with the focus, an overlay of the browser's, find, the comparison, the address being typed; with none open, clear the selection of the document that has the focus |
 | `up`, `down` | Scroll the page by a line |
 | `pageup`, `pagedown`, `shift-space`, `space` | Scroll the page by the height of the view, less two lines |
 | `home`, `end`, `secondary-up`, `secondary-down` | Scroll to the beginning, to the end |

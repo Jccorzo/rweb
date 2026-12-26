@@ -904,8 +904,9 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `flight`: the curve a tab flies along between the bar and the stage, and the spring that takes a
     square to its place, computed from the caller's times;
   - `find`: `StageFind`, one query for every square on screen, which counts what was found in what they
-    show now (`BrowserTab::revision` says when that may have changed), and `find_in_page`, which
-    searches what an interactive page shows (`PageFrame::shown_texts`);
+    show now (`BrowserTab::revision` says when that may have changed) and says which match is next
+    through all of them (`Tabs::find_step`), and `find_in_page`, which searches what an interactive page
+    shows (`PageFrame::shown_texts`);
   - `ahead`: `Tabs::may_go` works for a link of any square on screen, and `MayGo::InView` is for a link
     that is only in view, in the active tab alone;
   - `BrowserTab::read_link` and `BrowserTab::open_link`: a link of one tab's page, opened in another
@@ -937,7 +938,19 @@ Nothing is on crates.io; every crate has `publish = false`.
   - what a page asks for can be read and answered however small its square is: the page area gives way
     to it, and then it scrolls. "Deny" is the first answer. `BrowserWindow::focus_prompt` brings the
     keyboard to it;
-  - the text of a document is a column of at most 820 pixels in the browser, 760 before.
+  - the text of a document is a column of at most 820 pixels in the browser, 760 before;
+  - find goes through every document and every interactive page on the stage (`docs/BROWSER.md`, "Find and
+    copy"). Its row is the window's, above the stage; each header says how much was found in its
+    square, or that it was not searched, as an HTML page or a 3D scene. The row says which hit of how many
+    is the current one, and how many pages were left out, and a screen reader is told so once the user has
+    stopped typing. Enter goes from match to match through all of
+    them. While the user types only the active
+    square scrolls, and a word is found where its first letters were. `BrowserWindow::find_text`,
+    `find_step` and `close_find` do the same for a program.
+    The row is left out where a prompt could not be answered beside it (`Tabs::find_gives_way`);
+  - what is found in an interactive page is marked in its texts and moves nothing there. A match gone to
+    comes into view through every container it is in, and stays the current one while the page changes
+    around it;
   - the engine popover is an overlay of the window's (`layers::Overlay`), below its square's toolbar: it has
     the keyboard while it is open, a click beside it closes it, and then the focus and an address being
     typed are as they were. Escape closes one thing at a time, also with the focus in a document.
@@ -971,6 +984,48 @@ Nothing is on crates.io; every crate has `publish = false`.
   - a service over the internet that is to compare answers gets what an answer from this computer quotes: the
     line beside its button names the pages that can be (`Tabs::to_compare`), and the press sends that or
     nothing. Two answers of one service have a number each (`synthesis::Answerer`).
+- `apps/rweb-browser`: where there is no page the browser says why in plain words (`docs/BROWSER.md`, "Where
+  there is no page"), which `rweb_browser::trouble` chooses for every kind of failure:
+  - a load with nothing to show says after a second what it waits for, and after ten without an answer that
+    there is none yet, with a button that stops it. A piece runs along the line of its header until the server
+    answers (`urlbar::Progress::Answered`), about ten times a second, and stands where the system asks for
+    less motion;
+  - a load that was stopped with no page to show is `LoadState::Stopped` and `PageView::Stopped`: the page
+    area says so, with Try again and Back. It was an empty tab;
+  - a failure has a title and one sentence, chosen by its type: that nothing is running at an address, that
+    there is no site of a name, that an answer took too long, that a connection is not secure, that a page
+    does not exist, that a page needs a newer browser. What the server said of it is quoted, and the text of
+    the error opens below a line, `Details`. Try again is there only where it can help;
+  - a load that is redirected to another site, or answered with an HTML page, is never shown as one that
+    failed on the way;
+  - `BrowserTab::wait` says how long a load has run, by the runtime's clock, and whether anything came back,
+    and `BrowserTab::asked` which address was asked last, where a redirect led to another origin.
+- `rweb-flow`, for an embedder that shows several documents, or none:
+  - `Flow` and `DocumentFlow`: `mark_find` marks what is found and scrolls nothing, `find_from_here` goes to
+    the first match from where the reader is, and `find_to` to one by its number. The view sends no event
+    for them;
+  - `find::search_text` searches one text as a document is searched;
+  - `gpui::TextView::marks` marks parts of a text outside a document as matches, and
+    `TextView::on_placed` tells how the text is laid out and where it is in the window;
+  - `DocumentFlow::end_drag` ends a drag whose release the view does not hear, since it is not drawn any
+    more: the selection stays, and no link is followed;
+  - `DocumentFlowEvent::LinkClicked` has `split`: the link was clicked with the middle button, which did
+    nothing before, or with command held (control elsewhere). The browser opens it in a square beside;
+  - `DocumentFlowEvent::MenuAsked`: the user pressed the right button, or shift-F10 with the focus in the
+    view. It says where a menu is to open and which link it is about, the one under the pointer or the one
+    with the keyboard's ring; the view draws none;
+  - `selected_passage` of `Flow` and `DocumentFlow`: the words that are selected, without the descriptions
+    of images that are copied with them.
+- `rweb-flow` and `apps/rweb-browser`: the links of a document with the keyboard, which none could be
+  reached with (`docs/FLOW.md`, "Links with the keyboard"):
+  - Tab and shift-Tab go to the next and the previous link, beginning with those in view, and scroll it
+    into sight; after the last and before the first they go on to the browser's buttons and to the next
+    square. Enter follows the link with the ring, once however long it is held, and with command (control
+    elsewhere) asks for it beside the page, where the browser opens it;
+  - a screen reader is told of each link in view, with its text and its target, which of them the
+    keyboard is at, and can click it. The view itself is told as what has the focus: the whole window was;
+  - `Flow` and `DocumentFlow`: `step_link`, `leave_link` and `keyboard_link_target`; `Flow::come_back`,
+    `come_to_link`, `keyboard_link` and `links_in_view`; the module `links`; `Colors::link_ring` and `link_ground`.
 - `apps/rweb-browser`: the model of searches and AI services, without a window yet (`docs/BROWSER.md`,
   "Search and AI services"; `docs/SECURITY.md`, "AI services"):
   - `providers`: Kagi, Google, DuckDuckGo and a search of the user's own; Claude, Gemini, ChatGPT and a
@@ -1004,6 +1059,54 @@ Nothing is on crates.io; every crate has `publish = false`.
   is still there too if the tab was left with a key; a press elsewhere ends the typing, as before.
 - `apps/rweb-browser`: the menu of a text field in a page, or of the find field, keeps its keys on Linux:
   the arrows and escape did nothing in it.
+- `apps/rweb-browser`: find finds letters whatever their case, and stays open when a page, a tab or a desk
+  gives way to another, until the user closes it. Opened again, it searches for what its field holds.
+  `BrowserWindow::find_bar`, `find::FindBar` and `find::FindEvent` are gone: `Tabs::stage_find` says what
+  is searched for, and `Tabs::found_in` and `Tabs::find_label` what was found.
+- `apps/rweb-browser`: `rweb_browser::tab::error_heading` is gone: `trouble::Trouble` has the title of an error,
+  the rest of what is said of it, and whether trying again can help. An address or a service that is refused
+  is told apart from "this computer", which was "this machine". A guest that did not run failed at one of two
+  more steps: `GuestStep::Newer` where the page needs a newer browser, as `guest::check_offer` says, and
+  `GuestStep::Request` where the request for its module did not complete.
+- `rweb-runtime`: a request that failed has a kind, so that nobody has to read its text:
+  - `transport::FetchError` is made with `FetchError::new(kind, message)` and has `kind()`; it was a tuple
+    of its text, which `to_string()` still is. `FetchErrorKind` is `Refused`, `NameUnknown`, `TimedOut`,
+    `Certificate`, `Unreadable`, `Redirect` or `Other`; a fetcher that cannot tell says `Other`. What the
+    native fetcher means by each is in `docs/RUNTIME.md`;
+  - `LoadError::Fetch` and `guest::ModuleFetchError::Fetch` hold that error, and not its text.
+    `LoadError::Status` has the message of a server that answers a page that does not exist with a
+    `SERVER_ERROR` frame, which was not read. A tab waits for it a second at most, by the embedder's timer;
+  - `tab::TabError::Load` has the path and the `LoadError`; it was a diagnostic with their text, and reads the
+    same. `TabError::Server` has the path as well;
+  - `tab::NoGuest` has `Newer` and `Refused`, for an embedder that does not run the module a page came with,
+    and is no longer `Copy`;
+  - `TabState::Fetching` says whether the server has answered (`TabEvent::Answered`), before anything of the
+    page is there;
+  - `TabState::Held` has no `last_good`: a data page left for an interactive one does not come back while the
+    page after that loads, nor when that load is stopped or fails;
+  - where a host has several addresses, one that this computer has no way to does not hide that another refused
+    the connection;
+  - what is said of a target that may not be opened names "this computer", which was "this machine".
+- `rweb-flow`: a new document while a find is active keeps the current match, when its block stayed, and
+  the place: `set_document` scrolled to a match. `Finder::apply` takes no block to start from and leaves
+  no match current, and `TextLayout::paint` takes the matches to mark behind the text, and what of its
+  height to paint.
+- `rweb-flow`: find goes on from the match it is at while that is in view, and else from the first line in
+  view: with every letter typed it scrolled back by half a view, and in a long block to its beginning. The
+  next match is from there too while none is the current one; it was the first of the document.
+  `Finder::first_from` takes a `DocPos`, and answers with none after the last match.
+- `rweb-flow`: at most `find::MAX_MATCHES` matches are kept, and `find::may_be_more` says whether there may
+  be others: then who types past the last one stays where they are. The descriptions of images are not
+  searched. A frame marks what is in view, not all that was found or selected in a long block, the current
+  match over those that overlap it, and nothing where a cell's text is cut.
+- `rweb-flow`: escape in a document view where nothing is selected goes on to what is around the view. In
+  the browser it closes find there.
+- `rweb-flow`: a table whose longest words do not fit beside each other breaks those that need the most
+  room, and all of it is in the column: its last columns were cut off. Only one with too many columns for a
+  few letters in each still is, and there the marks of find and of the selection are cut off with the text.
+- `rweb-flow`: `DocumentFlow` is a stop of Tab, and its keys for the next and the previous match go on to
+  what is around the view while nothing is searched for: they did nothing. `gpui::init` binds each key
+  once, however often it is called. `Flow::paint` is told whether the view has the keyboard's focus.
 - `apps/rweb-browser`: a document's images are fetched and drawn; they were boxes with their
   description. `rweb-runtime`: `transport::asset_url` takes paths as long as a navigation's.
 - `rweb-view`: `html::attrs` takes the tree and a node id; a producer sends the fallback a
@@ -1020,7 +1123,7 @@ Nothing is on crates.io; every crate has `publish = false`.
   `X-Rweb-Data`, `X-Rweb-Mode: code` and `/_rweb/sym/` are retired, never reused; a stream of
   another major is refused at its header, and the browser shows a page saying whether the site
   or the browser is out of date (`VersionSkew`, `TabError::Version`,
-  `rweb_browser::tab::error_heading`). The server is built from the manifest, the native
+  `rweb_browser::trouble`). The server is built from the manifest, the native
   pages and server functions and the guest module (`AppBundle::new(manifest)`; the projector,
   the slicer, the source sets and the build step are gone), a schema hash is the function's
   name and the module's hash (`rweb_server::build::schema_hash`), and a stale call gets a short
@@ -1206,8 +1309,10 @@ Nothing is on crates.io; every crate has `publish = false`.
 
 ### Fixed
 
-- `apps/rweb-browser`: what find marked goes with its bar also when the tab goes to another page or another
-  tab becomes the active one. The marks stayed, and the tab's next document had them too.
+- `apps/rweb-browser`: what find marked goes from every page when find closes. The marks stayed in a tab
+  that was not the active one any more.
+- `rweb-flow`: a match and a selection show in the inline code of a document. The background of the code
+  hid them.
 - `apps/rweb-wasm-shell`: an answer of a page's server that holds many outputs no longer keeps the
   browser's tab from drawing and from hearing the user until all of it is shown: each turn of it is a
   task of its own there too, also in a tab behind another. A page that is left in between takes no more

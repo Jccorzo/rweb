@@ -25,6 +25,17 @@
 //! ([`crate::urlbar::UrlBar::of`]) and the window's page area read it, so neither keeps a
 //! copy that could drift.
 //!
+//! A load the user stopped while no page showed is a state of its own, and not that of an empty tab:
+//! the page area says what was stopped ([`LoadState::Stopped`]), reload loads it, and going anywhere
+//! else ends it. Nothing is noted for it. A runtime tab begins to load as soon as it is opened, so one
+//! that has nothing and loads nothing was stopped. A load that was stopped while a page showed leaves
+//! that page as it is.
+//!
+//! What the page area says when there is no page is [`crate::trouble`]'s to say. How long a load has
+//! run is told by the runtime's clock ([`BrowserTab::wait`]), from when the user, or a page, began it:
+//! a redirect to another origin goes on with it. An answer the router has yet to decide about (the
+//! next section) is a load that goes on, and not one that failed.
+//!
 //! # Crashes
 //!
 //! Rendering, clicking and running a page's tasks are guarded: a panic in the runtime or in
@@ -115,13 +126,12 @@ use std::time::Duration;
 use rweb::data::PageData;
 use rweb_flow::fenwick::ScrollAnchor;
 use rweb_protocol::cookie::SiteContext;
-use rweb_protocol::frame::VersionSkew;
 use rweb_runtime::ahead::{Held, HeldPage};
 use rweb_runtime::caps::{Ask, GrantScope, Prompt};
 use rweb_runtime::guest::{GuestPage, GuestPageInfo};
 use rweb_runtime::nav::{NavTarget, parse_url};
 use rweb_runtime::tab::{Growth, HeldRuns, NoGuest, TabError, TabState, View};
-use rweb_runtime::transport::LocalFuture;
+use rweb_runtime::transport::{FetchError, LoadError, LocalFuture};
 use rweb_runtime::{Diagnostic, PageId, Runtime, TabContext, TabHandle, TabId};
 use rweb_view::behaviour::{Keystroke, Shortcut};
 use rweb_view::{Action, ControlValue, NodeId, RowRange, Tree};
@@ -141,6 +151,7 @@ use crate::guest::{
 use crate::history::{Engine, History};
 use crate::page::PageFrame;
 use crate::providers::AiService;
+use crate::trouble::Wait;
 use crate::urlbar::{Badge, EngineBadge, Progress, Typing, TypingEvent, UrlBar};
 use crate::web::{Inbound, TabKey, WebProfile, WebSurfaces};
 
@@ -245,6 +256,11 @@ pub enum LoadState {
     /// The tab shows a conversation, which is at no address. How its last question stands is the
     /// conversation's to say ([`BrowserTab::answering`]).
     Conversation,
+    /// The user stopped the load, and there is no page to show in its place.
+    Stopped {
+        /// Where.
+        address: Address,
+    },
     /// A page is loading (the last good page, if any, shows meanwhile).
     Loading {
         /// Where.
@@ -290,6 +306,7 @@ impl LoadState {
         match self {
             Self::Blank => "blank".into(),
             Self::Conversation => "conversation".into(),
+            Self::Stopped { .. } => "stopped".into(),
             Self::Loading { progress, .. } => format!("loading: {}", progress.label()),
             Self::Ready { .. } => "ready".into(),
             Self::Failed { error, .. } => format!("failed: {error}"),
@@ -326,11 +343,16 @@ impl std::fmt::Debug for PageOutput {
 /// What the page area shows, from the runtime's view.
 #[derive(Debug)]
 pub enum PageView {
-    /// Nothing.
+    /// Nothing, or nothing yet.
     Blank,
     /// A conversation with an AI service, [`BrowserTab::conversation`]. Whoever draws it makes its
     /// document ([`AiConversation::to_document`]), when the tab's [`Revision`] moved since.
     Conversation,
+    /// The user stopped the load, and there is no page to show in its place.
+    Stopped {
+        /// Where.
+        address: Address,
+    },
     /// A page, possibly the last good one with a banner saying what failed since.
     Page {
         /// The page.
@@ -511,6 +533,8 @@ struct Start {
     hops: Vec<String>,
     /// How to put the history back if it goes out of the browser.
     undo: Undo,
+    /// When it began, by the runtime's clock, if it has one: the first of its hops did.
+    began: Option<Duration>,
 }
 
 /// A link of a page, for another tab to open: see [`BrowserTab::read_link`].
@@ -533,6 +557,7 @@ impl Start {
             site: SiteContext::SameSite,
             hops: Vec::new(),
             undo,
+            began: None,
         }
     }
 
@@ -583,6 +608,9 @@ pub struct BrowserTab {
     history: History,
     generation: u64,
     started: Option<(u64, Start)>,
+    /// Where a redirect to another origin led the load of the current entry. The entry takes that
+    /// address once something lands there, and this is `None` then, as it is for every other load.
+    led_to: Option<Address>,
     typing: Typing,
     scroll_restore: Option<ScrollAnchor>,
     notice: Option<String>,
@@ -634,6 +662,7 @@ impl BrowserTab {
             history: History::new(),
             generation: 0,
             started: None,
+            led_to: None,
             typing: Typing::Off,
             scroll_restore: None,
             notice: None,
@@ -814,6 +843,12 @@ impl BrowserTab {
         self.history.current().map(|e| &e.address)
     }
 
+    /// The address that was asked for the current entry's page: the entry's own, or where a redirect to
+    /// another origin led from there while nothing has landed. What went wrong with a load is about it.
+    pub fn asked(&self) -> Option<&Address> {
+        self.led_to.as_ref().or_else(|| self.address())
+    }
+
     /// The address of the page whose content the tab shows ([`BrowserTab::render`]). While another is on
     /// its way, and once its load was stopped or failed, the page before can still be there: then this is
     /// where that one is, and not the current entry's address.
@@ -884,30 +919,41 @@ impl BrowserTab {
     /// How the load stands: the one definition every reader uses. See the module
     /// documentation.
     pub fn load_state(&self) -> LoadState {
-        let (t, address) = match (&self.slot, self.address().cloned()) {
+        if matches!(self.slot, Slot::Conversation(_)) {
             // It has no address, and is not blank for that.
-            (Slot::Conversation(_), _) => return LoadState::Conversation,
-            (Slot::Empty, _) | (_, None) => return LoadState::Blank,
-            (Slot::Crashed { reason }, Some(address)) => {
+            return LoadState::Conversation;
+        }
+        let Some(address) = self.address().cloned() else {
+            return LoadState::Blank;
+        };
+        if self.is_stopped() {
+            return LoadState::Stopped { address };
+        }
+        if self.is_undecided() {
+            return LoadState::Loading {
+                address,
+                progress: Progress::Answered,
+            };
+        }
+        let t = match &self.slot {
+            Slot::Empty | Slot::Conversation(_) => return LoadState::Blank,
+            Slot::Crashed { reason } => {
                 return LoadState::Crashed {
                     address,
                     reason: reason.clone(),
                 };
             }
-            (
-                Slot::Blocked {
-                    address: url,
-                    reason,
-                },
-                Some(address),
-            ) => {
+            Slot::Blocked {
+                address: url,
+                reason,
+            } => {
                 return LoadState::Blocked {
                     address,
                     url: url.clone(),
                     reason: reason.clone(),
                 };
             }
-            (Slot::Web(w), Some(address)) => {
+            Slot::Web(w) => {
                 return match w.phase {
                     WebPhase::Opening | WebPhase::Loading => LoadState::Loading {
                         address,
@@ -916,7 +962,7 @@ impl BrowserTab {
                     WebPhase::Loaded => LoadState::Ready { address },
                 };
             }
-            (Slot::Open(t), Some(address)) => (t, address),
+            Slot::Open(t) => t,
         };
         let tab = t.borrow();
         match tab.state() {
@@ -927,9 +973,12 @@ impl BrowserTab {
                 last_good: true,
             },
             TabState::Idle | TabState::Closed => LoadState::Blank,
-            TabState::Fetching { .. } => LoadState::Loading {
+            TabState::Fetching { answered, .. } => LoadState::Loading {
                 address,
-                progress: Progress::Fetching,
+                progress: match answered {
+                    true => Progress::Answered,
+                    false => Progress::Fetching,
+                },
             },
             // The page is on its way: an interactive page's first frame and input, or a
             // document or scene page's data.
@@ -946,8 +995,8 @@ impl BrowserTab {
                     last_good: self.guest_page().is_some_and(|p| !p.tree().is_empty()),
                 },
                 Some(GuestPhase::Failed { step, reason }) => LoadState::Failed {
+                    error: not_run(&address.path, step, reason),
                     address,
-                    error: guest_error(crate::guest::failure_notice(step, &reason)),
                     last_good: self.guest.borrow().frame_inert().is_some(),
                 },
                 Some(GuestPhase::Running) => {
@@ -1008,6 +1057,63 @@ impl BrowserTab {
                 last_good: last_good.is_some() || self.guest.borrow().frame_inert().is_some(),
             },
         }
+    }
+
+    /// Whether the user stopped the load of the current entry and nothing of a page shows. Derived,
+    /// never stored: see the module documentation.
+    fn is_stopped(&self) -> bool {
+        let Some(t) = self.runtime_tab() else {
+            return false;
+        };
+        let guest = self.guest.borrow();
+        match t.borrow().state() {
+            // (The last frame of a page that was being started again stays.)
+            TabState::Idle => guest.why_inert().is_none(),
+            // The page was here, and its guest had not run: without a first frame there is nothing of
+            // it to see.
+            TabState::Held { page, .. } => {
+                let phase = guest.phase((t.context().tab, *page));
+                let interrupted = GuestStep::Interrupted;
+                matches!(phase, Some(GuestPhase::Failed { step, .. }) if step == interrupted)
+                    && guest.frame_inert().is_none()
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the load brought an answer that is not the Rust engine's to show, and
+    /// [`BrowserTab::finished`] has yet to say what becomes of it: until then it goes on, as far as
+    /// anybody is told.
+    fn is_undecided(&self) -> bool {
+        let elsewhere = |t: &TabHandle| {
+            matches!(
+                t.borrow().state(),
+                TabState::Failed {
+                    error: TabError::NotFrames { .. } | TabError::Redirected { .. },
+                    ..
+                }
+            )
+        };
+        self.started.is_some() && self.runtime_tab().is_some_and(elsewhere)
+    }
+
+    /// How the load that runs stands, for whoever says so while there is nothing of it to show, or
+    /// beside the page before it: with the server at [`BrowserTab::asked`], which a redirect to
+    /// another origin changes. `None` while none runs (a page that shows and still grows, or waits
+    /// for its server, has loaded in this sense), or when the runtime has no clock.
+    pub fn wait(&self) -> Option<Wait> {
+        let LoadState::Loading { progress, .. } = self.load_state() else {
+            return None;
+        };
+        let (_, start) = self.started.as_ref()?;
+        let since = self.now()?.saturating_sub(start.began?);
+        let answered = progress != Progress::Fetching;
+        Some(Wait { since, answered })
+    }
+
+    /// What the runtime's clock says, while a runtime tab is open.
+    fn now(&self) -> Option<Duration> {
+        self.runtime_tab()?.context().shared.now()
     }
 
     /// What the URL bar shows.
@@ -1243,6 +1349,7 @@ impl BrowserTab {
             site: link.site,
             hops: Vec::new(),
             undo: Undo::Discard,
+            began: None,
         };
         self.go_with(link.address, How::Push, start, meanwhile)
     }
@@ -1315,8 +1422,9 @@ impl BrowserTab {
     }
 
     /// Stops the load in flight: the runtime abandons it and the last good page stays (a web
-    /// surface is asked to stop, if its backend can). The window drops the [`Nav`] it was
-    /// running. In a conversation, stops the answer under way: what had come of it stays.
+    /// surface is asked to stop, if its backend can), or the tab says what was stopped
+    /// ([`LoadState::Stopped`]). The window drops the [`Nav`] it was running. In a conversation, stops
+    /// the answer under way: what had come of it stays.
     pub fn stop(&mut self) {
         // No navigation is under way where a conversation is.
         if let Some(conversation) = self.conversation_mut() {
@@ -1324,6 +1432,7 @@ impl BrowserTab {
             return;
         }
         self.generation += 1;
+        let undecided = self.is_undecided();
         self.started = None;
         // A guest on its way to the page the runtime tab holds fails: the page stays as it
         // shows (its first frame, not interactive) and says so. Stopped before the page was
@@ -1340,7 +1449,10 @@ impl BrowserTab {
             Some(key) => {
                 let mut cell = self.guest.borrow_mut();
                 let epoch = cell.epoch();
-                if cell.interrupt(epoch, key) {
+                let interrupted = cell.interrupt(epoch, key);
+                drop(cell);
+                // Of a page there is nothing of, the page area says it.
+                if interrupted && !self.is_stopped() {
                     self.notice = Some(crate::guest::failure_notice(
                         GuestStep::Interrupted,
                         "the load was stopped",
@@ -1362,6 +1474,9 @@ impl BrowserTab {
             }
         }
         match &self.slot {
+            Slot::Open(t) if undecided => {
+                t.withdraw();
+            }
             Slot::Open(t) => t.cancel(),
             Slot::Web(w) => {
                 // A backend that cannot stop says so; the load goes on, harmlessly.
@@ -1379,7 +1494,13 @@ impl BrowserTab {
 
     /// [`BrowserTab::go`], showing `meanwhile` at once when the navigation stays on the page's
     /// origin.
-    fn go_with(&mut self, address: Address, how: How, start: Start, meanwhile: Meanwhile) -> Nav {
+    fn go_with(
+        &mut self,
+        address: Address,
+        how: How,
+        mut start: Start,
+        meanwhile: Meanwhile,
+    ) -> Nav {
         self.generation += 1;
         self.typing.apply(TypingEvent::Navigated);
         self.notice = None;
@@ -1387,13 +1508,13 @@ impl BrowserTab {
         if how == How::Push {
             self.history.push(address.clone());
         }
+        self.led_to = (how == How::Redirect).then(|| address.clone());
         let entry = self.history.current().cloned();
         self.scroll_restore = match how {
             How::Traverse(_) => entry.as_ref().and_then(|e| e.scroll()),
             _ => None,
         };
         let site = start.site;
-        self.started = Some((self.generation, start));
         let same_origin = self
             .runtime_tab()
             .is_some_and(|t| t.context().origin == address.origin);
@@ -1406,6 +1527,8 @@ impl BrowserTab {
                 },
             };
         }
+        start.began = start.began.or_else(|| self.now());
+        self.started = Some((self.generation, start));
         // After the slot changed (closing one ends its guest too): the epoch this navigation's
         // guest writes with.
         let epoch = self.guest.borrow_mut().begin();
@@ -1648,6 +1771,7 @@ impl BrowserTab {
     /// fetcher's redirects ended at. Again for the same page, nothing changes.
     fn enter_page(&mut self, ctx: &TabContext, page: PageId, landed: Option<String>) {
         if let Some(path) = landed {
+            self.led_to = None;
             self.history.landed(Address {
                 origin: ctx.origin.clone(),
                 path,
@@ -1682,6 +1806,7 @@ impl BrowserTab {
     /// The current entry is at `url` after all (where the fetcher's redirects ended).
     fn land(&mut self, url: &str) {
         if let Ok(address) = Address::parse(url) {
+            self.led_to = None;
             self.history.landed(address);
         }
     }
@@ -1879,6 +2004,7 @@ impl BrowserTab {
             site,
             hops: Vec::new(),
             undo: Undo::Discard,
+            began: None,
         };
         let notice = self.notice.take();
         let nav = self.go(address, How::Push, start);
@@ -2019,6 +2145,11 @@ impl BrowserTab {
     /// page of that runtime tab, and how many. While it is what the tab shows, the output is
     /// [`PageOutput::More`]: what is new of it costs what came, not what is there.
     pub fn render_after(&mut self, have: Option<(TabId, PageId, usize)>) -> PageView {
+        if let Some(address) = self.address().filter(|_| self.is_stopped()) {
+            return PageView::Stopped {
+                address: address.clone(),
+            };
+        }
         if let Slot::Open(_) = &self.slot {
             // A document or scene fetched ahead shows until the load has the page.
             let held = self.guest.borrow().data_shown();
@@ -2069,10 +2200,12 @@ impl BrowserTab {
                 };
             }
             // A load that failed shows the tab's own error (its heading, its last good page).
-            if let Some((step, reason)) =
-                self.guest_failure().filter(|(s, _)| *s != GuestStep::Load)
+            if self
+                .guest_failure()
+                .is_some_and(|(step, _)| step != GuestStep::Load)
+                && let LoadState::Failed { error, .. } = self.load_state()
             {
-                return PageView::Error(guest_error(crate::guest::failure_notice(step, &reason)));
+                return PageView::Error(error);
             }
             if self.guest_phase().is_some_and(|p| p.pending()) {
                 // The guest is on its way, and no frame came.
@@ -2126,15 +2259,16 @@ impl BrowserTab {
 
     /// Whether the runtime tab is loading a page (or holds one for its guest).
     fn runtime_loading(&self) -> bool {
-        self.runtime_tab().is_some_and(|t| {
-            matches!(
-                t.borrow().state(),
-                TabState::Fetching { .. }
-                    | TabState::AwaitingInput { .. }
-                    | TabState::AwaitingData { .. }
-                    | TabState::Held { .. }
-            )
-        })
+        self.is_undecided()
+            || self.runtime_tab().is_some_and(|t| {
+                matches!(
+                    t.borrow().state(),
+                    TabState::Fetching { .. }
+                        | TabState::AwaitingInput { .. }
+                        | TabState::AwaitingData { .. }
+                        | TabState::Held { .. }
+                )
+            })
     }
 
     /// The load has the page whose data (or frame), fetched ahead, showed: it takes over,
@@ -2167,6 +2301,8 @@ impl BrowserTab {
     /// What the runtime tab shows: a document (or what is new of the one in `have`) or a scene, or
     /// why not.
     fn render_runtime(&mut self, have: Option<(TabId, PageId, usize)>) -> PageView {
+        // The page before, if any, shows as it does while a load runs.
+        let undecided = self.is_undecided();
         let result = match &mut self.slot {
             Slot::Empty => return PageView::Blank,
             Slot::Conversation(_) => return PageView::Conversation,
@@ -2197,7 +2333,7 @@ impl BrowserTab {
                     return PageView::Page {
                         page,
                         output: PageOutput::More(new.blocks),
-                        banner: new.banner,
+                        banner: new.banner.filter(|_| !undecided),
                     };
                 }
                 catch_unwind(AssertUnwindSafe(|| t.view()))
@@ -2212,6 +2348,7 @@ impl BrowserTab {
         };
         let (page, data, banner) = match view {
             View::Blank => return PageView::Blank,
+            View::Error(_) if undecided => return PageView::Blank,
             View::Error(e) => return PageView::Error(e),
             View::Page { page, data, banner } => (page, data, banner),
         };
@@ -2222,7 +2359,7 @@ impl BrowserTab {
         PageView::Page {
             page,
             output,
-            banner,
+            banner: banner.filter(|_| !undecided),
         }
     }
 
@@ -3166,21 +3303,23 @@ async fn join(a: impl Future<Output = ()>, b: impl Future<Output = ()>) {
     .await
 }
 
-/// The heading of the error page that shows `error`, and whether the page offers to try
-/// again: the one place that decides them, for every surface that draws the page. A stream of
-/// another protocol major says which side is out of date; trying again helps only when it is
-/// the site (it may be updated meanwhile).
-pub fn error_heading(error: &TabError) -> (&'static str, bool) {
-    match error {
-        TabError::Version(VersionSkew::SiteOutOfDate) => ("This site is out of date", true),
-        TabError::Version(VersionSkew::ClientOutOfDate) => ("This browser is out of date", false),
-        _ => ("The page could not be shown", true),
-    }
-}
-
 /// A guest's banner, as the tab's error.
 fn guest_error(message: String) -> TabError {
     TabError::Guest(Diagnostic::general("guest", message))
+}
+
+/// Why the guest of the page at `path` did not run, as the tab's error: it failed at `step`, for
+/// `reason`. What of that is known by its type is so in the error.
+fn not_run(path: &str, step: GuestStep, reason: String) -> TabError {
+    match step {
+        GuestStep::Newer => TabError::NoGuest(NoGuest::Newer(reason)),
+        GuestStep::Offer => TabError::NoGuest(NoGuest::Refused(reason)),
+        GuestStep::Request(kind) => TabError::Load {
+            path: path.to_owned(),
+            error: LoadError::Fetch(FetchError::new(kind, reason)),
+        },
+        step => guest_error(crate::guest::failure_notice(step, &reason)),
+    }
 }
 
 /// The banner over a page that takes no input (the notice line says more).
@@ -3252,18 +3391,25 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
 /// `raw` as the browser's own rows can show it: see [`BrowserTab::title`]. White space of any kind,
 /// the end of a line too, is one space.
 pub(crate) fn shown_title(raw: &str) -> String {
-    let shows = raw.chars().filter(|c| !is_unseen(*c));
-    let shows: String = shows
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    let line = one_line(&shows);
+    let line = one_line(&shown(raw));
     cut(&line, MAX_TITLE_BYTES).trim_end().to_owned()
+}
+
+/// `raw` without what does not show and what turns text round, so that it can stand beside words of the
+/// browser's own. Every white space, the end of a line too, is a space.
+pub(crate) fn shown(raw: &str) -> String {
+    let shows = raw.chars().filter(|c| !is_unseen(*c));
+    let shows = shows.map(|c| match c.is_whitespace() || c.is_control() {
+        true => ' ',
+        false => c,
+    });
+    shows.collect()
 }
 
 #[cfg(test)]
 mod tests {
     use rweb_runtime::transport::{
-        Credentials, FetchError, Fetcher, NotConnected, Request, Response,
+        Credentials, FetchError, FetchErrorKind, Fetcher, NotConnected, Request, Response,
     };
     use rweb_runtime::{DefaultEmbedder, RuntimeLimits};
     use rweb_webview::{UnlistedHtml, WebFallbackMode};
@@ -3284,7 +3430,10 @@ mod tests {
         fn fetch(&self, request: Request) -> LocalFuture<Result<Response, FetchError>> {
             let asked = (request.url, request.credentials);
             self.0.borrow_mut().push(asked);
-            Box::pin(std::future::ready(Err(FetchError("offline".into()))))
+            Box::pin(std::future::ready(Err(FetchError::new(
+                FetchErrorKind::Other,
+                "offline",
+            ))))
         }
 
         fn connect_ahead(&self, url: &str) -> LocalFuture<Result<(), NotConnected>> {
@@ -3426,7 +3575,10 @@ mod tests {
             "127.0.0.1:11434: the service answered 429: Slow down"
         );
         assert_eq!(
-            fails(AiError::Network("offline".into())),
+            fails(AiError::Network(FetchError::new(
+                FetchErrorKind::Other,
+                "offline"
+            ))),
             "127.0.0.1:11434: the service was not reached: offline"
         );
         // However long.

@@ -13,6 +13,7 @@ pub mod find;
 pub mod flat;
 pub mod flow;
 pub mod layout;
+pub mod links;
 pub mod paragraph;
 pub mod selection;
 pub mod shaper;

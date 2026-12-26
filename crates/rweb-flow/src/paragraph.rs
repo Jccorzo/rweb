@@ -470,6 +470,19 @@ impl ParagraphLines {
         line: usize,
         range: Range<u32>,
     ) -> Vec<(Lu, Lu)> {
+        self.x_ranges_where(shaped, line, |glyph| {
+            glyph.start < range.end && glyph.end > range.start
+        })
+    }
+
+    /// The same of the glyphs `wanted` says it of, which is asked with the bytes of each one's cluster:
+    /// one walk over the line, however many parts of the text it is about.
+    pub fn x_ranges_where(
+        &self,
+        shaped: &ShapedParagraph,
+        line: usize,
+        wanted: impl Fn(Range<u32>) -> bool,
+    ) -> Vec<(Lu, Lu)> {
         let mut out: Vec<(i64, i64)> = Vec::new();
         let Some(l) = self.lines.get(line) else {
             return Vec::new();
@@ -477,7 +490,7 @@ impl ParagraphLines {
         for i in l.glyphs.start as usize..l.glyphs.end as usize {
             let start = shaped.glyphs[i].cluster;
             let end = shaped.cluster_end(i, l.bytes.end.max(start + 1));
-            if start < range.end && end > range.start {
+            if wanted(start..end) {
                 let x = i64::from(self.x[i]);
                 out.push((x, x + i64::from(self.advance[i])));
             }

@@ -25,7 +25,6 @@ use super::{BrowserWindow, Follow, NativeWebViews, TabUi, has_focus, page};
 use crate::bsp::SplitSide;
 use crate::commands::StageCommand;
 use crate::desks::StageMove;
-use crate::find::FindBar;
 use crate::layers::{Layer, Open, Overlay};
 use crate::page::PageFrame;
 use crate::scroll::Key;
@@ -672,7 +671,7 @@ impl BrowserWindow {
             drag: self.drag.is_moving(),
             page: self.has_keys(id, window, cx) && self.page_with_open(id).is_some(),
             overlay: self.overlay,
-            find: matches!(self.find, FindBar::Open { .. }),
+            find: self.find_is_open(),
             comparison: self.comparison.is_open(),
             address: self.front().is_some() && self.tabs.active().typing().is_text(),
         }
@@ -807,7 +806,7 @@ impl BrowserWindow {
     }
 
     /// Whether nothing has the focus.
-    fn focus_is_free(&self, window: &Window) -> bool {
+    pub(super) fn focus_is_free(&self, window: &Window) -> bool {
         let square = self.front().and_then(|id| self.ui.get(&id));
         self.focus.is_focused(window) || square.is_some_and(|ui| ui.square_focus.is_focused(window))
     }
@@ -832,6 +831,11 @@ impl BrowserWindow {
             self.focus_overlay(window, cx);
             self.refocus = false;
             return;
+        }
+        if has_focus(&self.find_input, window, cx) {
+            // No move of the stage takes the focus from who types there. Once find is closed the
+            // active square has it.
+            self.refocus = !self.find_is_open();
         }
         if !self.refocus
             && let Some(id) = self.square_with_focus(window, cx)
@@ -891,7 +895,7 @@ impl BrowserWindow {
     }
 
     /// Whether the focus is in nothing that is drawn. The address field is drawn only while the user
-    /// types in it, and the find field only while find is open.
+    /// types in it.
     fn focus_is_nowhere(&self, window: &Window, cx: &App) -> bool {
         let Some(focused) = window.focused(cx) else {
             return true;
@@ -902,8 +906,10 @@ impl BrowserWindow {
             return !typing || !self.tabs.desks().is_on_screen(*id);
         }
         if has_focus(&self.find_input, window, cx) {
-            return !matches!(self.find, FindBar::Open { .. })
-                || !self.tabs.desks().is_on_screen(self.active_id());
+            // Drawn while find has a row, whatever is on the stage. When find closed, the frame that
+            // leaves it out gives the focus to the active square. What was typed for find goes into no
+            // page when a page takes the row's room.
+            return self.find_is_open() && !self.find_has_row(window);
         }
         // All that is in the window is in its key context, and what the last frame did not draw in
         // none. What was given the focus since is drawn by the next one.
@@ -948,7 +954,7 @@ impl BrowserWindow {
             return;
         };
         self.take_focus(&to, window, cx);
-        if let Some(ui) = self.ui.get(&id) {
+        if let Some(ui) = self.ui.get_mut(&id) {
             ui.focus_returned(window, cx);
         }
     }
@@ -1025,6 +1031,7 @@ impl BrowserWindow {
         });
         match moved {
             Some(id) => self.page_scrolled(id, cx),
+            None if self.scroll_said(key, space, window, cx) => {}
             None => cx.propagate(),
         }
     }

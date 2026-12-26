@@ -237,7 +237,7 @@ impl Site {
                     async move {
                         let mut b = hyper::Response::builder().status(reply.status);
                         for (n, v) in &reply.headers {
-                            b = b.header(n, v);
+                            b = b.header(n, v.as_bytes());
                         }
                         Ok::<_, std::convert::Infallible>(
                             b.body(axum::body::Body::from(reply.body)).unwrap(),

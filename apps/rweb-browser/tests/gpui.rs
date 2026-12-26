@@ -43,7 +43,7 @@ use gpui_kit::{
 };
 use rweb_3d::gpui::Scene3dOptions;
 use rweb_browser::embedder::BrowserEmbedder;
-use rweb_browser::find::FindBar;
+use rweb_browser::find::{StageFind, TYPING_RESTS};
 use rweb_browser::gpui::{BrowserWindow, FilePicker, NativeWebViews};
 use rweb_browser::net::ThreadedFetcher;
 use rweb_browser::tab::PageOutput;
@@ -295,6 +295,15 @@ impl Harness {
         assert!(matches!(state, LoadState::Ready { .. }), "{state:?}");
     }
 
+    /// What find found in the page of the active tab: how many matches, and which is the current one.
+    fn found(&self, cx: &mut TestAppContext) -> (usize, Option<usize>) {
+        self.update(cx, |w, _| {
+            let tab = w.tabs().desks().current().active().expect("a tab");
+            let found = w.tabs().found_in(tab).expect("a page that was searched");
+            (found.matches, found.current)
+        })
+    }
+
     fn document_title(&self, cx: &mut TestAppContext) -> String {
         self.update(cx, |w, cx| {
             w.document_view()
@@ -413,23 +422,23 @@ async fn browse_find_and_devtools_against_the_example(cx: &mut TestAppContext) {
     // Find in the handbook: a count, then the next match.
     h.update(cx, |w, cx| w.find_text("order", cx));
     // The first match is the one at the reader's place (the restored scroll), not the top.
-    let (matches, current) = h.update(cx, |w, _| match w.find_bar() {
-        FindBar::Open { summary, .. } => (summary.matches, summary.current),
-        FindBar::Closed => panic!("find is open"),
-    });
+    let (matches, current) = h.found(cx);
     let current = current.expect("a current match");
     assert!(matches > 1, "{matches}");
     h.frame(cx, |w, cx| w.click("find-next", cx));
-    let label = h.update(cx, |w, _| w.find_bar().label());
+    let label = h.update(cx, |w, _| w.tabs().find_label());
     assert_eq!(
         label,
         format!("{} of {matches}", (current + 1) % matches + 1)
     );
+    // Who cannot see it is told once nobody types.
+    cx.executor().advance_clock(TYPING_RESTS);
     h.frame(cx, |w, cx| {
         assert_eq!(w.find("find-count").label(), Some(&*label));
         w.click("find-close", cx);
     });
-    assert_eq!(h.update(cx, |w, _| w.find_bar().clone()), FindBar::Closed);
+    let find = h.update(cx, |w, _| w.tabs().stage_find().clone());
+    assert_eq!(find, StageFind::Closed);
 
     // Devtools on a document page: it came as its content, drawn from its data.
     h.update(cx, |w, cx| w.submit(&format!("{origin}/orders/3"), cx));
@@ -1344,7 +1353,7 @@ async fn a_failed_page_shows_why_and_retry_recovers(cx: &mut TestAppContext) {
 async fn a_slow_response_after_another_navigation_is_dropped(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let h = open(cx, Rc::new(server.clone()));
-    let (answer, pipe) = scripted::Answer::fed();
+    let (answer, pipe) = scripted::Answer::awaited();
     server.answer("/slow", answer);
     server.answer(
         "/fast",
@@ -1626,10 +1635,8 @@ async fn shortcuts_drive_the_chrome(cx: &mut TestAppContext) {
     assert!(!h.update(cx, |w, _| w.devtools().is_open()));
 
     h.frame(cx, |w, cx| w.press("secondary-f", cx));
-    assert!(matches!(
-        h.update(cx, |w, _| w.find_bar().clone()),
-        FindBar::Open { .. }
-    ));
+    let query = h.update(cx, |w, _| w.tabs().stage_find().query().map(str::to_owned));
+    assert_eq!(query.as_deref(), Some(""), "find is open");
 }
 
 /// Native web views that stand for a backend's: whether one has the keyboard focus is set by
@@ -2815,12 +2822,18 @@ async fn the_page_about_an_order_is_driven_by_its_server(cx: &mut TestAppContext
 /// The stream of a page of the scripted server that is driven by it: a button, and the text
 /// `shown`, which says 0.
 fn driven_page(path: &str) -> Vec<u8> {
-    use rweb_protocol::frame::{Frame, FrameEncoder, StreamFlags};
-    use rweb_protocol::payload::{RouteHeader, ServerPage};
-    use rweb_protocol::server_page::PageToken;
     let view = "create 1 box\ncreate 3 box\nset 3 key=\"go\" clickable=true\ninsert 1 0 3\n\
                 create 4 text\ntext 4 \"Go\"\ninsert 3 0 4\n\
                 create 5 text\nset 5 key=\"shown\"\ntext 5 \"0\"\ninsert 1 1 5\nroot 1";
+    interactive_page(path, view)
+}
+
+/// The stream of a page of the scripted server that is driven by it and shows what the operations
+/// `view` make.
+fn interactive_page(path: &str, view: &str) -> Vec<u8> {
+    use rweb_protocol::frame::{Frame, FrameEncoder, StreamFlags};
+    use rweb_protocol::payload::{RouteHeader, ServerPage};
+    use rweb_protocol::server_page::PageToken;
     let view = rweb_view::encode(&rweb_view::parse_ops(view).unwrap());
     let mut stream = FrameEncoder::new(StreamFlags::NONE);
     for frame in [
@@ -2843,9 +2856,14 @@ fn driven_page(path: &str) -> Vec<u8> {
 
 /// An answer of a page's server of five outputs, which show 1 to 5.
 fn long_answer() -> Vec<u8> {
+    answer_of((1..=5).map(|n| format!("text 5 \"{n}\"")))
+}
+
+/// An answer of a page's server with an output for each of `patches`, which are operations.
+fn answer_of(patches: impl IntoIterator<Item = String>) -> Vec<u8> {
     let mut answer = Vec::new();
-    for n in 1..=5 {
-        let ops = rweb_view::parse_ops(&format!("text 5 \"{n}\"")).unwrap();
+    for ops in patches {
+        let ops = rweb_view::parse_ops(&ops).unwrap();
         let ops = rweb_view::encode(&ops);
         let output = Output {
             batch: Some((BatchKind::Patch, ops)),

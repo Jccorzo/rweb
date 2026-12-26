@@ -16,7 +16,9 @@ use futures_core::Stream;
 use rweb_protocol::frame::{Compressed, StreamFlags};
 use rweb_protocol::payload::{GuestBytes, GuestInput, GuestModule, RouteHeader, ServerError};
 use rweb_protocol::{CapabilityMask, Frame, FrameEncoder, http};
-use rweb_runtime::transport::{Body, FetchError, Fetcher, LocalFuture, Request, Response};
+use rweb_runtime::transport::{
+    Body, FetchError, FetchErrorKind, Fetcher, LocalFuture, Request, Response,
+};
 
 pub const ORIGIN: &str = "http://app.test";
 
@@ -66,6 +68,19 @@ impl Pipe {
     fn body(&self) -> Body {
         Box::pin(PipeBody(self.clone()))
     }
+
+    /// Resolves once something was fed into it, or it was closed.
+    async fn fed(&self) {
+        std::future::poll_fn(|cx| {
+            let mut s = self.0.borrow_mut();
+            if s.closed || !s.chunks.is_empty() {
+                return Poll::Ready(());
+            }
+            s.waker = Some(cx.waker().clone());
+            Poll::Pending
+        })
+        .await
+    }
 }
 
 struct PipeBody(Pipe);
@@ -90,6 +105,8 @@ pub struct Answer {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: Pipe,
+    /// Whether its head is held back until the first of its body.
+    pub awaited: bool,
 }
 
 impl Answer {
@@ -101,6 +118,7 @@ impl Answer {
             status,
             headers: vec![("content-type".into(), content_type.into())],
             body,
+            awaited: false,
         }
     }
 
@@ -108,7 +126,7 @@ impl Answer {
         Self::full(200, http::MEDIA_FRAME, bytes)
     }
 
-    /// A frame stream whose body the test feeds through the returned pipe.
+    /// A frame stream whose head is here, and whose body the test feeds through the returned pipe.
     pub fn fed() -> (Self, Pipe) {
         let body = Pipe::default();
         (
@@ -116,9 +134,18 @@ impl Answer {
                 status: 200,
                 headers: vec![("content-type".into(), http::MEDIA_FRAME.into())],
                 body: body.clone(),
+                awaited: false,
             },
             body,
         )
+    }
+
+    /// The same, but its head comes with the first bytes that are fed: with none of the body when those
+    /// are none.
+    pub fn awaited() -> (Self, Pipe) {
+        let (mut answer, body) = Self::fed();
+        answer.awaited = true;
+        (answer, body)
     }
 
     pub fn header(mut self, name: &str, value: &str) -> Self {
@@ -172,7 +199,13 @@ impl Fetcher for Server {
             .find(|(u, _)| *u == request.url)
             .and_then(|(_, q)| q.pop_front());
         Box::pin(async move {
-            let a = found.ok_or_else(|| FetchError(format!("no answer for {}", request.url)))?;
+            let a = found.ok_or_else(|| {
+                let message = format!("no answer for {}", request.url);
+                FetchError::new(FetchErrorKind::Other, message)
+            })?;
+            if a.awaited {
+                a.body.fed().await;
+            }
             Ok(Response {
                 reused: None,
                 url: request.url,

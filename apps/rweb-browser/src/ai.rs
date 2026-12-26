@@ -263,8 +263,9 @@ impl AiTurn {
 /// What the user is told of it is [`Standing::says`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AiError {
-    /// The service was not reached: what the system says of it.
-    Network(String),
+    /// No answer came, for the request did not complete: of what kind that failure is, and what the system
+    /// says of it.
+    Network(FetchError),
     /// The connection was lost while the answer came: what the system says of it.
     Lost(String),
     /// The service pointed elsewhere, where the browser sends nothing.
@@ -1111,7 +1112,7 @@ impl AnswerStream {
                 Answering::Asked(answer) => {
                     let answer = answer.as_mut().await;
                     self.state = match answer {
-                        Err(e) => self.failed(AiError::Network(e.0)),
+                        Err(e) => self.failed(AiError::Network(e)),
                         Ok(r) if r.status == 200 => Answering::Reading(r.body),
                         Ok(r) if (300..400).contains(&r.status) => self.failed(AiError::Redirected),
                         // What a service says of a key it did not take can hold a part of it.
@@ -1132,7 +1133,7 @@ impl AnswerStream {
                         Some(Err(e)) => {
                             let mut part = self.decoder.finish();
                             if part.over == Some(Err(AiError::Cut)) {
-                                part.over = Some(Err(AiError::Lost(e.0)));
+                                part.over = Some(Err(AiError::Lost(e.to_string())));
                             }
                             part
                         }
@@ -1216,7 +1217,7 @@ impl AnswerStream {
             line.trim_end_matches('.').to_owned()
         };
         let error = match error {
-            AiError::Network(e) => AiError::Network(line(e)),
+            AiError::Network(e) => AiError::Network(FetchError::new(e.kind(), line(e.to_string()))),
             AiError::Lost(e) => AiError::Lost(line(e)),
             AiError::Status { status, message } => AiError::Status {
                 status,
@@ -1243,6 +1244,8 @@ mod tests {
     use std::collections::VecDeque;
     use std::pin::{Pin, pin};
     use std::task::{Context, Poll, Waker};
+
+    use rweb_runtime::transport::FetchErrorKind;
 
     use super::*;
     use crate::desks::{Desks, StageMove};
@@ -2502,10 +2505,10 @@ mod tests {
             AiError::Declined(Some(shown()))
         );
         // The connection was not made, or broke.
-        let broke = FetchError(said.into());
+        let broke = FetchError::new(FetchErrorKind::Other, said);
         assert_eq!(
             failure(ProviderId::ChatGpt, Err(broke.clone())),
-            AiError::Network(shown())
+            AiError::Network(FetchError::new(FetchErrorKind::Other, shown()))
         );
         let begun = "data: {\"choices\":[{\"delta\":{\"content\":\"At\"}}]}\n\n";
         assert_eq!(

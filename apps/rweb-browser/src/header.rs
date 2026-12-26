@@ -62,6 +62,10 @@ const BUTTON_PX: f32 = 28.0;
 /// How much of a header is left with nothing on it at least, where there is room for that, in pixels.
 pub const HANDLE_PX: f32 = 40.0;
 
+/// How wide what is around the words of an address is, in pixels: the paddings and the gaps beside the
+/// security state and the host.
+pub const ADDRESS_PX: f32 = 28.0;
+
 /// How wide what is in every header is, with a host of a few letters, in pixels.
 const ALWAYS_PX: f32 = 122.0;
 

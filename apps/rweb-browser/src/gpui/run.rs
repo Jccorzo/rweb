@@ -220,13 +220,10 @@ impl BrowserWindow {
     /// say; when it opens nowhere, the notice line of its square says why.
     pub(super) fn follow(&mut self, id: TabKey, href: &str, split: bool, cx: &mut Context<Self>) {
         // While what it leaves is still there; and if it stays, nothing is lost by it.
-        self.note_place(id, cx);
+        self.before_leaving(id, cx);
         let before = self.before();
         match self.tabs.follow(id, href, split, &self.services.registry) {
-            Ok(Followed::Here(nav)) => {
-                self.close_find_of(id, cx);
-                self.run_nav(id, nav, cx);
-            }
+            Ok(Followed::Here(nav)) => self.run_nav(id, nav, cx),
             Ok(Followed::Moved(moved)) => {
                 let opens = Vec::new();
                 // It loads by the last of the moves' effects.
@@ -242,29 +239,14 @@ impl BrowserWindow {
     }
 
     /// Tab `id` is about to leave what it shows, if anything: its history keeps where that was scrolled
-    /// to, and find closes.
+    /// to. Nothing leads back to a conversation.
     pub(super) fn before_leaving(&mut self, id: u64, cx: &mut Context<Self>) {
-        self.note_place(id, cx);
-        self.close_find_of(id, cx);
-    }
-
-    /// Records where the page of tab `id` is scrolled to, for its history. Nothing leads back to a
-    /// conversation.
-    fn note_place(&mut self, id: TabKey, cx: &mut Context<Self>) {
         let Some(ui) = self.ui.get(&id) else { return };
         if let Some((_, page)) = ui.shown {
             let anchor = ui.anchor(cx);
             if let Some(tab) = self.tabs.tab_mut(id) {
                 tab.note_scroll(page, anchor);
             }
-        }
-    }
-
-    /// Closes find, when it is what tab `id` shows that it is open for.
-    fn close_find_of(&mut self, id: TabKey, cx: &mut Context<Self>) {
-        let ui = self.ui.get(&id);
-        if id == self.active_id() && ui.is_some_and(|ui| ui.shown.is_some() || ui.talk.is_some()) {
-            self.close_find(cx);
         }
     }
 

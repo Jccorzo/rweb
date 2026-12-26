@@ -96,6 +96,8 @@ impl EngineBadge {
 pub enum Progress {
     /// The request is out; nothing has come back yet.
     Fetching,
+    /// The server has answered; nothing of the page has come yet.
+    Answered,
     /// The route header is in; the page is on its way: an interactive page's first frame and
     /// input, or a document or scene page's data.
     Page,
@@ -116,6 +118,7 @@ impl Progress {
     pub fn percent(self) -> u8 {
         match self {
             Self::Fetching => 20,
+            Self::Answered => 35,
             Self::Page => 50,
             Self::Rest => 55,
             Self::WebPage => 60,
@@ -129,7 +132,7 @@ impl Progress {
     pub fn label(self) -> &'static str {
         match self {
             Self::Fetching => "connecting",
-            Self::Page => "loading the page",
+            Self::Answered | Self::Page => "loading the page",
             Self::Rest => "loading the rest of the page",
             Self::WebPage => "loading the HTML page",
             Self::GuestModule => "loading the page's module",
@@ -181,7 +184,10 @@ impl UrlBar {
                 LoadState::Blocked { reason, .. } => Self::Failed {
                     error: reason.to_string(),
                 },
-                LoadState::Blank | LoadState::Conversation | LoadState::Ready { .. } => Self::Idle,
+                LoadState::Blank
+                | LoadState::Conversation
+                | LoadState::Stopped { .. }
+                | LoadState::Ready { .. } => Self::Idle,
             },
         }
     }
@@ -270,8 +276,8 @@ impl Typing {
 mod tests {
     use super::*;
     use crate::address::Address;
-    use rweb_runtime::Diagnostic;
     use rweb_runtime::tab::TabError;
+    use rweb_runtime::transport::{FetchError, FetchErrorKind, LoadError};
 
     fn addr() -> Address {
         Address::parse("https://a.test/x").unwrap()
@@ -285,7 +291,10 @@ mod tests {
         };
         let failed = LoadState::Failed {
             address: addr(),
-            error: TabError::Load(Diagnostic::general("x", "no route")),
+            error: TabError::Load {
+                path: "/x".into(),
+                error: LoadError::Fetch(FetchError::new(FetchErrorKind::Other, "no route")),
+            },
             last_good: false,
         };
         let mut t = Typing::default();
