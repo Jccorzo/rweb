@@ -942,7 +942,7 @@ host leaves none, the button is left out, and the command does the same.
   being composed in it are as they were, and nothing scrolls for them.
 - **The history** keeps the size with the place in a page ([Scrolling](#scrolling)): a page that is gone
   back to at another size begins with the line it was left at, or with that part of the picture. If that is in
-  a container, it is in sight there. A size that is chosen while the page is still on its way there changes
+  a container, it is in sight there. A size that is chosen before the page is as far down as it was changes
   nothing of that.
 
 The browser's own rows, menus and fields stay as they are, and so does the bar at the side of a page. An arrow
@@ -985,7 +985,9 @@ browser's (`rweb_browser::scroll::Scrolls`): the page is not told, and cannot as
   until there is enough below the place: a page may get its content only after it started. At another size than
   it was left at it waits for its line in the same way, also where it ends too soon for that until its text is
   larger again. One that is as far down as it was, and does not have that line, goes on with the first line in
-  view when its text gets a third size. A document waits while it [arrives](FLOW.md#a-place-that-was-kept).
+  view when its text gets a third size, and does not go to the line if that comes later. Nor does a page follow
+  its line once it is there: what comes above it after that, as a `picture` whose size is known only with its
+  bytes, moves it down. A document waits while it [arrives](FLOW.md#a-place-that-was-kept).
   When the user scrolls, or does something with what is there (as to press in a document, or to go to a link or
   a match, also one that is in view), the page stays where they have it. But a document that is too short at its
   size for the line it was left at, and in which they only went to what is in view, has that line at its top
