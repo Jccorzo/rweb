@@ -14,6 +14,9 @@ use crate::devtools::{Snapshot, bytes_text};
 use crate::urlbar::{Badge, EngineBadge};
 use crate::web::TabKey;
 
+/// How wide the second column of the developer tools is beside the first one, which has no less, in pixels.
+const SIDE_PX: f32 = 360.0;
+
 impl BrowserWindow {
     /// The engine popover of tab `id`: which engine shows the page and under which policy, and below that
     /// what of it can go to another service ([`BrowserWindow::add_elsewhere`]).
@@ -130,6 +133,16 @@ impl BrowserWindow {
                         .map(|l| div().child(SharedString::from(l))),
                 )
         };
+        // Where there is no room for one beside the other, the second column is below the first, and they
+        // scroll as one.
+        let beside = self.stage_rect(window).w >= 2.0 * SIDE_PX;
+        let column = |id: &'static str| {
+            let column = div().id(id).flex().flex_col().gap(px(6.));
+            match beside {
+                true => column.overflow_y_scroll(),
+                false => column.flex_none(),
+            }
+        };
         Some(
             div()
                 .id("devtools")
@@ -139,31 +152,24 @@ impl BrowserWindow {
                 // It gives way to the rows of a square that is alone.
                 .when(self.is_framed(now), |d| d.flex_none())
                 .flex()
-                .flex_row()
+                .map(|d| match beside {
+                    true => d.flex_row(),
+                    false => d.flex_col().overflow_y_scroll(),
+                })
                 .gap(px(8.))
                 .p(px(8.))
                 .border_t_1()
                 .border_color(self.colors().line)
                 .child(
-                    div()
-                        .id("devtools-panels")
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.))
-                        .overflow_y_scroll()
+                    column("devtools-panels")
+                        .when(beside, |d| d.flex_1().min_w_0())
                         .child(lines("devtools-stats", "Page and resources", stats))
                         .child(lines("devtools-console", "Console", s.console_lines()))
                         .child(lines("devtools-network", "Network", s.transfer_lines())),
                 )
                 .child(
-                    div()
-                        .id("devtools-side")
-                        .w(px(360.))
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.))
-                        .overflow_y_scroll()
+                    column("devtools-side")
+                        .when(beside, |d| d.flex_none().w(px(SIDE_PX)))
                         .child(lines("devtools-cookies", "Cookies", s.cookie_lines()))
                         .child(lines("devtools-diagnostics", "Diagnostics", diagnostics)),
                 )

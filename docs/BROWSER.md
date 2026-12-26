@@ -1551,7 +1551,8 @@ query, its square or its page is gone counts for nothing.
 ## Devtools
 
 `secondary-alt-i` opens the drawer for the active tab. It shows only what the tab already has
-and grants the page nothing:
+and grants the page nothing. Its cookies and diagnostics are in a column of their own, or below the rest where
+the window has no room for two:
 
 - **Page and resources.** What produces the page: `page: drawn from the server's data (no
   code)`, `page: guest module <hash> (running; module in the stream)` (or how far it came, and
