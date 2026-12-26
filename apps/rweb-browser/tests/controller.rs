@@ -1013,6 +1013,33 @@ fn pages_that_were_kept_are_there_after_an_interactive_one_or_one_that_did_not_c
     assert_eq!(asked, [1, 1, 4]);
 }
 
+/// Each alone: the document before an interactive page is there after that was loaded again, and after it was
+/// gone back to.
+#[test]
+fn a_document_behind_an_interactive_page_is_asked_for_once() {
+    for is_reloaded in [true, false] {
+        let mut s = setup();
+        let interactive =
+            |s: &Setup| fixture::serve(&s.server, "/i", "/counter", CapabilityMask::EMPTY);
+        serve_doc(&s.server, "/a", "A", &[]);
+        step(&mut s.tab, |t| t.open(at(ORIGIN, "/a")));
+        interactive(&s);
+        step(&mut s.tab, |t| t.open(at(ORIGIN, "/i")));
+        interactive(&s);
+        if is_reloaded {
+            step(&mut s.tab, |t| t.reload().unwrap());
+        } else {
+            serve_doc(&s.server, "/b", "B", &[]);
+            step(&mut s.tab, |t| t.open(at(ORIGIN, "/b")));
+            step(&mut s.tab, |t| t.back().unwrap());
+        }
+        assert_eq!(s.server.requests_to("/i"), 2);
+        step(&mut s.tab, |t| t.back().unwrap());
+        assert_eq!(title(&mut s.tab), "A");
+        assert_eq!(s.server.requests_to("/a"), 1, "{is_reloaded}");
+    }
+}
+
 #[test]
 fn tabs_of_the_same_title_are_told_apart_in_as_plain_a_way() {
     const HERE: &str = "http://127.0.0.1:4000";
