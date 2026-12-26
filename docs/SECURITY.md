@@ -502,6 +502,8 @@ module or web view takes part.
   backwards or in Base64: the browser cannot know it for the key. What a service says with a 401 is not kept
   at all, and of any other error a word with four characters of the key running is left out, after the
   characters that nobody sees.
+- The address of a service that the user sets can have a password or a key in it too. When it cannot be used,
+  what is printed names its site at the most (`ConfigError`).
 - A guest module cannot read it: it has no access to the host's environment.
 
 **What goes to a service.**

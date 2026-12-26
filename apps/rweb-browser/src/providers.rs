@@ -17,6 +17,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use rweb_protocol::url::url_error;
 use rweb_runtime::nav::parse_url;
 
 use crate::address::{Address, Refused};
@@ -188,9 +189,24 @@ pub enum AiWireFormat {
     GeminiStream,
 }
 
-/// A configuration that cannot be used: why, as one sentence.
+/// A configuration that cannot be used: why, as one sentence. It is printed, and an address can have a
+/// password or a key in it, so of one it says no more than which site it is of.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfigError(pub String);
+
+impl ConfigError {
+    /// `url` is none that can be asked: what is wrong with it, without any of it.
+    fn of_url(url: &str) -> Self {
+        // The parser's reason begins with the URL it is of.
+        let named = url_error(url, "");
+        let why = parse_url(url).err();
+        let why = why.as_ref().and_then(|e| e.0.strip_prefix(&named.0));
+        Self(format!(
+            "the URL {}",
+            why.unwrap_or("is not an http(s) URL")
+        ))
+    }
+}
 
 impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -211,12 +227,13 @@ pub struct Endpoint {
 impl Endpoint {
     /// The endpoint at `url`.
     pub fn parse(url: &str) -> Result<Self, ConfigError> {
-        let parsed = parse_url(url).map_err(|e| ConfigError(e.to_string()))?;
+        let parsed = parse_url(url).map_err(|_| ConfigError::of_url(url))?;
         let loopback = parsed.is_loopback();
         if parsed.scheme == "http" && !loopback {
             return Err(ConfigError(format!(
-                "`{parsed}` is plain HTTP to another computer; an AI service is asked over https, \
-                 or http on this computer"
+                "`{}` is plain HTTP to another computer; an AI service is asked over https, \
+                 or http on this computer",
+                parsed.origin()
             )));
         }
         Ok(Self {
@@ -264,8 +281,20 @@ impl SearchTemplate {
             )));
         }
         let with = |query: &str| {
-            Address::parse(&text.replace(QUERY_PLACE, query))
-                .map_err(|e| ConfigError(e.to_string()))
+            let url = text.replace(QUERY_PLACE, query);
+            Address::parse(&url).map_err(|refused| match refused {
+                Refused::PlainHttp(https) => ConfigError(format!(
+                    "`http://{}` is plain HTTP to another computer; a search is asked over https, \
+                     or http on this computer",
+                    https.host()
+                )),
+                Refused::Malformed if !url.contains("://") => {
+                    ConfigError::of_url(&format!("https://{url}"))
+                }
+                Refused::Empty | Refused::Scheme(_) | Refused::Malformed => {
+                    ConfigError::of_url(&url)
+                }
+            })
         };
         // Two queries: the same site, and not the same page of it (what follows `#` is not sent).
         let (a, b) = (with("a")?, with("b")?);
@@ -398,7 +427,7 @@ impl ProviderSpec {
                 if !endpoint.is_loopback() {
                     return Err(ConfigError(format!(
                         "`{}` is not on this computer",
-                        endpoint.url()
+                        endpoint.authority()
                     )));
                 }
                 ProviderClass::LocalAi
@@ -1844,6 +1873,61 @@ mod tests {
         ] {
             let e = configured(&[(var, value)]).unwrap_err();
             assert!(e.0.starts_with(&format!("{var}: ")), "{e}");
+        }
+    }
+
+    #[test]
+    fn a_configuration_that_cannot_be_used_is_told_without_its_secrets() {
+        let search = |url: &str| (vars::SEARCH_URL, url.to_owned());
+        let local = |url: &str| (vars::LOCAL_URL, url.to_owned());
+        for ((var, url), why) in [
+            (
+                search("http://s.test/find?token=SECRET&q={q}"),
+                "`http://s.test` is plain HTTP",
+            ),
+            (
+                search("https://me:SECRET@s.test/find?q={q}"),
+                "a user name or password",
+            ),
+            (
+                search("me:SECRET@s.test/find?q={q}"),
+                "is not an http(s) URL",
+            ),
+            (
+                search("SECRET@s.test/find?q={q}"),
+                "a user name or password",
+            ),
+            (
+                search("https://s.test/find?token=SECRET&q=%s"),
+                "has `{q}` once",
+            ),
+            (search("https://s.test:0/SECRET?q={q}"), "has a bad port"),
+            (search("SECRET:{q}"), "is not an http(s) URL"),
+            (
+                search("https://{q}.s.test/SECRET"),
+                "goes in the path or the query",
+            ),
+            (
+                local("http://me:SECRET@127.0.0.1:1/v1"),
+                "a user name or password",
+            ),
+            (
+                local("http://ai.test:81/v1?key=SECRET"),
+                "`http://ai.test:81` is plain HTTP",
+            ),
+            (
+                local("https://ai.test:81/SECRET?key=SECRET"),
+                "`ai.test:81` is not on this",
+            ),
+            (local("127.0.0.1:1/v1?key=SECRET"), "is not an http(s) URL"),
+            (local("http://127.0.0.1:1/v1?key=SECRET\\"), "a backslash"),
+        ] {
+            let e = configured(&[(var, &url)]).unwrap_err().to_string();
+            assert!(
+                e.starts_with(&format!("{var}: ")) && e.contains(why),
+                "{url}: {e}"
+            );
+            assert!(!e.contains("SECRET"), "{e}");
         }
     }
 

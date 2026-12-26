@@ -1354,7 +1354,8 @@ gets no key.
 
 A variable that is empty counts as not there. One of those that begin with `RWEB_` that cannot be used ends
 the program before it opens a window, also in a smoke run: it prints which one it is, what is wrong with it
-and the usage, and exits with status 2 (`ProviderRegistry::configured`). A key that is missing, or cannot be
+and the usage, and exits with status 2 (`ProviderRegistry::configured`). Of an address it prints no more than
+which site it is of, as there can be a password or a key in the rest. A key that is missing, or cannot be
 one, ends nothing: that is said where its service would be asked. It is looked up there, and when the
 service is asked (`SecretLookup`, here `EnvSecrets`).
 
