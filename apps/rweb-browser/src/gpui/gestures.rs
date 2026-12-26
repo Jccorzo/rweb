@@ -78,6 +78,8 @@ enum Twice {
     Ground,
     /// The button that closes this tab.
     Close(TabKey),
+    /// The one that locks this square.
+    Lock(TabKey),
 }
 
 /// What is known of the pointer besides what it drags ([`StageDrag`]).
@@ -90,7 +92,7 @@ pub(super) struct Pointer {
     presses: u64,
     /// What was pressed last of what [`Twice`] names, and with which press.
     last: Option<(Twice, u64)>,
-    /// The press on the button that closes a tab came right after one on something else.
+    /// The press on a button that closes a tab, or locks a square, came right after one on something else.
     stray: bool,
     /// The tabs whose address is typed no more after the press under way, if that is beside it.
     leaves: Vec<TabKey>,
@@ -106,6 +108,12 @@ pub(super) struct Pointer {
 }
 
 impl Pointer {
+    /// Whether the press before the one under way was on a button that closes a tab.
+    fn closed_before(&self) -> bool {
+        self.last
+            .is_some_and(|(on, press)| matches!(on, Twice::Close(_)) && press + 1 == self.presses)
+    }
+
     /// How many presses in a row were on `on`, with the one under way, where the platform counts
     /// `count`. The one before may have been on something else, which was gone after it.
     fn clicks(&mut self, on: Twice, count: usize) -> usize {
@@ -354,12 +362,21 @@ impl BrowserWindow {
     /// The button that closes tab `id` was pressed.
     pub(super) fn close_pressed(&mut self, id: TabKey, event: &MouseDownEvent) {
         let count = event.click_count;
-        self.pointer.stray = self.pointer.clicks(Twice::Close(id), count) < count;
+        // Who clicks a third time and more does not do that by mistake.
+        let goes_on = count > 2 && self.pointer.closed_before();
+        self.pointer.stray = self.pointer.clicks(Twice::Close(id), count) < count && !goes_on;
     }
 
-    /// Whether `click` on that button closes the tab. The second of two clicks does not when the first was
-    /// on something else: that brought the button under the pointer.
-    pub(super) fn closes(&self, click: &ClickEvent) -> bool {
+    /// The button that locks square `id` was pressed.
+    pub(super) fn lock_pressed(&mut self, id: TabKey, event: &MouseDownEvent) {
+        let count = event.click_count;
+        self.pointer.stray = self.pointer.clicks(Twice::Lock(id), count) < count;
+    }
+
+    /// Whether `click` on one of these buttons is meant for that. The second of two clicks is not when the
+    /// first was on something else: that brought the button under the pointer. So a double click closes one
+    /// tab, and each click after it one more; and one that closes a square locks none, nor unlocks it.
+    pub(super) fn is_meant(&self, click: &ClickEvent) -> bool {
         click.is_keyboard() || !self.pointer.stray
     }
 
@@ -481,7 +498,7 @@ impl BrowserWindow {
     /// changed under the drag.
     fn drag_changed(&mut self, mv: Option<StageMove>, cx: &mut Context<Self>) {
         if let Some(mv) = mv {
-            let _ = self.apply_stage(mv, cx);
+            let _ = self.apply_dropped(mv, cx);
         }
         self.sync_overlays();
         cx.notify();
@@ -622,18 +639,19 @@ impl BrowserWindow {
     fn dragged_card(&self, id: TabKey, at: (f32, f32)) -> impl IntoElement + use<> {
         let tab = self.tabs.tab(id);
         let title = SharedString::from(tab.map(BrowserTab::title).unwrap_or_default());
+        let is_reached = tab.is_some_and(BrowserTab::is_reached);
         let badge = tab.and_then(BrowserTab::badge).map(|badge| {
             div()
                 .id("drag-badge")
                 .test_support()
-                .aria_label(badge.description())
+                .aria_label(badge.meaning(is_reached))
                 .flex_none()
                 .px(px(5.))
                 .rounded(px(5.))
                 .border_1()
                 .border_color(on_paper().line_strong)
                 .text_size(px(11.))
-                .child(badge.label())
+                .child(badge.shown(is_reached))
         });
         let card = div()
             .id("drag-card")

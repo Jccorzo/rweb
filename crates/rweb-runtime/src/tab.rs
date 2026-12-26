@@ -511,6 +511,9 @@ pub enum TabEvent {
     /// The navigation that failed with an answer that is not the tab's to show (see
     /// [`TabHandle::withdraw`]) is withdrawn.
     Withdraw,
+    /// The last data page is to show again, whatever is on its way or failed (see
+    /// [`TabHandle::show_last`]).
+    ShowLast,
     /// The tab is over its hard memory bound.
     OutOfMemory(TabError),
     /// The tab closes.
@@ -1090,6 +1093,28 @@ impl TabInstance {
                 },
                 TabEvent::Withdraw,
             ) => (self.back_to(last_good), Applied::Yes),
+            (
+                S::Fetching {
+                    last_good: Some(page),
+                    ..
+                }
+                | S::AwaitingInput {
+                    last_good: Some(page),
+                    ..
+                }
+                | S::AwaitingData {
+                    last_good: Some(page),
+                    ..
+                }
+                | S::Failed {
+                    last_good: Some(page),
+                    ..
+                },
+                TabEvent::ShowLast,
+            ) if self.pages.contains_key(&page) => {
+                self.pending_target = None;
+                (S::Ready { page }, Applied::Yes)
+            }
             (_, TabEvent::OutOfMemory(error)) => {
                 self.pages.clear();
                 for e in &mut self.history {
@@ -1572,6 +1597,15 @@ impl TabHandle {
         let applied = self.borrow_mut().apply(TabEvent::Withdraw) == Applied::Yes;
         self.settle();
         applied
+    }
+
+    /// Shows the last data page again, without a request, whatever load is on its way or failed: for an
+    /// embedder with a history of its own that goes back to it. The tab's own history is at that page all
+    /// along. A tab without one is left as it is. Returns whether a data page shows without anything over it.
+    pub fn show_last(&self) -> bool {
+        self.borrow_mut().apply(TabEvent::ShowLast);
+        self.settle();
+        matches!(self.borrow().state(), TabState::Ready { .. })
     }
 
     /// Closes the tab: its pages, grants and prompts go, and its GPU account closes.

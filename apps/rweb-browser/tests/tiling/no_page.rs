@@ -316,9 +316,18 @@ async fn a_load_that_is_sent_to_another_site_waits_for_that(cx: &mut TestAppCont
     pass(&h, cx, 8_000);
     assert_eq!(says(&h, cx, tab), "localhost:4000 has not answered yet.");
     assert_eq!(buttons(&h, cx, tab), ["page-stop"]);
+    // What the header says is what one goes on from there.
+    h.press(cx, "secondary-l", 1);
+    let field = field_with_focus(&h, cx);
+    assert_eq!(in_field(&h, cx, &field).0, to);
+    h.press(cx, "escape", 1);
     pipe.push(b"");
     cx.run_until_parked();
     assert_eq!(says(&h, cx, tab), "Loading…");
+    // And what was stopped is the load of that.
+    h.update(cx, |w, cx| w.stop(cx));
+    let stopped = told(&h, cx, tab, "page-error").expect("what was stopped");
+    assert!(stopped.contains("localhost:4000/o"), "{stopped}");
 }
 
 #[gpui_kit::test]

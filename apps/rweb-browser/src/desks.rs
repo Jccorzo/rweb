@@ -1413,6 +1413,20 @@ impl Desks {
         Ok(effects)
     }
 
+    /// Takes desk `desk` away, with the tabs it has, one that was added and is not in front; its tabs. The desks
+    /// after it move up. `None`, and nothing changes, for any other.
+    pub fn remove(&mut self, desk: usize) -> Option<Vec<TabKey>> {
+        let is_added = (DEFAULT_DESKS..self.desks.len()).contains(&desk);
+        if !is_added || desk == self.current {
+            return None;
+        }
+        let gone = self.desks.remove(desk);
+        if self.current > desk {
+            self.current -= 1;
+        }
+        Some(gone.tabs().collect())
+    }
+
     fn current_mut(&mut self) -> &mut Desk {
         &mut self.desks[self.current]
     }

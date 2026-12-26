@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 
 use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
+use rweb_browser::address::Security;
 use rweb_browser::devtools::Snapshot;
 use rweb_browser::embedder::BrowserEmbedder;
 use rweb_browser::guest::{FramePhase, GuestPhase, GuestStep, TakenBy, Takeover};
@@ -34,6 +35,7 @@ use rweb_browser::net::ThreadedFetcher;
 use rweb_browser::page::PageFrame;
 use rweb_browser::tab::PageOutput;
 use rweb_browser::tab::{BrowserTab, LoadState, Nav, PageView, Producer, Tasks};
+use rweb_browser::urlbar::Label;
 use rweb_guest::WasmtimeEngine;
 use rweb_runtime::RuntimeLimits;
 use rweb_runtime::ahead::AheadLimits;
@@ -97,6 +99,8 @@ enum ModuleAnswer {
     Corrupt,
     /// `404` to the first module request, the module to the others.
     NotFoundFirst,
+    /// The head of an answer, and then the connection breaks.
+    Broken,
 }
 
 /// A door the server's answers wait at until the test opens it.
@@ -376,6 +380,14 @@ impl Served {
                                 .status(404)
                                 .body(axum::body::Body::empty())
                                 .unwrap()),
+                            (true, ModuleAnswer::Broken) => {
+                                let (sends, body) = tokio::sync::mpsc::channel(1);
+                                let broken = std::io::Error::other("broken");
+                                let _ = sends.try_send(Err(axum::Error::new(broken)));
+                                Ok(hyper::Response::new(axum::body::Body::from_stream(Rest(
+                                    body,
+                                ))))
+                            }
                             (true, ModuleAnswer::Corrupt) => {
                                 let response = router.oneshot(req).await?;
                                 let (parts, body) = response.into_parts();
@@ -1005,6 +1017,30 @@ fn a_module_that_cannot_be_fetched_leaves_the_first_frame_not_interactive() {
     reload_runs(&served, &mut t);
 }
 
+/// The page is here, and came as its address says: only its program did not. So the header says nothing of a
+/// page that was not loaded, or not again.
+#[test]
+fn a_page_whose_module_did_not_come_is_not_one_that_did_not() {
+    let served = Served::start(orders_server());
+    served.answer(ModuleAnswer::Broken);
+    let mut t = tab();
+    open(&mut t, &served, ACTIONS);
+    let phase = t.guest_phase();
+    let is_request = |step| matches!(step, GuestStep::Request(_));
+    assert!(
+        matches!(phase, Some(GuestPhase::Failed { step, .. }) if is_request(step)),
+        "{phase:?}"
+    );
+    assert_eq!(t.frame_phase(), Some(FramePhase::Inert));
+    let came = Label::Connection {
+        security: Security::LoopbackHttp,
+        came: true,
+    };
+    assert_eq!(t.label(), Some(came));
+    reload_runs(&served, &mut t);
+    assert_eq!(t.label(), Some(came));
+}
+
 #[test]
 fn a_module_whose_bytes_do_not_verify_leaves_the_first_frame_not_interactive() {
     let served = Served::start(orders_server());
@@ -1514,15 +1550,9 @@ fn load_fails_after_the_announcement(served: &Served, rest: StreamRest, gated: b
             "{rest:?}: the guest is still on its way: {:?}",
             t.guest_progress()
         );
-        // The notice line says it in the browser's words: what the server has to say of it is for the
-        // page area and for devtools.
-        let said = error.split(": the loader failed").next().unwrap();
-        let notice = t.notice();
-        assert!(
-            notice.is_some_and(|row| row.contains(said) && !row.contains("the loader")),
-            "{rest:?}: {notice:?}, the tab's error: {error}"
-        );
-        assert_eq!(t.trouble(), Some("Not loaded"), "{rest:?}");
+        // The page area says it, and nothing beside it does: the header has two words for it.
+        assert_eq!(t.notice(), None, "{rest:?}: {error}");
+        assert_eq!(t.label(), Some(Label::Failed("Not loaded")), "{rest:?}");
         assert!(
             producer_line(t).contains(&error),
             "{rest:?}: devtools: {:?}, the tab's error: {error}",

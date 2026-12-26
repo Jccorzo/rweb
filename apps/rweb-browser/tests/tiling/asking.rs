@@ -1253,6 +1253,15 @@ async fn the_header_of_a_conversation_names_its_service_and_its_question(cx: &mu
         assert!(s.find("question").visible() && s.try_find("ask-again").is_none());
         assert!(s.within("page").try_find("question").is_none());
     });
+    // It is of the browser's own ground in both looks, and not of the page's paper: its text is for that.
+    rest(&h, cx);
+    for (look, ground) in [(Look::Light, 0xffffff), (Look::Dark, 0x101013)] {
+        h.update(cx, |w, cx| w.set_look(look, cx));
+        drawn(&h, cx);
+        let footer = in_square(&h, cx, tab, |s, _| s.find("footer").bounds());
+        let grounds = h.frame(cx, |w, _| super::bar::grounds(w, footer));
+        assert_eq!(grounds, [gpui_kit::rgb(ground).into()], "{look:?}");
+    }
 }
 
 #[gpui_kit::test]
@@ -1782,8 +1791,18 @@ fn chip(h: &Harness, cx: &mut TestAppContext, reader: TabKey, square: TabKey) ->
     })
 }
 
-/// Clicks that chip.
+/// Clicks that chip, for which the row of them is scrolled where it has to be.
 fn click_chip(h: &Harness, cx: &mut TestAppContext, reader: TabKey, square: TabKey) {
+    in_square(h, cx, reader, |s, cx| {
+        let row = s.find("chips").bounds();
+        let chip = s.find(("chip", square)).bounds();
+        let is_beyond = (chip.right() - row.right()).max(px(0.));
+        let by = point(-is_beyond.min(chip.left() - row.left()), px(0.));
+        if is_beyond > px(0.) {
+            s.scroll("chips", ScrollDelta::Pixels(by), cx);
+        }
+    });
+    drawn(h, cx);
     in_square(h, cx, reader, |s, cx| s.click(("chip", square), cx));
     drawn(h, cx);
 }
@@ -1844,9 +1863,8 @@ async fn nothing_of_a_page_goes_over_the_internet_unless_its_chip_was_pressed(
     let bank = document(&h, cx, &server, "/bank", &["Balance 4711 EUR"]).await;
     let hats = document(&h, cx, &server, "/hats", &["A felt hat"]).await;
     let tab = talk(&h, cx, ProviderId::ChatGpt);
-    let host = ORIGIN.trim_start_matches("http://");
-    let off = |path: &str| Some(format!("Does not go along: {host}{path}"));
-    let on = |path: &str| Some(format!("Goes along: {host}{path}"));
+    let off = |path: &str| Some(format!("Does not go along: {}", called(path)));
+    let on = |path: &str| Some(format!("Goes along: {}", called(path)));
     assert_eq!(chip(&h, cx, tab, bank), off("/bank"));
     assert_eq!(chip(&h, cx, tab, hats), off("/hats"));
     let line = label(&h, cx, tab, "question-goes");
@@ -1885,6 +1903,7 @@ async fn nothing_of_a_page_goes_over_the_internet_unless_its_chip_was_pressed(
     let sent = asks(&h, cx, &service, tab, "And now?", "Nothing.").await;
     assert!(!sent.contains("A long coat"), "{sent}");
     // It is said that the service has the other one still.
+    let host = ORIGIN.trim_start_matches("http://");
     let had = format!("ChatGPT has the text of {host}/hats from before, and gets it again.");
     assert_eq!(label(&h, cx, tab, "question-had"), Some(had));
 }
@@ -1896,8 +1915,7 @@ async fn a_lock_takes_a_page_out_that_was_picked(cx: &mut TestAppContext) {
     resize(&h, cx, 1400., 900.);
     let bank = document(&h, cx, &server, "/bank", &["Balance 4711 EUR"]).await;
     let tab = talk(&h, cx, ProviderId::ChatGpt);
-    let host = ORIGIN.trim_start_matches("http://");
-    let says = |what: &str| Some(format!("{what}: {host}/bank"));
+    let says = |what: &str| Some(format!("{what}: {}", called("/bank")));
     let lock = StageMove::ToggleLock(bank);
     let has_no_page = |sent: &str| assert!(!sent.contains("4711") && !sent.contains("bank"));
     click_chip(&h, cx, tab, bank);
@@ -1935,6 +1953,7 @@ async fn a_lock_takes_a_page_out_that_was_picked(cx: &mut TestAppContext) {
     assert_eq!(label(&h, cx, tab, "question-had"), None, "it goes along");
     stage(&h, cx, lock);
     assert_eq!(chip(&h, cx, tab, bank), says("Locked, but ChatGPT has it"));
+    let host = ORIGIN.trim_start_matches("http://");
     let had = format!("ChatGPT has the text of {host}/bank from before, and gets it again.");
     assert_eq!(label(&h, cx, tab, "question-had"), Some(had));
     click_row(&h, cx, tab, "start-another");
@@ -1954,13 +1973,11 @@ async fn a_chip_leaves_a_square_out(cx: &mut TestAppContext) {
     let bank = document(&h, cx, &server, "/bank", &["Balance 4711 EUR"]).await;
     let hats = document(&h, cx, &server, "/hats", &["A felt hat"]).await;
     let first = talk(&h, cx, ProviderId::ChatGpt);
-    let host = ORIGIN.trim_start_matches("http://");
-    let of = |path: &str| format!("{host}{path}");
     let says = |h: &Harness, cx: &mut TestAppContext, tab, what: &str| {
         assert_eq!(goes(h, cx, tab), what);
     };
     // Each square beside it has one, which says what goes.
-    let along = |path: &str| Some(format!("Goes along: {}", of(path)));
+    let along = |path: &str| Some(format!("Goes along: {}", called(path)));
     assert_eq!(chip(&h, cx, first, bank), along("/bank"));
     assert_eq!(chip(&h, cx, first, hats), along("/hats"));
     assert_eq!(chip(&h, cx, first, first), None);
@@ -1972,7 +1989,7 @@ async fn a_chip_leaves_a_square_out(cx: &mut TestAppContext) {
     ask(&h, cx, "How much?");
     says(&h, cx, first, missing);
     click_chip(&h, cx, first, bank);
-    let left_out = Some(format!("Does not go along: {}", of("/bank")));
+    let left_out = Some(format!("Does not go along: {}", called("/bank")));
     assert_eq!(chip(&h, cx, first, bank), left_out);
     says(&h, cx, first, "Nothing goes to ChatGPT now");
     keys.0.set(true);
@@ -2078,11 +2095,10 @@ async fn a_square_with_nothing_to_read_says_so(cx: &mut TestAppContext) {
     stage(&h, cx, StageMove::Open { beside: None });
     let blank = active(&h, cx);
     let tab = talk_in_another(&h, cx, ProviderId::Local);
-    let host = ORIGIN.trim_start_matches("http://");
     let nothing = |of: &str| Some(format!("No text to go along: {of}"));
     assert_eq!(chip(&h, cx, tab, blank), nothing("New tab"));
     // Of this one it is not known until it was read.
-    let of_page = format!("{host}/empty");
+    let of_page = called("/empty");
     assert_eq!(
         chip(&h, cx, tab, empty),
         Some(format!("Goes along: {of_page}"))
@@ -2102,13 +2118,75 @@ async fn a_square_with_nothing_to_read_says_so(cx: &mut TestAppContext) {
         });
     });
     shows(&h, cx, empty, "A felt hat").await;
-    let of_page = format!("{host}/hats");
+    let of_page = called("/hats");
     assert_eq!(
         chip(&h, cx, tab, empty),
         Some(format!("Goes along: {of_page}"))
     );
     let sent = asks(&h, cx, &service, tab, "And now?", "A hat.").await;
     assert!(sent.contains("A felt hat"), "{sent}");
+}
+
+/// What a chip calls the page at `path` that has no title of its own.
+fn called(path: &str) -> String {
+    let host = ORIGIN.trim_start_matches("http://");
+    format!("{}, {host}", path.trim_start_matches('/'))
+}
+
+/// A page can call itself anything, and two can say the same. The chips of both say whose they are and which is
+/// which, however narrow the conversation is.
+#[gpui_kit::test]
+async fn a_chip_says_which_page_it_is(cx: &mut TestAppContext) {
+    let (service, server) = (Service::start(), scripted::Server::default());
+    let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
+    resize(&h, cx, 1400., 900.);
+    let long = "Orders of a shop that has a very long name, of this year and of the year before";
+    let mut pages = Vec::new();
+    for (path, title) in [
+        ("/orders/1", long),
+        ("/orders/2", long),
+        ("/x", "42 · bank.test"),
+    ] {
+        let page = Document::new()
+            .title(title)
+            .block(DocBlock::text("A felt hat"));
+        let page = scripted::data_page(path, &rweb::data::PageData::Document(page));
+        server.answer(path, scripted::Answer::frames(&page));
+        pages.push(match pages.is_empty() {
+            true => {
+                go(&h, cx, path);
+                h.ready(cx).await;
+                active(&h, cx)
+            }
+            false => beside(&h, cx, path).await,
+        });
+    }
+    let tab = talk(&h, cx, ProviderId::ChatGpt);
+    let host = ORIGIN.trim_start_matches("http://");
+    for width in [1400., 900., 440.] {
+        resize(&h, cx, width, 900.);
+        let names = [
+            format!("{long} · 1"),
+            format!("{long} · 2"),
+            "42 · bank.test".to_owned(),
+        ];
+        for (page, name) in pages.iter().zip(names) {
+            let says = Some(format!("Goes along: {name}, {host}"));
+            if !h.update(cx, |w, _| w.tabs().desks().is_on_screen(*page)) {
+                continue;
+            }
+            assert_eq!(chip(&h, cx, tab, *page), says, "{width}");
+            let (all, title, of) = in_square(&h, cx, tab, |s, _| {
+                let all = s.find(("chip", *page)).bounds();
+                let chip = s.within(("chip", *page));
+                let title = chip.find("chip-title").bounds();
+                (all, title, chip.find("chip-host").bounds())
+            });
+            assert!(title.size.width > px(30.), "{width}: {title:?}");
+            assert!(of.size.width > px(40.), "{width}: {of:?}");
+            assert!(of.right() <= all.right(), "{width}: {of:?} in {all:?}");
+        }
+    }
 }
 
 /// Opens an empty conversation with `service` in a square of its own, also beside a blank one.
@@ -2144,7 +2222,7 @@ async fn the_field_of_a_question_can_be_reached_in_the_smallest_square(cx: &mut 
     assert!(row.bottom() <= field.top(), "{row:?} {field:?}");
     for chip in &all {
         assert_eq!((chip.top(), chip.bottom()), (row.top(), row.bottom()));
-        assert!(chip.right() <= row.right() && chip.size.width <= px(180.));
+        assert!(chip.right() <= row.right() && chip.size.width <= px(260.));
     }
     // The last one is off, so that the keyboard can be told from what goes by its border.
     click_chip(&h, cx, tab, pages[2]);
@@ -3159,9 +3237,10 @@ async fn what_an_address_asks_for_goes_to_no_service(cx: &mut TestAppContext) {
     let h = window_with(cx, &server, service.registry(), Rc::new(Keys));
     let says = ["Above.", "A felt hat costs 12"];
     let article = document(&h, cx, &server, "/article?token=T0KEN", &says).await;
-    // The chip is the user's own, and says it.
+    // Nor does its chip say it.
     let first = talk(&h, cx, ProviderId::Local);
-    assert!(chip(&h, cx, first, article).unwrap().contains("T0KEN"));
+    let says = Some(format!("Goes along: {}", called("/article")));
+    assert_eq!(chip(&h, cx, first, article), says);
     // In a question with what is on screen, one about a selection of it, one that waited, and a search.
     asks(
         &h,
@@ -3308,10 +3387,13 @@ async fn a_double_click_stops_or_asks_again_once(cx: &mut TestAppContext) {
     for (stop, again) in [("stop-answer", "ask-again"), ("stop", "reload")] {
         let was = click_on(&h, cx, tab, stop, 1);
         assert!(!answering(&h, cx, tab), "{stop}");
-        // The one that asks again is there now, and the second press is upon it.
+        // In the header the one that asks again is there now, and the second press is upon it.
         let is = in_square(&h, cx, tab, |s, _| s.find(again).bounds());
-        assert!(is.contains(&was), "{again} takes the place of {stop}");
+        assert_eq!(is.contains(&was), stop == "stop", "{again}");
         let asked = service.asked().len();
+        h.frame(cx, |w, cx| click_at(w, was, 2, cx));
+        drawn(&h, cx);
+        assert!(!answering(&h, cx, tab), "where {stop} was");
         click_on(&h, cx, tab, again, 2);
         assert!(!answering(&h, cx, tab), "{again}");
         // The other way round it does not stop what the first press asked.
@@ -4320,6 +4402,9 @@ async fn a_double_click_on_a_passage_picks_no_page(cx: &mut TestAppContext) {
     assert!(waits(&h, cx, tab).is_some() && is_off(&h, cx));
     let of_passage = in_square(&h, cx, tab, |s, _| s.find("chip-passage").bounds());
     let at = point(of_passage.left() + px(20.), of_passage.center().y);
+    // Nor does the second click of one that began on what was there before it take it out.
+    h.frame(cx, |w, cx| click_at(w, at, 2, cx));
+    assert!(waits(&h, cx, tab).is_some());
     double_click_at(&h, cx, at);
     assert_eq!(waits(&h, cx, tab), None);
     let of_page = in_square(&h, cx, tab, |s, _| s.find(("chip", page)).bounds());
@@ -4717,10 +4802,15 @@ async fn a_chip_stays_under_the_pointer_that_presses_it(cx: &mut TestAppContext)
     }
 }
 
-/// Whether line `id` below the field of `tab` shows whole. It shows whole or not at all.
+/// Whether line `id` about the conversation in `tab` shows whole. It shows whole or not at all.
 fn shows_whole(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static str) -> bool {
+    // The row on the last answer is over the field.
+    let room = match id {
+        "answer-stands" => "footer",
+        _ => "question-lines",
+    };
     let (line, room) = in_square(h, cx, tab, |s, _| {
-        (s.find(id).bounds(), s.find("question-lines").bounds())
+        (s.find(id).bounds(), s.find(room).bounds())
     });
     let shown = line.intersect(&room);
     let shows = shown.size.width > px(0.) && shown.size.height > px(0.);
@@ -4728,8 +4818,8 @@ fn shows_whole(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'static s
     shows
 }
 
-/// In a low square the lines below the field go one by one, the last first, and the one on who gets what
-/// after all others; then the chips do. The field is there in any.
+/// In a low square the row on the last answer goes, then the lines below the field one by one, the last first,
+/// and the one on who gets what after all others; then the chips do. The field is there in any.
 #[gpui_kit::test]
 async fn what_is_below_the_field_shows_whole_or_not_at_all(cx: &mut TestAppContext) {
     let (service, server) = (Service::start(), scripted::Server::default());

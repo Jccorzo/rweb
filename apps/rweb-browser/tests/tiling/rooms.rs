@@ -171,7 +171,7 @@ async fn the_drawer_leaves_the_toolbar_and_the_prompt_of_a_page_in_sight(cx: &mu
             h.frame(cx, |w, _| {
                 let find = w.try_find("find-bar").map(|f| f.bounds().size.height);
                 assert_eq!(find, row.then_some(px(36.)));
-                for id in ["url", "lock", "prompt", "prompt-allow-page"] {
+                for id in ["url", "prompt", "prompt-allow-page"] {
                     let found = w.find(id);
                     assert!(found.visible(), "{id} in a window {height} high");
                     let drawer = w.find("devtools").bounds();
@@ -196,4 +196,51 @@ async fn the_drawer_leaves_the_toolbar_and_the_prompt_of_a_page_in_sight(cx: &mu
             });
         }
     }
+}
+
+/// Its first row says which page all of it is about, and closes it.
+#[gpui_kit::test]
+async fn the_drawer_has_three_columns_where_there_is_room_for_them(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, _) = squares(cx, &server, &["/tall"]).await;
+    drawer(&h, cx);
+    let lists = |h: &Harness, cx: &mut TestAppContext| {
+        drawn(h, cx);
+        h.frame(cx, |w, _| {
+            let ids = ["devtools-stats", "devtools-network", "devtools-console"];
+            ids.map(|id| w.find(id).bounds())
+        })
+    };
+    let [page, network, console] = lists(&h, cx);
+    assert!(page.top() == network.top() && network.top() == console.top());
+    assert!(page.right() < network.left() && network.right() < console.left());
+    let widths = [page, network, console].map(|list| f32::from(list.size.width));
+    assert!(
+        widths.iter().all(|w| (w - widths[0]).abs() < 1.),
+        "{widths:?}"
+    );
+    h.frame(cx, |w, _| {
+        let drawer = w.find("devtools").bounds();
+        let (host, path) = (
+            w.find("devtools-host").bounds(),
+            w.find("devtools-path").bounds(),
+        );
+        let close = w.find("devtools-close").bounds();
+        assert!(host.right() <= path.left() && path.right() < close.left());
+        assert!(close.bottom() - drawer.top() <= px(29.) && page.top() - drawer.top() >= px(28.));
+        // A list with nothing in it says so.
+        let cookies = w
+            .find("devtools-cookies")
+            .label()
+            .unwrap_or_default()
+            .to_owned();
+        assert_eq!(cookies, "Cookies\nNone");
+    });
+    // In a narrow window they are below each other.
+    resize(&h, cx, 739., 700.);
+    let [page, network, console] = lists(&h, cx);
+    assert!(page.bottom() < network.top() && network.bottom() < console.top());
+    assert!(page.left() == network.left() && network.left() == console.left());
+    h.frame(cx, |w, cx| w.click("devtools-close", cx));
+    h.frame(cx, |w, _| assert!(w.try_find("devtools").is_none()));
 }

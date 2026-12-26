@@ -39,8 +39,8 @@ use crate::tab::Slot;
 use crate::web::TabKey;
 
 /// How far below the top of a square what is said of its page is shown, in pixels: below the badge in its
-/// header.
-const BELOW_HEADER_PX: f32 = super::theme::HEADER_PX + MARGIN_PX;
+/// header. Of one with a frame that is within.
+const BELOW_HEADER_PX: f32 = super::theme::HEADER_PX + 4.0;
 
 /// How far an overlay is from the left edge of its square, and from an edge of the window that it would
 /// go over, in pixels.
@@ -571,6 +571,10 @@ impl BrowserWindow {
         window: &Window,
     ) -> Option<AnyElement> {
         let square = self.square_rect(id, window)?;
+        let frame = match self.has_frames() {
+            true => crate::bsp::TILE_BORDER_PX,
+            false => 0.0,
+        };
         let all = window_rect(window);
         let inside = |room: f32| (room - 2.0 * MARGIN_PX).max(0.0);
         let right_of_it = inside(all.x + all.w - square.x).clamp(LEAST_PX, MOST_PX);
@@ -581,7 +585,7 @@ impl BrowserWindow {
             anchored()
                 .position(point(
                     px(square.x + MARGIN_PX),
-                    px(square.y + BELOW_HEADER_PX),
+                    px(square.y + frame + BELOW_HEADER_PX),
                 ))
                 .snap_to_window_with_margin(px(MARGIN_PX))
                 .child(panel)

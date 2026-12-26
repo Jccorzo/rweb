@@ -196,10 +196,7 @@ fn html_the_policy_blocks_is_never_shown_and_its_body_never_asked_for() {
         ),
         "{state:?}"
     );
-    assert!(matches!(
-        UrlBar::of(tab.typing(), &state),
-        UrlBar::Failed { error } if error.contains("does not allow HTML pages")
-    ));
+    assert_eq!(UrlBar::of(tab.typing(), &state), UrlBar::Failed);
     // A reload decides again (and is blocked again).
     let state = visit(&mut tab, BrowserTab::reload);
     assert!(matches!(state, LoadState::Blocked { .. }), "{state:?}");
@@ -272,6 +269,14 @@ fn html_the_policy_sends_outside_leaves_the_tab_where_it_was() {
     assert!(other.seen().is_empty());
     assert_eq!(tab.history().entries().len(), 1);
     assert_eq!(title(&mut tab), "Home");
+
+    // An empty tab that was led there on the way out is as empty as before.
+    app.answer("/signin", Reply::redirect(302, &other.url("/form")));
+    let mut empty = b.tab();
+    visit(&mut empty, |t| t.submit(&app.url("/signin")));
+    assert_eq!(b.opened_outside(), [other.url("/form")]);
+    assert!(empty.is_empty() && empty.asked().is_none());
+    assert_eq!(empty.title(), "New tab");
 
     // Typed, it is asked for frames, which it serves.
     visit(&mut tab, |t| t.submit(&other.url("/")));
@@ -355,10 +360,7 @@ fn without_a_web_view_an_html_page_says_this_build_cannot_show_it() {
         ),
         "{state:?}"
     );
-    assert!(matches!(
-        UrlBar::of(tab.typing(), &state),
-        UrlBar::Failed { error } if error.contains("no web view")
-    ));
+    assert_eq!(UrlBar::of(tab.typing(), &state), UrlBar::Failed);
     assert!(matches!(tab.slot(), Slot::Blocked { .. }));
     assert_eq!(site.seen_at("/doc").len(), 1);
 }
@@ -395,6 +397,30 @@ fn a_redirect_to_another_origin_goes_there_as_a_cross_site_navigation() {
     // Reloaded, it is the user's navigation: same-site.
     visit(&mut tab, BrowserTab::reload);
     assert!(other.seen_at("/land")[1].has_cookie("strict"));
+}
+
+/// A page chooses where its links and its redirects lead, and no name in the DNS is as long as this one: nobody
+/// is asked about it.
+#[test]
+fn a_host_that_is_longer_than_a_name_can_be_is_gone_to_by_no_way() {
+    let site = Site::start("127.0.0.1");
+    let long = format!("https://{}.test/", "a".repeat(64));
+    site.answer("/here", page("/here", "Here"));
+    site.answer("/away", Reply::redirect(302, &long));
+    let factory = ScriptedFactory::new();
+    let browser = Browser::scripted(&factory);
+    let mut tab = browser.tab();
+    visit(&mut tab, |t| t.submit(&site.url("/here")));
+    assert!(tab.follow_link(&long).is_err());
+    assert!(tab.submit(&long).is_none());
+    assert_eq!(title(&mut tab), "Here");
+    let state = visit(&mut tab, |t| t.submit(&site.url("/away")));
+    assert!(
+        matches!(state, LoadState::Failed { .. } | LoadState::Blocked { .. }),
+        "{state:?}"
+    );
+    assert_eq!(tab.address().unwrap().url(), site.url("/away"));
+    assert!(factory.last().is_none(), "and no web view was made for it");
 }
 
 /// The entry stays where the user went, for loading it again; what went wrong is about where that led.

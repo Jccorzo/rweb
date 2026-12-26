@@ -290,7 +290,7 @@ async fn an_address_is_typed_on_wherever_a_key_or_a_command_went_meanwhile(
     }
     // Tab goes on over the buttons beside it into the page: there the user does something else.
     types_an_address(&h, cx, two);
-    h.press(cx, "tab", 3);
+    h.press(cx, "tab", 4);
     assert!(typing(&h, cx, two));
     h.press(cx, "tab", 1);
     assert!(focused(&h, cx, two, "first") && !typing(&h, cx, two));

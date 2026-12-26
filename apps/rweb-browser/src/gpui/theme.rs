@@ -17,6 +17,7 @@ use gpui_kit::{
 };
 
 use crate::bsp::TILE_BORDER_PX;
+use crate::header::{BUTTON_PX, INSET_PX};
 
 /// How high the bar is while it is above or below the stage, in pixels.
 pub(super) const BAR_PX: f32 = 40.0;
@@ -39,6 +40,12 @@ pub(super) const DEVTOOLS_PX: f32 = 300.0;
 
 /// How wide the column of a document's text is at most, in pixels.
 pub(super) const TEXT_COLUMN_PX: i64 = 820;
+
+/// How far what is in one of the browser's rows is from its sides, how large its text is, and how high a button
+/// with a word on it, in pixels.
+pub(super) const ROW_INSET_PX: f32 = INSET_PX;
+pub(super) const ROW_TEXT_PX: f32 = 12.0;
+pub(super) const WORD_BUTTON_PX: f32 = 24.0;
 
 /// How large the text of a page is that says nothing of it, in pixels.
 pub(super) const PAGE_TEXT_PX: f32 = 14.0;
@@ -75,8 +82,10 @@ impl Look {
                 dots: rgba(0xffff_ff14),
                 chrome: rgba(0x1010_13ff),
                 raised: rgba(0x1919_1eff),
+                header: rgba(0x1010_13ff),
                 line: rgba(0xffff_ff1f),
                 line_strong: rgba(0xffff_ff61),
+                active: rgba(0xffff_ff99),
                 text: rgba(0xfafa_faff),
                 faint: rgba(0xfafa_faa6),
                 secure: rgba(0x7ddc_9aff),
@@ -87,8 +96,10 @@ impl Look {
                 dots: rgba(0x0909_0b1f),
                 chrome: rgba(0xffff_ffff),
                 raised: rgba(0xf0f0_f4ff),
+                header: rgba(0xf0f0_f4ff),
                 line: rgba(0x0909_0b21),
-                line_strong: rgba(0x0909_0b61),
+                line_strong: rgba(0x0909_0b80),
+                active: rgba(0x0909_0b8c),
                 text: rgba(0x0909_0bff),
                 faint: rgba(0x0909_0ba6),
                 secure: rgba(0x166b_33ff),
@@ -108,12 +119,17 @@ pub(super) struct Colors {
     pub dots: Rgba,
     /// The ground of the bar and of the browser's rows.
     pub chrome: Rgba,
+    /// The ground of the header of a square.
+    pub header: Rgba,
     /// What stands out from it: a prompt, a popover, what the pointer is on.
     pub raised: Rgba,
     /// A hairline.
     pub line: Rgba,
-    /// The line around what is active, or asks for something.
+    /// The line around what can be pressed or asks for something, and below a header.
     pub line_strong: Rgba,
+    /// The frame of the active square. That of any other is a hairline, and that of the one whose tab the pointer
+    /// or the keyboard is on has the colour of the text.
+    pub active: Rgba,
     /// Text.
     pub text: Rgba,
     /// Text that matters less.
@@ -123,6 +139,19 @@ pub(super) struct Colors {
     /// What went wrong.
     pub error: Rgba,
 }
+
+/// Has the text fields and checkboxes of the component library, which are on paper in both looks, have edges that
+/// can be seen there: the library's own are close to the colour of paper.
+pub(super) fn fields(cx: &mut App) {
+    gpui_kit::component::Theme::update(cx, |theme| {
+        theme.input = rgba(FIELD).into();
+        theme.ring = rgba(FIELD_WITH_FOCUS).into();
+    });
+}
+
+/// The edge of a text field and of a checkbox, and of one with the focus.
+const FIELD: u32 = 0x8080_80ff;
+const FIELD_WITH_FOCUS: u32 = 0x7373_73ff;
 
 /// Makes `element` a button of the browser's: it is reached with Tab after everything in the pages, shows
 /// when the keyboard brought the focus to it, and leaves the focus where it is when it is pressed,
@@ -203,7 +232,6 @@ fn button(
     of_chrome(button.aria_label(label.into()), colors)
         .flex_none()
         .rounded(px(5.))
-        .hover(move |s| s.bg(colors.line))
 }
 
 /// The button `id` of the browser's that shows `text`, and is `label` to who cannot see it.
@@ -214,9 +242,28 @@ pub(super) fn chrome_button(
     colors: Colors,
 ) -> impl StatefulInteractiveElement + Styled + ParentElement + IntoElement {
     button(id, label, colors)
+        .hover(move |s| s.bg(colors.line))
         .px(px(7.))
         .py(px(1.))
         .child(text.into())
+}
+
+/// The button `id` of the browser's that answers something, or does something about what the row it is in says:
+/// with an outline, so that it is told from that.
+pub(super) fn word_button(
+    id: impl Into<ElementId>,
+    text: &'static str,
+    colors: Colors,
+) -> impl StatefulInteractiveElement + Styled + ParentElement + IntoElement {
+    button(id, text, colors)
+        .hover(move |s| s.bg(colors.line))
+        .h(px(WORD_BUTTON_PX))
+        .px(px(8.))
+        .flex()
+        .items_center()
+        .text_size(px(ROW_TEXT_PX))
+        .border_color(colors.line_strong)
+        .child(text)
 }
 
 /// The button `id` of the browser's that shows one sign, a character or an [`icon`], in the middle of a
@@ -227,8 +274,18 @@ pub(super) fn sign_button(
     label: impl Into<SharedString>,
     colors: Colors,
 ) -> impl StatefulInteractiveElement + Styled + ParentElement + IntoElement {
+    plain_sign(id, sign, label, colors).hover(move |s| s.bg(colors.line))
+}
+
+/// The same that looks as before with the pointer on it: whoever has it says what else it does then.
+pub(super) fn plain_sign(
+    id: impl Into<ElementId>,
+    sign: impl IntoElement,
+    label: impl Into<SharedString>,
+    colors: Colors,
+) -> impl StatefulInteractiveElement + Styled + ParentElement + IntoElement {
     button(id, label, colors)
-        .size(px(24.))
+        .size(px(BUTTON_PX))
         .flex()
         .items_center()
         .justify_center()
@@ -314,4 +371,72 @@ fn paint_shield(bounds: Bounds<Pixels>, filled: bool, color: Hsla, window: &mut 
         false => outline(at, color, BorderStyle::Solid),
     };
     window.paint_quad(shield.corner_radii(corners));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `color` as it is seen on `ground`.
+    fn over(color: Rgba, ground: Rgba) -> Rgba {
+        let mix = |c: f32, g: f32| c * color.a + g * (1. - color.a);
+        Rgba {
+            r: mix(color.r, ground.r),
+            g: mix(color.g, ground.g),
+            b: mix(color.b, ground.b),
+            a: 1.,
+        }
+    }
+
+    /// How far two colours are apart to the eye, as the guidelines for the web's contents have it: 3 is the least
+    /// for what has to be made out, 4.5 for text.
+    fn contrast(a: Rgba, b: Rgba) -> f32 {
+        let light = |c: Rgba| {
+            let part = |c: f32| match c {
+                c if c <= 0.04045 => c / 12.92,
+                c => ((c + 0.055) / 1.055).powf(2.4),
+            };
+            0.2126 * part(c.r) + 0.7152 * part(c.g) + 0.0722 * part(c.b) + 0.05
+        };
+        let (a, b) = (light(a), light(b));
+        a.max(b) / a.min(b)
+    }
+
+    #[test]
+    fn what_says_how_something_stands_can_be_made_out() {
+        for look in [Look::Dark, Look::Light] {
+            let c = look.colors();
+            let lines = [
+                ("the active frame on the stage", c.active, c.stage),
+                ("the active frame beside its header", c.active, c.header),
+                ("a pill in the bar", c.line_strong, c.chrome),
+                ("the line below a header", c.line_strong, c.header),
+                ("a button in a row", c.line_strong, c.raised),
+                ("an empty desk", c.line_strong, c.chrome),
+                ("a sign on a pill", c.faint, c.chrome),
+                ("what went wrong", c.error, c.raised),
+            ];
+            for (what, line, ground) in lines {
+                let is = contrast(over(line, ground), ground);
+                assert!(is >= 3., "{what}, {look:?}: {is}");
+            }
+            for (what, text, ground) in [
+                ("a title in the bar", c.faint, c.chrome),
+                ("a header", c.faint, c.header),
+                ("a row", c.text, c.raised),
+                ("https", c.secure, c.header),
+                ("not loaded", c.error, c.header),
+            ] {
+                let is = contrast(over(text, ground), ground);
+                assert!(is >= 4.5, "{what}, {look:?}: {is}");
+            }
+            // The three frames are told from each other.
+            let of = |line| over(line, c.stage);
+            assert!(contrast(of(c.active), of(c.line)) >= 2.);
+            assert!(contrast(of(c.text), of(c.active)) >= 2.);
+        }
+        for edge in [FIELD, FIELD_WITH_FOCUS] {
+            assert!(contrast(rgba(edge), rgba(PAPER)) >= 3.);
+        }
+    }
 }

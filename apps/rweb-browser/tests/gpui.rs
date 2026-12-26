@@ -254,6 +254,14 @@ impl Harness {
         }
     }
 
+    /// Leaves what pages ask for in sight for as long as it takes until an answer to it counts.
+    fn read_prompts(&self, cx: &mut TestAppContext) {
+        self.frame(cx, |_, _| ());
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+        self.frame(cx, |_, _| ());
+    }
+
     /// Clicks the page's element `id`. What the click tells the window (the focus) has reached
     /// it when this returns, as it has before the next key a user presses.
     fn click(&self, cx: &mut TestAppContext, id: impl Into<gpui_kit::ElementId>) {
@@ -1343,8 +1351,9 @@ async fn a_failed_page_shows_why_and_retry_recovers(cx: &mut TestAppContext) {
     })
     .await;
     h.frame(cx, |w, _| {
-        // The header has two words for it, and the page area the rest.
-        assert_eq!(w.find("url-error").label(), Some("Not loaded"));
+        // The header has two words for it, the page area the rest, and nothing between them says it again.
+        assert_eq!(w.find("security").label(), Some("Not loaded"));
+        assert!(w.try_find("strip").is_none());
         let error = w.find("page-error").label().unwrap_or("").to_owned();
         assert!(error.contains("app.test"), "{error}");
     });
@@ -1357,7 +1366,9 @@ async fn a_failed_page_shows_why_and_retry_recovers(cx: &mut TestAppContext) {
     h.frame(cx, |w, cx| w.click("page-retry", cx));
     h.ready(cx).await;
     assert_eq!(h.document_title(cx), "Back up");
-    h.frame(cx, |w, _| assert!(w.try_find("url-error").is_none()));
+    h.frame(cx, |w, _| {
+        assert_eq!(w.find("security").label(), Some("dev http"));
+    });
 }
 
 #[gpui_kit::test]
@@ -1400,13 +1411,14 @@ async fn prompts_sit_in_the_chrome_and_pills_revoke(cx: &mut TestAppContext) {
         let prompt = w.find("prompt");
         assert_eq!(
             prompt.label(),
-            Some("http://app.test wants to read your clipboard")
+            Some("app.test wants to read your clipboard")
         );
         let page = w.find("page");
         assert!(prompt.bounds().bottom() <= page.bounds().top());
     });
 
     // Denied: the page gets an error.
+    h.read_prompts(cx);
     h.frame(cx, |w, cx| w.click("prompt-deny", cx));
     h.frame(cx, |w, _| assert!(w.try_find("prompt").is_none()));
     h.frame(cx, |w, cx| w.within("page").click("read", cx));
@@ -1427,6 +1439,7 @@ async fn prompts_sit_in_the_chrome_and_pills_revoke(cx: &mut TestAppContext) {
     );
     h.update(cx, |w, cx| w.reload(cx));
     h.ready(cx).await;
+    h.read_prompts(cx);
     h.frame(cx, |w, cx| w.click("prompt-allow-session", cx));
     h.frame(cx, |w, cx| w.within("page").click("read", cx));
     h.until(cx, "the clipboard read", |w, _| status(w) != "idle")
@@ -1435,12 +1448,10 @@ async fn prompts_sit_in_the_chrome_and_pills_revoke(cx: &mut TestAppContext) {
 
     // The pill revokes; the token the page holds stops working.
     h.frame(cx, |w, cx| {
-        assert!(
-            w.find("pill-0")
-                .label()
-                .unwrap_or("")
-                .contains("read your clipboard")
-        );
+        let stop = w.find("pill-0");
+        assert_eq!(stop.label(), Some("Stop allowing"));
+        let says = "app.test can read your clipboard until you quit";
+        assert_eq!(stop.description(), Some(says));
         w.click("pill-0", cx);
     });
     h.frame(cx, |w, _| assert!(w.try_find("pill-0").is_none()));

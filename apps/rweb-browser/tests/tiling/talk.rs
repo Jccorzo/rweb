@@ -97,7 +97,7 @@ async fn what_a_service_says_of_an_error_is_in_the_developer_tools_alone(cx: &mu
     assert!(!said(&h, cx, tab).contains(SAID));
     h.toggle_devtools(cx);
     let host = service.origin.trim_start_matches("http://");
-    let line = format!("{host}: the service answered 400: {SAID}");
+    let line = format!("Diagnostics\n{host}: the service answered 400: {SAID}");
     assert_eq!(shown(&h, cx), (1, Some(line)));
 }
 

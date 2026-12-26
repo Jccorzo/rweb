@@ -14,7 +14,7 @@ use super::web_views::{generation, html_squares, native};
 use super::*;
 
 /// The buttons of the browser's whose focus is not told: one that has it has a strong border.
-const BUTTONS: [&str; 18] = [
+const BUTTONS: [&str; 21] = [
     "back",
     "forward",
     "reload",
@@ -24,6 +24,9 @@ const BUTTONS: [&str; 18] = [
     "lock",
     "solo",
     "dock",
+    "close",
+    "strip-again",
+    "devtools-close",
     "find-previous",
     "find-next",
     "find-close",
@@ -62,12 +65,7 @@ fn place_of_ring(h: &Harness, cx: &mut TestAppContext) -> Option<Vec<String>> {
             let here = if !is_page && is_browsers || OVER_PAGE.contains(&id) {
                 let borders = boxes_at(w, element.bounds());
                 let border = borders.iter().map(|q| q.border_color.a).fold(0., f32::max);
-                // One that leads nowhere is fainter, and shows only then.
-                let least = match id {
-                    "back" | "forward" => 0.3,
-                    _ => 0.99,
-                };
-                border > least
+                border > 0.99
             } else {
                 element.focused() == Some(true)
             };
@@ -430,7 +428,7 @@ async fn a_command_is_for_the_square_whose_button_has_the_keyboard(cx: &mut Test
         }
     }
     for seen in &seen {
-        for id in ["back", "engine-badge", "url", "lock", "dock"]
+        for id in ["reload", "engine-badge", "url", "lock", "dock"]
             .into_iter()
             .chain(ANSWERS)
         {
@@ -872,12 +870,12 @@ async fn tab_goes_from_a_field_of_the_browser_s_to_the_buttons_beside_it(cx: &mu
         h.press(cx, "shift-tab", 3);
         assert_eq!(field_with_focus(&h, cx), field);
         assert!(in_field(&h, cx, &field).0.ends_with('x'));
-        // Those before it.
-        let before = rings(&h, cx, ["shift-tab"; 4]);
-        assert_eq!(before, ["engine-badge", "reload", "forward", "back"]);
-        h.press(cx, "tab", 4);
+        // Those before it: there is nowhere to go back to, nor forward.
+        let before = rings(&h, cx, ["shift-tab"; 2]);
+        assert_eq!(before, ["engine-badge", "reload"]);
+        h.press(cx, "tab", 2);
         // After them comes its own page, and it is typed no more.
-        assert_eq!(rings(&h, cx, ["tab"; 4])[3], first);
+        assert_eq!(rings(&h, cx, ["tab"; 5])[3..], ["close", first]);
         assert!(!typing(&h, cx, tab));
 
         stage(&h, cx, StageMove::Focus(tab));
@@ -906,7 +904,7 @@ async fn a_key_goes_round_past_find_while_it_has_no_row(cx: &mut TestAppContext)
     // The caret is in the field of its page.
     stage(&h, cx, StageMove::Focus(corner));
     h.update(cx, |w, cx| w.find_text("e", cx));
-    super::commands::resize(&h, cx, 1000., 420.);
+    super::commands::resize(&h, cx, 1000., 430.);
     h.frame(cx, |w, _| assert!(w.try_find("find-bar").is_none()));
     let pill = pill_id(corner);
     let round = ["prompt-deny", "url", &pill, "draft", "prompt-deny"];

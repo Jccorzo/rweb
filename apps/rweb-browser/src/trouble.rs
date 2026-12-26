@@ -403,9 +403,10 @@ pub fn is_not_secure(error: &TabError) -> bool {
     matches!(error, LoadError::Fetch(e) if e.kind() == FetchErrorKind::Certificate)
 }
 
-/// What the header says of a load that ended without its page: a word or two in the place of the path,
-/// the same whoever failed. `None` while there is nothing to say. The page area has the rest.
-pub fn in_a_word(load: &LoadState) -> Option<&'static str> {
+/// What the header says of a load that ended without its page: a word or two before the address, the same
+/// whoever failed. `None` while there is nothing to say. The page area has the rest, or, where a page still
+/// shows, the row below the header ([`crate::strip`]). `shows_it` says that this is one of the same address.
+pub fn in_a_word(load: &LoadState, shows_it: bool) -> Option<&'static str> {
     Some(match load {
         LoadState::Failed { error, .. } if is_not_secure(error) => "Not secure",
         // It shows as far as it came.
@@ -413,10 +414,16 @@ pub fn in_a_word(load: &LoadState) -> Option<&'static str> {
             error: TabError::Cut(_),
             ..
         } => "Not complete",
-        // The page from before still shows.
+        // Its page came, and its program does not run.
+        LoadState::Failed {
+            error: TabError::Guest(_) | TabError::NoGuest(_),
+            last_good: true,
+            ..
+        } => return None,
+        // The page as it was before still shows.
         LoadState::Failed {
             last_good: true, ..
-        } => "Not updated",
+        } if shows_it => "Not updated",
         LoadState::Failed { .. } => "Not loaded",
         LoadState::Blocked { .. } => "Not opened",
         LoadState::Crashed { .. } => "Crashed",
@@ -426,6 +433,62 @@ pub fn in_a_word(load: &LoadState) -> Option<&'static str> {
         | LoadState::Stopped { .. }
         | LoadState::Ready { .. } => return None,
     })
+}
+
+/// Why the page at `address` did not come, as the end of a sentence about it: what the row below a header says
+/// while another page shows there. It is chosen as the words of the page area are, by the type of `error`, and
+/// says no more than that.
+pub fn as_a_clause(address: &Address, error: &TabError) -> String {
+    let host = address.host();
+    match error {
+        TabError::Server { status, .. } => status_as_a_clause(host, *status),
+        TabError::Load { error, .. } => match error {
+            LoadError::Status { status, .. } => status_as_a_clause(host, *status),
+            LoadError::Version(skew) => skew_as_a_clause(*skew),
+            LoadError::TooLarge { .. } => "it is too large".into(),
+            LoadError::Fetch(e) => match e.kind() {
+                FetchErrorKind::Refused => format!("{host} is not answering"),
+                FetchErrorKind::NameUnknown => {
+                    format!("there is no site called {}", address.name())
+                }
+                FetchErrorKind::TimedOut => "it took too long".into(),
+                FetchErrorKind::Certificate => "the connection is not secure".into(),
+                FetchErrorKind::Unreadable => UNREADABLE.into(),
+                FetchErrorKind::Redirect => "the site only sends this browser on".into(),
+                _ => format!("the connection to {host} broke, or could not be made"),
+            },
+            LoadError::NotFrames { .. }
+            | LoadError::Redirect { .. }
+            | LoadError::Frames(_)
+            | LoadError::Decompress(_) => UNREADABLE.into(),
+        },
+        TabError::NotFrames { .. } | TabError::Redirected { .. } => UNREADABLE.into(),
+        TabError::Version(skew) => skew_as_a_clause(*skew),
+        TabError::OutOfMemory { .. } => "it is too large".into(),
+        TabError::Guest(_) => "its program failed before it showed anything".into(),
+        TabError::NoGuest(NoGuest::Newer(_)) => "it is made for a newer browser".into(),
+        TabError::NoGuest(_) => "this browser cannot run it".into(),
+        TabError::Cut(_) => "only a part of it came".into(),
+    }
+}
+
+/// Why a page did not come of which something else did.
+const UNREADABLE: &str = "what came could not be read";
+
+fn status_as_a_clause(host: &str, status: u16) -> String {
+    match status {
+        404 | 410 => "this page does not exist".into(),
+        401 | 403 => "you may not see it".into(),
+        500..=599 => "the server failed".into(),
+        _ => format!("{host} did not answer with a page"),
+    }
+}
+
+fn skew_as_a_clause(skew: VersionSkew) -> String {
+    match skew {
+        VersionSkew::SiteOutOfDate => "the site is out of date".into(),
+        VersionSkew::ClientOutOfDate => "this browser is out of date".into(),
+    }
 }
 
 /// `path` as a sentence has it: one short line.
@@ -553,14 +616,17 @@ mod tests {
                 error,
                 last_good,
             };
-            assert_eq!(in_a_word(&load), Some(word), "{load:?}");
+            assert_eq!(in_a_word(&load, true), Some(word), "{load:?}");
+            // Of a page of another address there is nothing to update.
+            let word = word.replace("updated", "loaded");
+            assert_eq!(in_a_word(&load, false), Some(&*word), "{load:?}");
         }
         let load = LoadState::Crashed {
             address: address.clone(),
             reason: "it fell over".to_owned(),
         };
-        assert_eq!(in_a_word(&load), Some("Crashed"));
-        assert_eq!(in_a_word(&LoadState::Stopped { address }), None);
+        assert_eq!(in_a_word(&load, false), Some("Crashed"));
+        assert_eq!(in_a_word(&LoadState::Stopped { address }, true), None);
     }
 
     /// The words for every kind of request that failed. `RAW` is what each error says itself, which would

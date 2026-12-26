@@ -93,7 +93,7 @@ fn held(from: Point<Pixels>, to: Point<Pixels>) -> [Hand; 3] {
 }
 
 /// Drags from `from` and lets go at `to`.
-fn drag(h: &Harness, cx: &mut TestAppContext, from: Point<Pixels>, to: Point<Pixels>) {
+pub(super) fn drag(h: &Harness, cx: &mut TestAppContext, from: Point<Pixels>, to: Point<Pixels>) {
     slowly(h, cx, &held(from, to));
     slowly(h, cx, &[Release(to, 1)]);
 }
@@ -150,7 +150,7 @@ fn pill(h: &Harness, cx: &mut TestAppContext, tab: TabKey) -> Point<Pixels> {
 }
 
 /// The bar, where nothing else is on it.
-fn bar(h: &Harness, cx: &mut TestAppContext) -> Point<Pixels> {
+pub(super) fn bar(h: &Harness, cx: &mut TestAppContext) -> Point<Pixels> {
     let last = bounds(h, cx, "new-tab").center();
     last + match desks(h, cx).bar_edge().is_side() {
         true => point(px(0.), px(40.)),
@@ -248,7 +248,7 @@ async fn a_pill_pulled_to_an_edge_splits_and_to_the_middle_swaps(cx: &mut TestAp
     slowly(&h, cx, &held(from, to));
     h.frame(cx, |w, _| {
         let card = w.find("drag-card");
-        assert_eq!(card.label(), Some("app.test/counter"));
+        assert_eq!(card.label(), Some("counter · app.test"));
         let card = card.bounds();
         assert!(card.left() > to.x && card.left() < to.x + px(40.));
         assert_eq!(w.find("drop-preview").label(), Some("Swap"));
@@ -413,11 +413,25 @@ async fn what_a_drop_does_is_there_to_be_read(cx: &mut TestAppContext) {
         let badge = card.find("drag-badge");
         assert_eq!(badge.label(), Some("Rust page, shown by the Rust engine"));
         let title = w.find("drag-card");
-        assert_eq!(title.label(), Some("app.test/counter"));
+        assert_eq!(title.label(), Some("counter · app.test"));
         let (badge, card) = (badge.bounds(), title.bounds());
         assert!(badge.left() - card.left() < px(20.) && badge.right() < card.right());
         assert_eq!(card.size.height, px(30.));
     });
+    h.press(cx, "escape", 1);
+    slowly(&h, cx, &[Release(to, 1)]);
+    // Before its site was heard from it says no more than its header does.
+    let (answer, _body) = scripted::Answer::awaited();
+    server.answer_url("https://slow.test/", answer);
+    h.update(cx, |w, cx| w.open_address("https://slow.test", "/", cx));
+    let tab = active(&h, cx);
+    let from = pill(&h, cx, tab);
+    slowly(&h, cx, &held(from, to));
+    let says = h.frame(cx, |w, _| {
+        let badge = w.within("drag-card").find("drag-badge");
+        badge.label().map(str::to_owned)
+    });
+    assert_eq!(says.as_deref(), Some("No page yet"));
     h.press(cx, "escape", 1);
 }
 
@@ -1710,6 +1724,52 @@ async fn a_second_click_closes_no_tab_the_first_one_was_not_on(cx: &mut TestAppC
     let close = bounds(&h, cx, ("pill-close", next)).center();
     slowly(&h, cx, &[Press(close, 1), Release(close, 1)]);
     assert!(!is_there(&h, cx, next));
+}
+
+/// The square that is left has fewer buttons in its header: the one that locks it comes where the other was
+/// closed. The second click of a double click there is not meant for that.
+#[gpui_kit::test]
+async fn a_double_click_that_closes_a_square_locks_none(cx: &mut TestAppContext) {
+    for locked in [true, false] {
+        let server = scripted::Server::default();
+        let (h, tabs) = squares(cx, &server, &["/draft", "/tall"]).await;
+        let [one, two] = tabs[..] else { panic!() };
+        if locked {
+            stage(&h, cx, StageMove::ToggleLock(one));
+        }
+        rest(&h, cx);
+        let close = in_square(&h, cx, two, |s, _| s.find("close").bounds());
+        let at = close.top_right() + point(px(-6.), px(6.));
+        let twice = [Press(at, 1), Release(at, 1), Press(at, 2), Release(at, 2)];
+        slowly(&h, cx, &twice);
+        assert_eq!(on_stage(&h, cx), [one]);
+        let lock = in_square(&h, cx, one, |s, _| s.find("lock").bounds());
+        assert!(lock.contains(&at), "{lock:?} is not at {at:?}");
+        assert_eq!(desks(&h, cx).is_locked(one), locked);
+        // The next one is.
+        slowly(&h, cx, &[Press(at, 1), Release(at, 1)]);
+        assert_ne!(desks(&h, cx).is_locked(one), locked);
+    }
+}
+
+/// A double click closes one tab. Who clicks on where the buttons come one after the other closes them all.
+#[gpui_kit::test]
+async fn quick_clicks_close_one_tab_after_the_other_but_the_second_one(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, _) = squares(cx, &server, &["/draft"]).await;
+    for _ in 0..6 {
+        stage(&h, cx, StageMove::OpenGroup(1));
+    }
+    let count = |h: &Harness, cx: &mut TestAppContext| desks(h, cx).current().len();
+    let first = desks(&h, cx).current().tabs().next().unwrap();
+    let at = bounds(&h, cx, ("pill-close", first)).center();
+    let before = count(&h, cx);
+    let mut left = Vec::new();
+    for click in 1..=5 {
+        slowly(&h, cx, &[Press(at, click), Release(at, click)]);
+        left.push(before - count(&h, cx));
+    }
+    assert_eq!(left, [1, 1, 2, 3, 4]);
 }
 
 #[gpui_kit::test]

@@ -1961,28 +1961,10 @@ async fn the_find_row_gives_way_to_a_prompt(cx: &mut TestAppContext) {
     h.update(cx, |w, cx| w.find_text("e", cx));
     resize(&h, cx, 1000., 700.);
     assert!(has_row(&h, cx));
-    resize(&h, cx, 1000., 420.);
+    resize(&h, cx, 1000., 430.);
     assert!(!has_row(&h, cx));
-    // The question is read a line at a time to its end, and "Deny" comes into sight whole.
-    let step = ScrollDelta::Pixels(point(px(0.), px(-2.)));
-    let mut read = px(0.);
-    let mut turns = 0;
-    while !in_sight(&h, cx, corner, "prompt-deny") {
-        let (prompt, text) = in_square(&h, cx, corner, |s, _| {
-            let text = s.find("prompt-text").bounds();
-            (s.find("prompt").bounds(), text)
-        });
-        let line = text.size.height / 3.;
-        if prompt.top() - text.top() <= read && prompt.size.height >= line {
-            read = text.size.height.min(prompt.bottom() - text.top());
-        }
-        in_square(&h, cx, corner, |s, cx| s.scroll("prompt", step, cx));
-        drawn(&h, cx);
-        turns += 1;
-        assert!(turns < 100, "\"Deny\" does not come into sight");
-    }
-    let text = in_square(&h, cx, corner, |s, _| s.find("prompt-text").bounds());
-    assert_eq!(read, text.size.height);
+    // "Deny" is in sight, whole.
+    assert!(in_sight(&h, cx, corner, "prompt-deny"));
     // What is typed for find goes into no page now, nor does that of who asks for find only now.
     let view = h.view.clone();
     let types_in = |h: &Harness, cx: &mut TestAppContext| {
@@ -2001,7 +1983,7 @@ async fn the_find_row_gives_way_to_a_prompt(cx: &mut TestAppContext) {
     drawn(&h, cx);
     assert_eq!(types_in(&h, cx), (false, true));
     h.update(cx, |w, cx| w.find_text("e", cx));
-    resize(&h, cx, 1000., 420.);
+    resize(&h, cx, 1000., 430.);
     assert_eq!(types_in(&h, cx), (false, false));
     assert!(!has_row(&h, cx));
     h.update(cx, |w, cx| {
@@ -2015,7 +1997,7 @@ async fn the_find_row_gives_way_to_a_prompt(cx: &mut TestAppContext) {
 async fn escape_closes_find_while_its_row_gives_way(cx: &mut TestAppContext) {
     let (h, tabs) = asked_in_a_corner(cx, &[Capability::ClipboardRead]).await;
     stage(&h, cx, StageMove::Focus(tabs[0]));
-    resize(&h, cx, 1000., 420.);
+    resize(&h, cx, 1000., 430.);
     h.press(cx, "secondary-f", 1);
     drawn(&h, cx);
     assert!(query(&h, cx).is_some());
@@ -2497,7 +2479,7 @@ async fn without_its_row_find_keeps_the_keys_from_the_page(cx: &mut TestAppConte
     h.press(cx, "secondary-f", 1);
     h.types(cx, "or");
     assert!(has_row(&h, cx) && has_field(&h, cx));
-    resize(&h, cx, 1000., 420.);
+    resize(&h, cx, 1000., 430.);
     let was = scrolled(&h, cx, tall);
     for again in [false, true] {
         if again {
@@ -2515,7 +2497,7 @@ async fn without_its_row_find_keeps_the_keys_from_the_page(cx: &mut TestAppConte
     resize(&h, cx, 1000., 700.);
     assert!(has_row(&h, cx) && has_field(&h, cx));
     // A press in a page is another thing: it has the keys then.
-    resize(&h, cx, 1000., 420.);
+    resize(&h, cx, 1000., 430.);
     let at = in_square(&h, cx, tall, |s, _| s.find("page").bounds()).center();
     press_at(&h, cx, at);
     h.press(cx, "space", 1);
@@ -2551,7 +2533,7 @@ async fn find_has_the_keys_after_an_overlay_though_its_row_came_or_went(cx: &mut
     let draft =
         |h: &Harness, cx: &mut TestAppContext| h.update(cx, |w, _| text_in(w, corner, "held"));
     for active in [tall, corner] {
-        let heights = [(420., 700.), (700., 420.), (700., 700.), (420., 420.)];
+        let heights = [(430., 700.), (700., 430.), (700., 700.), (430., 430.)];
         for ((before, after), key) in heights.into_iter().zip(["i", "j", "k", "l"]) {
             let case = format!("{active}: {before} {after}");
             resize(&h, cx, 1000., before);

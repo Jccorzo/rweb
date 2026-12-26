@@ -243,7 +243,7 @@ impl BrowserWindow {
                     document.update(cx, |d, cx| d.copy(cx));
                 }
             }
-            Act::CopyAddress => self.copy_url(id, cx, |tab| tab.address().cloned()),
+            Act::CopyAddress => self.copy_url(id, cx, |tab| tab.asked().cloned()),
             Act::CopyLink => self.copy_url(id, cx, |tab| leads_to(about, tab)),
             Act::OpenBeside | Act::OpenInBar => {
                 if let About::Link { tab, href } = about {
