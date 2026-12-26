@@ -123,7 +123,7 @@ struct NotedText {
 impl NotedText {
     /// Its box is `id` in the layout this frame asks for, and `lines` answers with its lines in that.
     fn laid(&self, id: LayoutId, lines: impl FnOnce() -> InWidth) {
-        self.scrolls.lays_text(self.node, id, lines);
+        self.scrolls.lays(self.node, id, || Some(lines()));
     }
 
     /// The document engine draws it as `text` at `bounds`.
@@ -177,8 +177,8 @@ impl TextLines for StyledLines<'_> {
         self.laid().first_from(y)
     }
 
-    fn top_of(&self, byte: usize) -> Option<Lu> {
-        self.laid().top_of(byte)
+    fn line_with(&self, byte: usize) -> Option<Range<Lu>> {
+        TextLines::line_with(self.laid(), byte)
     }
 }
 
@@ -200,8 +200,8 @@ impl TextLines for PlainLines<'_> {
         self.lines().first_from(y)
     }
 
-    fn top_of(&self, byte: usize) -> Option<Lu> {
-        self.lines().top_of(byte)
+    fn line_with(&self, byte: usize) -> Option<Range<Lu>> {
+        self.lines().line_with(byte)
     }
 }
 
@@ -343,10 +343,11 @@ impl TextLines for Lines {
         Some((byte, lu(y - self.bounds.top())))
     }
 
-    fn top_of(&self, byte: usize) -> Option<Lu> {
+    fn line_with(&self, byte: usize) -> Option<Range<Lu>> {
         let seen = self.part_with(byte)?;
         let line = seen.lines(self.height).next()?;
-        Some(lu(line.top - self.bounds.top()))
+        let top = lu(line.top - self.bounds.top());
+        Some(top..top + lu(self.height))
     }
 }
 
@@ -848,6 +849,7 @@ mod tests {
         assert_eq!(below(40_981.), None);
         // The same from the top of the text on, and back.
         let whole = |n: i64| Lu::whole_px(20 * n);
+        let whole_line = |n: i64| Some(whole(n)..whole(n + 1));
         assert_eq!(of.first_from(whole(1)), Some((5, whole(1))));
         for (byte, line) in [
             (0, 0),
@@ -857,18 +859,18 @@ mod tests {
             (11, 2),
             (999 * 11 + 7, 1999),
         ] {
-            assert_eq!(of.top_of(byte), Some(whole(line)), "{byte}");
+            assert_eq!(of.line_with(byte), whole_line(line), "{byte}");
         }
-        assert_eq!(of.top_of(11_000), None);
+        assert_eq!(of.line_with(11_000), None);
         // An empty line, and lines that are read from right to left: the first letter is on the last of them.
         let turned = line(8, &[6, 4, 2, 0], &[2]);
         let of = lines(vec![line(0, &[], &[]), turned], TextAlign::Left);
         for (byte, line) in [(0, 0), (1, 2), (3, 2), (5, 1), (7, 1)] {
-            assert_eq!(of.top_of(byte), Some(whole(line)), "{byte}");
+            assert_eq!(of.line_with(byte), whole_line(line), "{byte}");
         }
         for n in 0..3 {
             let (byte, y) = of.first_from(whole(n)).unwrap();
-            assert_eq!((of.top_of(byte), y), (Some(whole(n)), whole(n)));
+            assert_eq!((of.line_with(byte), y), (whole_line(n), whole(n)));
         }
     }
 }

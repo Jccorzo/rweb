@@ -388,8 +388,8 @@ frame is painted where its box is in the window. `TextView::on_laid` says which 
 frame asks for, so an embedder can go by a line of it before it places anything: at another size, say, where a
 document does that by itself. Both hand over a `LaidText`, which works out the lines in a width when it is
 asked, and so not for a text out of view. In the `TextLayout` it answers with, `rects` says where a part of
-the text is, `line_below` which line is the first from some height on, and `line_with` where the line with
-some byte begins.
+the text is, `line_below` which line is the first from some height on, and `line_with` between which heights
+the line with some byte is.
 
 ## Known limits
 

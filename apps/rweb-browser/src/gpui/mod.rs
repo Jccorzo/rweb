@@ -576,7 +576,7 @@ impl TabUi {
             (None, None) => LeftAt {
                 anchor: self.document.read(cx).flow().anchor(),
                 text_size: self.document_size,
-                line: None,
+                spot: None,
             },
         }
     }

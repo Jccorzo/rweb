@@ -332,7 +332,7 @@ fn left() -> LeftAt {
             offset: Lu::whole_px(30),
         },
         text_size: TextSize::NORMAL.larger(),
-        line: None,
+        spot: None,
     }
 }
 

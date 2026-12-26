@@ -80,8 +80,8 @@ use super::text_size::with_text;
 use super::theme::has_the_keyboard_go_to;
 use crate::find::PageFind;
 use crate::page::{
-    BoxStyle, Draw, Flow, Justify, PageFrame, RunLooks, StateLooks, columns, draw, item_mark, runs,
-    text_under,
+    BoxStyle, Draw, Flow, Justify, PageFrame, RunLooks, StateLooks, columns, draw, item_mark,
+    picture_of, runs, text_under,
 };
 use crate::scroll::{AreaId, Axis};
 use crate::text_size::TextSize;
@@ -401,13 +401,7 @@ impl LinksInView {
 
 /// The sources of the images in `tree`, in its order.
 pub(super) fn image_sources(tree: &Tree) -> Vec<&str> {
-    tree.walk()
-        .filter_map(|(_, n, _)| match draw(n) {
-            Draw::Image { src, .. } => Some(src),
-            Draw::Picture { src, .. } => src,
-            _ => None,
-        })
-        .collect()
+    tree.walk().filter_map(|(_, n, _)| picture_of(n)).collect()
 }
 
 /// What the window keeps for a page across its frames, which each frame draws with.
@@ -797,26 +791,23 @@ impl Page<'_> {
                 .aria_label(SharedString::from(name.to_owned()));
         }
         let d = in_states(d, &StateLooks::of(n), false);
-        match self.drawn.images.look(src) {
-            Look::Coming => d.into_any_element(),
-            Look::Pixels(image) => d
-                .child(
-                    img(image)
-                        .object_fit(ObjectFit::Contain)
-                        .size_full()
-                        .id("rweb-pixels")
-                        .test_support(),
-                )
-                .into_any_element(),
-            Look::Alt => d
-                .child(
-                    div()
-                        .id("rweb-alt")
-                        .test_support()
-                        .child(SharedString::from(alt.to_owned())),
-                )
-                .into_any_element(),
-        }
+        let d = match self.drawn.images.look(src) {
+            Look::Coming => d,
+            Look::Pixels(image) => d.child(
+                img(image)
+                    .object_fit(ObjectFit::Contain)
+                    .size_full()
+                    .id("rweb-pixels")
+                    .test_support(),
+            ),
+            Look::Alt => d.child(
+                div()
+                    .id("rweb-alt")
+                    .test_support()
+                    .child(SharedString::from(alt.to_owned())),
+            ),
+        };
+        self.drawn.scrolls.picture(id, d).into_any_element()
     }
 
     /// Button `id`, which holds `kids`. While it is `pending` it says so, and takes no click.
@@ -1472,8 +1463,8 @@ impl Page<'_> {
                 // As wide as it is by itself, and as high as that makes it.
                 let wide = self.px(image.size(0).width.0 as f32);
                 let image = img(image).w(wide).max_w_full();
-                d.child(image.id("rweb-pixels").test_support())
-                    .into_any_element()
+                let d = d.child(image.id("rweb-pixels").test_support());
+                self.drawn.scrolls.picture(id, d).into_any_element()
             }
             // Its room is not known: its text has it until its bytes are there. That of a picture that
             // has no bytes to come is a text of the page.

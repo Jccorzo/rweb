@@ -799,14 +799,18 @@ host leaves none, the button is left out, and the command does the same.
 - **A scene** stays as it is. What the browser says over it goes with the size. So does all that it says
   [where there is no page](#where-there-is-no-page).
 - **The reader stays where they are.** The first line in view begins at the same height at the other size, or
-  the line that has its first letter then, for a long text breaks elsewhere. That is so in a document, in a
+  the line that has its first letter then, for a long text breaks elsewhere. Where no line begins in view, as
+  in front of a picture that fills it, that part of the picture stays. That is so in a document, in a
   conversation, whose answer is followed on as it comes, in an interactive page and in every scroll
-  container and dialog of it. What is at its top stays there. Several steps before the next frame are one,
-  and a size that comes back shows what it showed. What is selected, what find found and the hit it is at,
+  container and dialog of it, also in one that is out of sight. What scrolls from side to side is as far
+  along as it was. What is at its top stays there. A container is not as much higher as its text is longer:
+  where the first line of the page is in one, the container has it in sight, whatever it has to scroll for
+  that. Several steps before the next frame are one, and a size that comes back shows what it showed. What is
+  selected, what find found and the hit it is at,
   the link with the keyboard's ring, and a field with its caret and what is being composed in it are as they
   were, and nothing scrolls for them.
 - **The history** keeps the size with the place in a page ([Scrolling](#scrolling)): a page that is gone
-  back to at another size begins with the line it was left at.
+  back to at another size begins with the line it was left at, or with that part of the picture.
 
 The browser's own rows, menus and fields stay as they are, and a wheel, an arrow key and the bar at the side
 of a page move it as far as ever. Nothing of the size is written to a file. `BrowserTab::text_size` says it,
@@ -836,7 +840,8 @@ browser's (`rweb_browser::scroll::Scrolls`): the page is not told, and cannot as
   forward to it, in its history entry, as a document's is. Any other visit begins at the top. In a
   page with long lists the place is a row and not a number of pixels. Its lengths are the page's own, those at
   100 percent, and the entry has [the size of the text](#the-size-of-text) too, with the line the page began
-  with (`history::LeftAt`): at another size that is where it begins again, if the page still has that text.
+  with, or the part of a picture (`history::LeftAt`): at another size that is where it begins again, if the
+  page still has that text or picture there.
 
 **Long lists** (`docs/VIEW.md`, section 16) are drawn as they say: each row at its place, with
 empty room for those that are not there, and the page is asked for rows when one within the height

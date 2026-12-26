@@ -272,19 +272,7 @@ async fn look_at_twice_the_size(cx: &mut TestAppContext, asks: bool) {
     let dot = place(&h, cx, tab, "rweb-pixels").size;
     assert_eq!(dot, size(px(30.), px(20.)));
     // What is scrolled is as far into it.
-    let strip = place(&h, cx, tab, "wide").center();
-    h.frame(cx, |w, cx| {
-        let by = ScrollDelta::Pixels(point(px(-130.), px(0.)));
-        w.dispatch_event(
-            ScrollEvent {
-                position: strip,
-                delta: by,
-                ..Default::default()
-            }
-            .to_platform_input(),
-            cx,
-        );
-    });
+    turn_wheel(&h, cx, tab, Some("wide"), point(px(130.), px(0.)));
     rest_on(&h, cx, tab, "press");
     assert_eq!(draws(&h, cx, tab, "rweb-tooltip"), !asks);
     assert_eq!(draws(&h, cx, tab, "sheet"), asks);
@@ -328,27 +316,33 @@ async fn look_at_twice_the_size(cx: &mut TestAppContext, asks: bool) {
     }
 }
 
+/// What a picture is like that is higher than a view of it at each size.
+const MORE: &str = "src=\"/none.png\" image_width=61 image_height=2000";
+
+/// Adds a text of so many words to `parent` of `p`, of which each is a link, so that it can be seen where it is:
+/// `w-` and its number. `next` is that of the first.
+fn add_words(p: &mut Page, parent: u32, next: &mut usize, count: usize) {
+    let para = p.add(parent, "paragraph", "");
+    for _ in 0..count {
+        let says = ["a", "word", "beside", "another"][*next % 4];
+        p.text(para, "link", &format!("key=\"w-{next}\" href=\"/b\""), says);
+        p.text(para, "text", "", " ");
+        *next += 1;
+    }
+}
+
 /// How many words each text of [`words`] has.
 const WORDS: usize = 90;
 
 /// Which of them are in the container.
 const BOXED: Range<usize> = 2 * WORDS..4 * WORDS;
 
-/// A page of long texts of which each word is a link, so that it can be seen where each is: `w-` and its
-/// number. The third and the fourth are in a container.
+/// A page of long texts ([`add_words`]). The third and the fourth are in a container.
 fn words() -> Page {
     let mut p = Page::default();
     let root = p.add(0, "box", "key=\"root\" flow=column gap=11px");
     let mut word = 0;
-    let mut text = |p: &mut Page, parent: u32| {
-        let para = p.add(parent, "paragraph", "");
-        for _ in 0..WORDS {
-            let says = ["a", "word", "beside", "another"][word % 4];
-            p.text(para, "link", &format!("key=\"w-{word}\" href=\"/b\""), says);
-            p.text(para, "text", "", " ");
-            word += 1;
-        }
-    };
+    let mut text = |p: &mut Page, parent: u32| add_words(p, parent, &mut word, WORDS);
     text(&mut p, root);
     p.add(
         root,
@@ -360,18 +354,44 @@ fn words() -> Page {
     text(&mut p, scroll);
     text(&mut p, scroll);
     text(&mut p, root);
-    // More than a view of it at each size.
-    p.add(
-        root,
-        "image",
-        "src=\"/none.png\" image_width=61 image_height=2000",
-    );
+    p.add(root, "image", MORE);
+    p
+}
+
+/// Which words of [`long_container`] are in the container.
+const LONG: Range<usize> = 200..1_000;
+
+/// A page of longer texts, of which four are in a container that is 300 pixels high at most and one is before
+/// it.
+fn long_container() -> Page {
+    let mut p = Page::default();
+    let root = p.add(0, "box", "key=\"root\" flow=column gap=11px");
+    let mut word = 0;
+    let mut text = |p: &mut Page, parent: u32| add_words(p, parent, &mut word, 200);
+    text(&mut p, root);
+    let scroll = p.add(root, "scroll", "key=\"scroll\" max_height=300px gap=9px");
+    for _ in 0..4 {
+        text(&mut p, scroll);
+    }
+    p.add(root, "image", MORE);
     p
 }
 
 /// Turns the wheel by `by` pixels over the page of `tab`: over element `id` of it, or beside all that is on
 /// it.
 fn wheel(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: Option<&'static str>, by: f32) {
+    let by = point(px(0.), px(by));
+    turn_wheel(h, cx, tab, id, by);
+}
+
+/// The same with two fingers, which go to the side too.
+fn turn_wheel(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    tab: TabKey,
+    id: Option<&'static str>,
+    by: Point<Pixels>,
+) {
     let position = match id {
         Some(id) => place(h, cx, tab, id).center(),
         None => {
@@ -382,7 +402,7 @@ fn wheel(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: Option<&'static 
     h.frame(cx, |w, cx| {
         let turned = ScrollEvent {
             position,
-            delta: ScrollDelta::Pixels(point(px(0.), px(-by))),
+            delta: ScrollDelta::Pixels(-by),
             ..Default::default()
         };
         w.dispatch_event(turned.to_platform_input(), cx);
@@ -816,4 +836,115 @@ async fn a_page_keeps_all_that_is_done_in_it_at_another_size(cx: &mut TestAppCon
     wheel(&h, cx, tab, None, 200.);
     stays_there(&h, cx);
     assert_eq!(with_focus(&h, cx), link);
+}
+
+/// A container is not as much higher as its text is longer: who reads the last lines in view of one whose top is
+/// above the view goes on seeing the line they are at, whether they scrolled it or not.
+#[gpui_kit::test]
+async fn the_line_read_in_a_container_stays_in_sight(cx: &mut TestAppContext) {
+    for scrolled in [0., 400.] {
+        let (h, _, tab) = open_page(cx, &long_container()).await;
+        resize(&h, cx, 800., 600.);
+        wheel(&h, cx, tab, Some("scroll"), scrolled);
+        // The last 100 of its 300 pixels are in view, at the top of the page area.
+        let area = in_square(&h, cx, tab, |s, _| s.find("page").bounds());
+        let top = place(&h, cx, tab, "scroll").top() - area.top();
+        wheel(&h, cx, tab, None, f32::from(top) + 200.);
+        let (words, _) = words_at(&h, cx, tab);
+        let in_view = words.iter().filter(|(_, at)| at.top() >= area.top());
+        let (reads, was) = in_view.min_by_key(|(n, _)| *n).expect("a line in view");
+        assert!(LONG.contains(reads), "{reads}");
+        let all = places(&h, cx, tab);
+        for percent in [125, 200, 67, 50, 150, 100] {
+            set(&h, cx, tab, percent);
+            let (words, [area, container]) = words_at(&h, cx, tab);
+            let (_, at) = words.iter().find(|(n, _)| n == reads).unwrap();
+            assert!((at.top() - was.top()).abs() <= px(1.), "{percent}: {at:?}");
+            let view = area.intersect(&container);
+            let is_seen = at.top() >= view.top() - px(1.) && at.bottom() <= view.bottom() + px(1.);
+            assert!(is_seen, "{scrolled}, {percent}: {at:?} in {view:?}");
+        }
+        // A size that comes back shows what it showed.
+        for (path, is) in places(&h, cx, tab) {
+            let off = (is.top() - all[&path].top()).abs();
+            assert!(off <= px(1.), "{path}: {off:?}");
+        }
+    }
+}
+
+/// A container that the page was scrolled past has its reader's line where it was too: they find it there when
+/// they scroll back.
+#[gpui_kit::test]
+async fn a_container_out_of_sight_keeps_its_line(cx: &mut TestAppContext) {
+    let (h, _, tab) = open_page(cx, &long_container()).await;
+    resize(&h, cx, 800., 900.);
+    wheel(&h, cx, tab, Some("scroll"), 400.);
+    let (words, [area, container]) = words_at(&h, cx, tab);
+    let in_it = words
+        .iter()
+        .filter(|(n, at)| LONG.contains(n) && at.top() >= container.top());
+    let (reads, at) = in_it.min_by_key(|(n, _)| *n).unwrap();
+    let was = at.top() - container.top();
+    wheel(&h, cx, tab, None, 1000.);
+    assert!(place(&h, cx, tab, "scroll").bottom() < area.top());
+    for percent in [125, 200, 50, 100] {
+        set(&h, cx, tab, percent);
+        let [_, is] = word_below(&h, cx, tab, *reads);
+        assert!((is - was).abs() <= px(1.), "{percent}: {is:?} {was:?}");
+    }
+}
+
+/// Who looks at a picture that fills the view goes on seeing that part of it, also when they come back to the
+/// page.
+#[gpui_kit::test]
+async fn a_picture_that_fills_the_view_stays(cx: &mut TestAppContext) {
+    let mut p = Page::default();
+    let root = p.add(0, "box", "key=\"root\" flow=column gap=11px");
+    let mut word = 0;
+    let mut texts = |p: &mut Page| (0..4).for_each(|_| add_words(p, root, &mut word, 150));
+    texts(&mut p);
+    let picture = "key=\"picture\" src=\"/none.png\" image_width=700 image_height=900";
+    p.text(root, "image", picture, "");
+    texts(&mut p);
+    let (h, server, tab) = open_page(cx, &p).await;
+    resize(&h, cx, 800., 600.);
+    let top = in_square(&h, cx, tab, |s, _| s.find("page").bounds().top());
+    let down = place(&h, cx, tab, "picture").top() - top;
+    // A tenth of it is above the view.
+    wheel(&h, cx, tab, None, f32::from(down) + 90.);
+    let stays = |h: &Harness, cx: &mut TestAppContext, what: &str| {
+        let is = place(h, cx, tab, "picture");
+        let part = (top - is.top()) / is.size.height;
+        assert!((part - 0.1).abs() < 0.002, "{what}: {part}");
+    };
+    for percent in there_and_back() {
+        set(&h, cx, tab, percent);
+        stays(&h, cx, &percent.to_string());
+    }
+    server.answer("/b", scripted::Answer::frames(&doc_bytes("/b", "B")));
+    go(&h, cx, "/b");
+    h.ready(cx).await;
+    set(&h, cx, tab, 200);
+    p.serve(&server, "/page");
+    h.press(cx, "secondary-[", 1);
+    h.until(cx, "the page", |w, _| w.page_scroll().is_some())
+        .await;
+    stays(&h, cx, "gone back to");
+}
+
+/// What scrolls from side to side is at no line. It has room for all it holds at a smaller size, and is where it
+/// was when that size is over.
+#[gpui_kit::test]
+async fn a_strip_is_where_it_was_when_the_size_comes_back(cx: &mut TestAppContext) {
+    let (h, _, tab) = open_page(cx, &everything(false)).await;
+    resize(&h, cx, 1200., 1500.);
+    turn_wheel(&h, cx, tab, Some("wide"), point(px(300.), px(0.)));
+    let along = |h: &Harness, cx: &mut TestAppContext| {
+        place(h, cx, tab, "wide-0").left() - place(h, cx, tab, "wide").left()
+    };
+    assert_eq!(along(&h, cx), px(-300.));
+    for (percent, is) in [(50, 0.), (100, -300.), (125, -375.), (100, -300.)] {
+        set(&h, cx, tab, percent);
+        assert_eq!(along(&h, cx), px(is), "{percent}");
+    }
 }

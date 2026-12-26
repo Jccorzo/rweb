@@ -1138,9 +1138,9 @@ Nothing is on crates.io; every crate has `publish = false`.
   - Documents, the answers of a conversation, interactive pages with all that is on them, what the browser
     says in the place of a page and, where the platform's web views can do that, HTML pages follow it. A
     scene does not.
-  - The reader stays at the line they are at, in the page and in each of its scroll containers, and so do a
-    page that is gone back to and an answer that is followed as it comes. The history has the size with the
-    place in a page (`history::LeftAt`).
+  - The reader stays at the line they are at, in the page and in each of its scroll containers, or at the
+    part of a picture where no line begins in view, and so do a page that is gone back to and an answer that is
+    followed as it comes. The history has the size with the place in a page (`history::LeftAt`).
   - `page::Draw::at` and `page::BoxStyle::at` are what a node of an interactive page draws at a size, and
     `scroll::Scrolls` has the page at one. The size of an image in `page::Draw` is in fractions of a pixel.
 

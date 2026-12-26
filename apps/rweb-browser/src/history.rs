@@ -18,7 +18,7 @@ use rweb_runtime::{PageId, TabId};
 use rweb_webview::surface::Scroll;
 
 use crate::address::Address;
-use crate::scroll::Line;
+use crate::scroll::Spot;
 use crate::text_size::TextSize;
 
 /// The most entries a tab's history keeps (the oldest go first).
@@ -50,17 +50,19 @@ pub struct LeftAt {
     pub anchor: ScrollAnchor,
     /// How large they were. At another size the same place is somewhere else, for the lines break elsewhere.
     pub text_size: TextSize,
-    /// In an interactive page the line they were at. A document has it in the anchor.
-    pub line: Option<LeftLine>,
+    /// In an interactive page the line they were at, or the part of a picture. A document has it in the anchor.
+    pub spot: Option<LeftSpot>,
 }
 
-/// A line of an interactive page that its reader was at.
+/// What the reader of an interactive page was at.
 #[derive(Clone, Debug, PartialEq)]
-pub struct LeftLine {
+pub struct LeftSpot {
     /// Which it was.
-    pub line: Line,
-    /// The text it is in. The node of the line may draw another one when the page is loaded again.
-    pub text: Rc<str>,
+    pub spot: Spot,
+    /// What its node showed ([`PageFrame::shows`]). That may be something else when the page is loaded again.
+    ///
+    /// [`PageFrame::shows`]: crate::page::PageFrame::shows
+    pub shows: Rc<str>,
 }
 
 /// What last showed an entry.
@@ -354,7 +356,7 @@ mod tests {
         let left = LeftAt {
             anchor,
             text_size: TextSize::NORMAL.larger(),
-            line: None,
+            spot: None,
         };
         // The old page is still on screen while the next one loads: its scroll lands on its
         // own entry, not on the new current one.
@@ -409,7 +411,7 @@ mod tests {
         let at = LeftAt {
             anchor,
             text_size: TextSize::NORMAL.smaller(),
-            line: None,
+            spot: None,
         };
         h.push(a("/doc"));
         h.shown_by(TabId(1), PageId(1));

@@ -179,11 +179,12 @@ impl TextLayout {
         Some((line.bytes.start, self.para().y + line.top))
     }
 
-    /// The top of the line with byte `byte` of the text, wherever on it that is; of the last one for a byte
-    /// past the text's end.
-    pub fn line_with(&self, byte: u32) -> Option<Lu> {
+    /// Between which heights the line with byte `byte` of the text is, wherever on it that is; the last one for
+    /// a byte past the text's end.
+    pub fn line_with(&self, byte: u32) -> Option<Range<Lu>> {
         let line = line_with(self.para(), byte)?;
-        Some(self.para().y + line.top)
+        let top = self.para().y + line.top;
+        Some(top..top + line.height)
     }
 
     /// Paints what is between the heights `view` of it, its top left at the painter's origin, with

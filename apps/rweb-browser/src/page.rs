@@ -203,12 +203,31 @@ impl PageFrame {
         })
     }
 
+    /// What node `id` shows that a reader can be at: its text, as [`PageFrame::shown_texts`] has it, or where
+    /// its picture is from.
+    pub fn shows(&self, id: NodeId) -> Option<String> {
+        let text = self.shown_texts().find(|text| text.node == id);
+        text.map(|text| text.text).or_else(|| {
+            let n = self.tree.get(id).filter(|_| !self.hides(id))?;
+            picture_of(n).map(str::to_owned)
+        })
+    }
+
     /// All text, in document order, joined with spaces.
     pub fn text(&self) -> String {
         match self.tree.root() {
             Some(root) => text_under(&self.tree, root),
             None => String::new(),
         }
+    }
+}
+
+/// Where the picture that node `n` is comes from. `None` of what is none, and of one that is only its text.
+pub(crate) fn picture_of(n: &Node) -> Option<&str> {
+    match draw(n) {
+        Draw::Image { src, .. } => Some(src),
+        Draw::Picture { src, .. } => src,
+        _ => None,
     }
 }
 
