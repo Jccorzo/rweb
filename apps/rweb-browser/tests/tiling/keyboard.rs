@@ -7,7 +7,7 @@ use rweb_browser::desks::DockEdge;
 use rweb_browser::gpui::{ToggleMenu, ToggleShortcuts};
 use rweb_webview::scripted::Call;
 
-use super::bar::ANSWERS;
+use super::bar::{ANSWERS, asked_in_a_corner};
 use super::commands::{PLACES, Places, act, is_drawn};
 use super::gestures::{finds, in_overlay, press_at_once, typing};
 use super::web_views::{generation, html_squares, native};
@@ -896,4 +896,39 @@ async fn tab_goes_from_a_field_of_the_browser_s_to_the_buttons_beside_it(cx: &mu
         assert_eq!(rings(&h, cx, ["tab"; 2]), ["find-close", "first"]);
         h.press(cx, "escape", 1);
     }
+}
+
+/// Find is no part of the window while a prompt has the room of its row: F6 goes past it both ways.
+#[gpui_kit::test]
+async fn a_key_goes_round_past_find_while_it_has_no_row(cx: &mut TestAppContext) {
+    let (h, tabs) = asked_in_a_corner(cx, &[Capability::ClipboardRead]).await;
+    let corner = tabs[0];
+    // The caret is in the field of its page.
+    stage(&h, cx, StageMove::Focus(corner));
+    h.update(cx, |w, cx| w.find_text("e", cx));
+    super::commands::resize(&h, cx, 1000., 420.);
+    h.frame(cx, |w, _| assert!(w.try_find("find-bar").is_none()));
+    let pill = pill_id(corner);
+    let round = ["prompt-deny", "url", &pill, "draft", "prompt-deny"];
+    assert_eq!(rings(&h, cx, ["f6"; 5]), round);
+    let round = ["draft", &pill, "url", "prompt-deny", "draft"];
+    assert_eq!(rings(&h, cx, ["shift-f6"; 5]), round);
+}
+
+/// F6 has the square down that it goes to something of, as the other keys do.
+#[gpui_kit::test]
+async fn a_key_goes_round_while_the_active_square_is_in_the_air(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall", "/draft"]).await;
+    let two = tabs[1];
+    stage(&h, cx, StageMove::DockToBar(two));
+    begin(&h, cx, StageMove::BringBack(two));
+    turn(&h, cx, 100);
+    let flies = |h: &Harness, cx: &mut TestAppContext| {
+        h.frame(cx, |w, _| w.try_find(("card", two)).is_some())
+    };
+    assert!(flies(&h, cx));
+    h.press(cx, "f6", 1);
+    assert!(!flies(&h, cx));
+    assert_eq!(ring(&h, cx), "url");
 }

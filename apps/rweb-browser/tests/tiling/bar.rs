@@ -184,7 +184,7 @@ pub(super) fn push(h: &Harness, cx: &mut TestAppContext, tab: TabKey, id: &'stat
 
 /// The button of the mouse is pressed and let go at `at`, whatever is there, with no frame drawn in
 /// between: the `count`th click of those that follow each other as fast as a double click does.
-fn click_at(w: &mut gpui_kit::Window, at: Point<Pixels>, count: usize, cx: &mut App) {
+pub(super) fn click_at(w: &mut gpui_kit::Window, at: Point<Pixels>, count: usize, cx: &mut App) {
     let press = MouseDownEvent {
         button: MouseButton::Left,
         position: at,
@@ -202,7 +202,7 @@ fn click_at(w: &mut gpui_kit::Window, at: Point<Pixels>, count: usize, cx: &mut 
 }
 
 /// Double clicks at `at`: what the first click makes is drawn before the second one.
-fn double_click_at(h: &Harness, cx: &mut TestAppContext, at: Point<Pixels>) {
+pub(super) fn double_click_at(h: &Harness, cx: &mut TestAppContext, at: Point<Pixels>) {
     for count in [1, 2] {
         h.frame(cx, |w, cx| click_at(w, at, count, cx));
         cx.run_until_parked();

@@ -600,7 +600,7 @@ impl fmt::Display for AskRefused {
 impl std::error::Error for AskRefused {}
 
 /// A conversation with one service.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AiConversation {
     service: AiService,
     turns: Vec<AiTurn>,

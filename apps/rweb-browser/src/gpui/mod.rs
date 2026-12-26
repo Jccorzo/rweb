@@ -193,11 +193,12 @@ mod typed;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::mem::Discriminant;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::ai::AskRefused;
-use crate::tab::PageOutput;
+use crate::tab::{PageOutput, PageView};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -220,7 +221,7 @@ use rweb_webview::surface::SurfaceGeneration;
 
 use crate::about::About;
 use crate::ahead::MayGo;
-use crate::bsp::{StageLayout, TileRect};
+use crate::bsp::StageLayout;
 use crate::desks::{DockEdge, MAX_DESKS, StageMove};
 use crate::devtools::{Devtools, DevtoolsEvent, bytes_text};
 use crate::drag::StageDrag;
@@ -394,6 +395,8 @@ struct TabWork {
     /// The request for the last question of its conversation, as long as it is wanted (see
     /// [`asking`]).
     answer: Option<Task<()>>,
+    /// When it was made ([`BrowserWindow::clock`]).
+    asked: Duration,
     /// Why that conversation did not take what was to be asked last.
     refused: Option<AskRefused>,
     /// What the user typed for it before it had a field ([`asking`]).
@@ -438,6 +441,8 @@ struct TabUi {
     /// What the tab showed when its page was last drawn: what a find in what is drawn is of.
     drawn: Option<Revision>,
     shown: Option<(TabId, PageId)>,
+    /// What stands there where that is no page, by its kind and its navigation.
+    instead: Option<(Discriminant<PageView>, u64)>,
     /// The ground the page says it has ([`crate::tab::PageOutput::ground`]), as last drawn.
     ground: Option<u32>,
     /// The conversation in the document view, while the tab shows one and no page.
@@ -664,7 +669,7 @@ pub struct BrowserWindow {
     /// Where the squares go, as of the last frame ([`BrowserWindow::stage_layout`]).
     layout: StageLayout,
     /// The stage that is on. Of another one, the squares have their places at once.
-    stage_was: Option<TileRect>,
+    stage_was: Option<stage::StageWas>,
     /// Everything that moves on it, and between it and the bar.
     motion: StageMotion,
     /// The tabs that begin to fly with the next frame.
@@ -1099,6 +1104,7 @@ impl BrowserWindow {
                     scene: None,
                     drawn: None,
                     shown: None,
+                    instead: None,
                     ground: None,
                     talk: None,
                     question: None,
@@ -1186,6 +1192,7 @@ impl BrowserWindow {
         };
         window.focused(cx).is_some()
             && !self.focus.is_focused(window)
+            && !self.find_focus.is_focused(window)
             && !has_focus(&self.find_input, window, cx)
             && !self.is_in_menu(window)
             && !self.ui.values().any(in_tab)
@@ -1299,8 +1306,8 @@ impl Render for BrowserWindow {
         self.watch_window(window, cx);
         self.watch_session(cx);
         self.over_ground(window, |drag, ground| drag.look_again(ground));
-        self.settle_stage(now, window, cx);
         self.look_at_answers();
+        self.settle_stage(now, window, cx);
         self.settle_comparison(window, cx);
         self.settle_focus(window, cx);
         // Before anything around them, for a page is made by a function that calls itself for each level

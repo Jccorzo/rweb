@@ -33,8 +33,9 @@ const EDGE_FRACTION: f32 = 0.25;
 /// What is said on what letting go sends to the bar.
 pub const GOES_TO_BAR: &str = "Goes to the bar";
 
-/// How far the card of what is dragged keeps from what is said, in pixels ([`out_of_the_way`]).
-const CARD_GAP_PX: f32 = 8.0;
+/// How far the card of what is dragged, and what is said, keep from other things that are said, in pixels
+/// ([`out_of_the_way`]).
+const GAP_PX: f32 = 8.0;
 
 /// What the pointer was pressed on.
 #[derive(Clone, Debug, PartialEq)]
@@ -368,7 +369,11 @@ impl Press {
         match &self.grab {
             Grab::Gutter { .. } => Over::Nothing,
             Grab::Bar => nearest_edge(to, ground.window).map_or(Over::Nothing, Over::Edge),
-            Grab::Square(_) if ground.bar.contains(to) => Over::Bar,
+            // The only tab of a desk stays on the stage.
+            Grab::Square(_) if ground.bar.contains(to) => match ground.desks.current().len() {
+                1 => Over::Nothing,
+                _ => Over::Bar,
+            },
             Grab::Pill { tab, .. } | Grab::Square(tab) => {
                 ground.drop_at(to, *tab).unwrap_or(Over::Nothing)
             }
@@ -439,11 +444,21 @@ pub fn out_of_the_way(card: TileRect, labels: &[TileRect], window: TileRect) -> 
         };
         (top..=bottom).contains(&y) && labels.iter().all(free)
     };
-    let below = labels.iter().map(|label| label.y + label.h + CARD_GAP_PX);
-    let above = labels.iter().map(|label| label.y - CARD_GAP_PX - card.h);
+    let below = labels.iter().map(|label| label.y + label.h + GAP_PX);
+    let above = labels.iter().map(|label| label.y - GAP_PX - card.h);
     let mut at = once(card.y).chain(below).chain(above);
     at.find(|y| is_free(*y))
         .unwrap_or(card.y.min(bottom).max(top))
+}
+
+/// Where what is said of `place` is, which is of this `size`: in the middle of it, or a little lower or higher
+/// in it where it would lie over `other`, which is said of another place. The two can be one: a tab comes
+/// where the square is that goes to the bar for it.
+pub fn label_in(place: TileRect, size: (f32, f32), other: Option<TileRect>) -> TileRect {
+    let ((x, y), (wide, high)) = (place.center(), size);
+    let label = TileRect::new(x - wide / 2.0, y - high / 2.0, wide, high);
+    let y = out_of_the_way(label, other.as_slice(), place);
+    TileRect { y, ..label }
 }
 
 /// Puts `tab` on the stage, dropped as `drop` says.
@@ -736,6 +751,66 @@ mod tests {
         assert_eq!(top(card(400.0, 330.0), &[label, second]), 416.0);
         // It stays in the window.
         assert_eq!(top(card(400.0, 635.0), &[]), 610.0);
+    }
+
+    #[test]
+    fn two_things_that_are_said_can_both_be_read() {
+        const SIZE: (f32, f32) = (130.0, 28.0);
+        let apart = |a: TileRect, b: TileRect| {
+            let beside = a.x + a.w <= b.x || b.x + b.w <= a.x;
+            beside || a.y + a.h <= b.y || b.y + b.h <= a.y
+        };
+        let place = TileRect::new(500.0, 50.0, 490.0, 290.0);
+        let first = label_in(place, SIZE, None);
+        assert_eq!(first, TileRect::new(680.0, 181.0, 130.0, 28.0));
+        // Of the same place: one below the other.
+        let second = label_in(place, SIZE, Some(first));
+        assert_eq!(second, TileRect { y: 217.0, ..first });
+        // Of two of which only what is said would touch, and above it where there is no room below.
+        for (x, y, moved) in [
+            (120.0, 20.0, 217.0),
+            (-120.0, -20.0, 217.0),
+            (129.0, 27.9, 217.0),
+        ] {
+            let near = TileRect::new(place.x + x, place.y + y, place.w, place.h);
+            let label = label_in(near, SIZE, Some(first));
+            assert_eq!((label.x, label.y), (first.x + x, moved), "{x}, {y}");
+        }
+        let low = TileRect { h: 62.0, ..place };
+        let first = label_in(low, SIZE, None);
+        let above = TileRect::new(low.x, low.y - 30.0, low.w, 80.0);
+        let label = label_in(above, SIZE, Some(first));
+        assert_eq!((first.y, label.y), (67.0, 31.0));
+        // Beside it, and right above or below it, each has the middle of its own.
+        for (x, y) in [(130.0, 0.0), (0.0, 28.0), (0.0, -28.0)] {
+            let place = TileRect::new(low.x + x, low.y + y, low.w, low.h);
+            let label = label_in(place, SIZE, Some(first));
+            assert_eq!((label.x, label.y), (first.x + x, first.y + y));
+        }
+
+        // Of a newcomer and of the square that goes for it, wherever that is dropped.
+        let mut four = desks(3, 1);
+        four.apply(StageMove::Open { beside: None }).unwrap();
+        four.apply(StageMove::ResetBalancedGrid).unwrap();
+        let ground = ground(&four);
+        let rects = four.layout(ground.stage, false).rects;
+        let mut in_one_place = 0;
+        for x in 0..40 {
+            for y in 0..24 {
+                let to = (x as f32 * 25.0, BAR_PX + y as f32 * 25.0);
+                let drag = dragged(pill(4, true), to, &ground);
+                let (Over::Square { preview, .. }, Some(goes)) = (over(&drag), drag.docks(&four))
+                else {
+                    continue;
+                };
+                in_one_place += usize::from(preview == rects[&goes]);
+                let first = label_in(preview, SIZE, None);
+                let second = label_in(rects[&goes], SIZE, Some(first));
+                assert!(apart(first, second), "{to:?}: {first:?} {second:?}");
+                assert!(rects[&goes].contains(second.center()), "{to:?}: {second:?}");
+            }
+        }
+        assert!(in_one_place > 0);
     }
 
     #[test]
@@ -1109,6 +1184,19 @@ mod tests {
         assert_eq!(docked, StageDrag::Idle);
         moving_bar.desk_changed(desks.current());
         assert!(moving_bar.is_moving());
+    }
+
+    #[test]
+    fn the_only_tab_of_a_desk_is_not_dropped_in_the_bar() {
+        let on_bar = (700.0, 20.0);
+        let one = desks(1, 0);
+        let drag = dragged(header(1), on_bar, &ground(&one));
+        assert_eq!((over(&drag), drag.says()), (Over::Nothing, None));
+        assert_eq!(dropped(header(1), on_bar, &ground(&one)), Released::Nothing);
+        // One that is alone on the stage is, with another tab to look at in the bar.
+        let two = desks(1, 1);
+        let drag = dragged(header(1), on_bar, &ground(&two));
+        assert_eq!(over(&drag), Over::Bar);
     }
 
     #[test]

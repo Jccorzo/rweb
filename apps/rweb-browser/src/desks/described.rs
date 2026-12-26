@@ -10,7 +10,7 @@
 //! What a desk remembers of the stage it had before is not in it, nor which square the results of a search
 //! open in.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{DEFAULT_DESKS, Desk, Desks, MAX_DESKS, TabMeta};
 use crate::bsp::{BspNode, MAX_STAGE_TILES, SplitAxis};
@@ -49,6 +49,10 @@ pub struct DescribedTab<T> {
     /// The tabs it leaves out ([`crate::desks::TabMeta::muted_context`]), by their number: the tabs of
     /// all desks are counted through, from 0, those of the first desk first.
     pub leaves_out: Vec<usize>,
+    /// The tabs whose text is in what it shows, by their numbers: what was selected there was looked for,
+    /// and these are the results. They are locked with each of these tabs
+    /// ([`crate::tabs::Tabs::is_off_limits`]), of which the desks themselves know nothing.
+    pub text_of: Vec<usize>,
 }
 
 impl<T> Described<T> {
@@ -69,10 +73,12 @@ impl<T> Described<T> {
 
     /// The same desks with what `f` makes of what is in each tab, asked in the order of their numbers. A tab
     /// of which it makes nothing is left out, as if it had been closed: its square goes to the one beside
-    /// it, and nothing refers to it any more. What refers to no tab goes too.
+    /// it, and nothing refers to it any more. What refers to no tab goes too. A tab that has text of a locked
+    /// one that is left out is locked itself, for nobody could tell any more why it is to be.
     pub fn pick<U>(self, mut f: impl FnMut(T) -> Option<U>) -> Described<U> {
-        // What each tab is counted as then.
+        // What each tab is counted as then, and whether it is locked.
         let mut numbers = Vec::with_capacity(self.len());
+        let mut locked = Vec::with_capacity(self.len());
         let mut count = 0;
         let desks = self.desks.into_iter().map(|desk| {
             // Where each tab of the desk is in the bar then.
@@ -81,12 +87,14 @@ impl<T> Described<T> {
             for tab in desk.tabs {
                 let holds = f(tab.holds);
                 numbers.push(holds.is_some().then_some(count));
+                locked.push(tab.locked);
                 places.push(holds.is_some().then_some(tabs.len()));
                 count += usize::from(holds.is_some());
                 tabs.extend(holds.map(|holds| DescribedTab {
                     holds,
                     locked: tab.locked,
                     leaves_out: tab.leaves_out,
+                    text_of: tab.text_of,
                 }));
             }
             let place = |at: usize| places.get(at).copied().flatten();
@@ -98,11 +106,15 @@ impl<T> Described<T> {
             }
         });
         let mut desks: Vec<_> = desks.collect();
+        let number = |before: usize| numbers.get(before).copied().flatten();
         for tab in desks.iter_mut().flat_map(|desk| &mut desk.tabs) {
-            let left_out = std::mem::take(&mut tab.leaves_out).into_iter();
-            tab.leaves_out = left_out
-                .filter_map(|number| numbers.get(number).copied().flatten())
-                .collect();
+            let is_gone = |before: &&usize| number(**before).is_none();
+            let mut gone = tab.text_of.iter().filter(is_gone);
+            tab.locked |= gone.any(|before| locked.get(*before) == Some(&true));
+            for others in [&mut tab.leaves_out, &mut tab.text_of] {
+                let before = std::mem::take(others).into_iter();
+                *others = before.filter_map(number).collect();
+            }
         }
         Described {
             desks,
@@ -120,13 +132,14 @@ impl Desks {
         let numbers: BTreeMap<TabKey, usize> = keys.zip(0..).collect();
         let tab = |(key, meta): &(TabKey, TabMeta)| {
             let left_out = meta.muted_context.iter();
-            let left_out = left_out.filter_map(|key| numbers.get(key).copied());
-            let mut leaves_out: Vec<usize> = left_out.collect();
-            leaves_out.sort_unstable();
+            // One that was closed and had again can be there by both keys.
+            let left_out = left_out.filter_map(|key| numbers.get(&self.by_now(*key)).copied());
+            let left_out: BTreeSet<usize> = left_out.collect();
             DescribedTab {
                 holds: *key,
                 locked: meta.locked,
-                leaves_out,
+                leaves_out: left_out.into_iter().collect(),
+                text_of: Vec::new(),
             }
         };
         let desks = self.desks.iter().map(|desk| {
@@ -293,6 +306,7 @@ mod tests {
             holds,
             locked: false,
             leaves_out: Vec::new(),
+            text_of: Vec::new(),
         }
     }
 
@@ -361,6 +375,7 @@ mod tests {
             holds,
             locked,
             leaves_out: leaves_out.to_vec(),
+            text_of: Vec::new(),
         };
         let first = DescribedDesk {
             tabs: vec![
@@ -399,7 +414,7 @@ mod tests {
         let opened = go(&mut others, StageMove::Open { beside: None });
         assert_eq!(opened, [StageEffect::Opened(9)]);
         // A tab that is had again as one that was closed is not one of these.
-        go(&mut others, reopen(0, 0, false));
+        go(&mut others, reopen(1, 0, 0, false));
         assert_eq!(others.current().index_of(10), Some(0));
     }
 
@@ -628,6 +643,7 @@ mod tests {
                     holds: (),
                     locked: any(4) == 0,
                     leaves_out: (0..any(4)).map(|_| any(40) as usize).collect(),
+                    text_of: (0..any(3)).map(|_| any(40) as usize).collect(),
                 };
                 let tabs = (0..tabs).map(tab).collect();
                 DescribedDesk { tabs, tree, active }
@@ -670,6 +686,7 @@ mod tests {
             holds: holds.to_owned(),
             locked,
             leaves_out: leaves_out.to_vec(),
+            text_of: Vec::new(),
         };
         let first = DescribedDesk {
             tabs: vec![

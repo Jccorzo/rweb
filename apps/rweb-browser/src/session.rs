@@ -19,7 +19,8 @@
 //!         ],
 //!         "title": "The B",
 //!         "locked": true,
-//!         "leaves_out": [1]
+//!         "leaves_out": [1],
+//!         "text_of": [2]
 //!       },
 //!       {"service": "claude", "question": "When is high tide?"},
 //!       {}
@@ -38,8 +39,8 @@
 //!   HTML page gave itself.
 //! - Of a conversation: the `service`, and its first `question`.
 //! - A tab with neither was nowhere yet.
-//! - Of any tab: whether it is `locked`, and which tabs it `leaves_out`, by their numbers through all desks
-//!   ([`crate::desks::DescribedTab::leaves_out`]).
+//! - Of any tab: whether it is `locked`, which tabs it `leaves_out`, and which it has text of (`text_of`),
+//!   both by their numbers through all desks ([`crate::desks::DescribedTab`]).
 //!
 //! Nothing else is in it: nothing of what a page shows or was given, no answer, no question but the first
 //! and nothing that went with it.
@@ -240,8 +241,10 @@ fn tab_says(tab: &DescribedTab<Holds>) -> Value {
     if tab.locked {
         say("locked", true.into());
     }
-    if !tab.leaves_out.is_empty() {
-        say("leaves_out", json!(tab.leaves_out));
+    for (name, others) in [("leaves_out", &tab.leaves_out), ("text_of", &tab.text_of)] {
+        if !others.is_empty() {
+            say(name, json!(others));
+        }
     }
     says.into()
 }
@@ -300,8 +303,8 @@ type Stays = Option<Range<usize>>;
 /// What stays of `tab` at least, and no less than the bytes that takes: of a history the page it is at.
 fn alone(tab: &DescribedTab<Holds>) -> Option<(Range<usize>, usize)> {
     let digits = |n: &usize| n.checked_ilog10().unwrap_or(0) as usize + 1;
-    let left_out: usize = tab.leaves_out.iter().map(|n| digits(n) + 1).sum();
-    let around = FRAME_BYTES + left_out;
+    let others = tab.leaves_out.iter().chain(&tab.text_of);
+    let around = FRAME_BYTES + others.map(|n| digits(n) + 1).sum::<usize>();
     let bytes_of = |text: Option<&str>| text.map_or(0, bytes_of);
     match &tab.holds {
         Holds::Nothing => Some((0..0, around)),
@@ -486,11 +489,13 @@ fn whole(said: &Value) -> Option<usize> {
 
 /// A tab, with nothing in it when it is to be left out: the numbers of the others count it all the same.
 fn tab(said: &Value) -> DescribedTab<Option<Holds>> {
+    let others = |name| list(said, name).iter().filter_map(whole).collect();
     DescribedTab {
         holds: holds(said),
         // Whoever wrote something there did not mean that anybody may read it.
         locked: !matches!(said.get("locked"), None | Some(Value::Bool(false))),
-        leaves_out: list(said, "leaves_out").iter().filter_map(whole).collect(),
+        leaves_out: others("leaves_out"),
+        text_of: others("text_of"),
     }
 }
 
@@ -605,7 +610,8 @@ mod tests {
                     ],
                     "title": "The B",
                     "locked": true,
-                    "leaves_out": [1]
+                    "leaves_out": [1],
+                    "text_of": [2]
                 },
                 {"service": "claude", "question": "When is high tide?"},
                 {}
@@ -631,6 +637,7 @@ mod tests {
             holds,
             locked: false,
             leaves_out: Vec::new(),
+            text_of: Vec::new(),
         }
     }
 
@@ -666,7 +673,7 @@ mod tests {
             *title = Some("The B".to_owned());
         }
         first.locked = true;
-        first.leaves_out = vec![1];
+        (first.leaves_out, first.text_of) = (vec![1], vec![2]);
         let asked = Holds::Conversation {
             service: ProviderId::Claude,
             question: Some("When is high tide?".to_owned()),
@@ -818,6 +825,7 @@ mod tests {
             for tab in described.desks.iter_mut().flat_map(|desk| &mut desk.tabs) {
                 tab.locked = self.is(3);
                 tab.leaves_out = (0..all).filter(|_| self.is(9)).collect();
+                tab.text_of = (0..all).filter(|_| self.is(9)).collect();
             }
             described
         }
@@ -971,6 +979,8 @@ mod tests {
             assert_eq!(first_with("/locked", value.clone()), locked, "{says}");
             let none = with(&|tab| tab.leaves_out.clear());
             assert_eq!(first_with("/leaves_out", value.clone()), none, "{says}");
+            let none = with(&|tab| tab.text_of.clear());
+            assert_eq!(first_with("/text_of", value.clone()), none, "{says}");
             let title = with(&|tab| {
                 if let Holds::Page { title, .. } = &mut tab.holds {
                     *title = (value == json!("x")).then(|| "x".to_owned());
@@ -1055,7 +1065,7 @@ mod tests {
         let mut left = shown();
         let desk = &mut left.desks[0];
         desk.tabs.remove(1);
-        desk.tabs[0].leaves_out.clear();
+        (desk.tabs[0].leaves_out, desk.tabs[0].text_of) = (vec![], vec![1]);
         (desk.tree, desk.active) = (Some(BspNode::Leaf(0)), None);
         left
     }
@@ -1549,6 +1559,7 @@ mod tests {
             "pages.y",
             "tabs.at",
             "tabs.leaves_out",
+            "tabs.text_of",
             "tabs.locked",
             "tabs.pages",
             "tabs.question",
@@ -1653,9 +1664,13 @@ mod tests {
             question: Some("\u{1}".repeat(900)),
         }]);
         let tab = &mut described.desks[0].tabs[0];
-        (tab.locked, tab.leaves_out) = (true, vec![0, 9, 10, 99, 100, 999, usize::MAX]);
-        let (_, bytes) = alone(tab).unwrap();
-        assert!(tab_says(tab).to_string().len() + 1 < bytes);
+        // A few others, and so many that what stands around them does not matter.
+        for times in [1, 100] {
+            let others = [0, 9, 10, 99, 100, 999, usize::MAX].repeat(times);
+            (tab.locked, tab.leaves_out, tab.text_of) = (true, others.clone(), others);
+            let (_, bytes) = alone(tab).unwrap();
+            assert!(tab_says(tab).to_string().len() + 1 < bytes);
+        }
         (described.front, described.desks[0].active) = (usize::MAX, Some(usize::MAX));
         described.desks[0].tabs.clear();
         assert!(to_text(&described).len() < 2 * FRAME_BYTES);
