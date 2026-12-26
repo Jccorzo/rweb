@@ -44,6 +44,8 @@ it.** That is its only representation; the pixel offset is derived. Consequences
   document with no block in common with the previous one starts at the top.
 - A width change re-estimates every block and keeps the anchor block, scaling the offset into
   it by the block's new height over its old one.
+- Another theme lays all text out anew too, and the anchor is found again from the line the reader is at
+  (see [Another size of the text](#another-size-of-the-text)).
 
 ## Laziness
 
@@ -56,8 +58,9 @@ of blocks more than three overscans away are dropped; their exact heights stay.
 
 Anything that needs geometry off screen lays the block out on demand: hit testing during a
 drag, selection rectangles, and jumps. `Flow::reveal` (used by find) scrolls to a target and
-lays out the blocks that come into view, repeating until none of them is an estimate, so the
-target lands where asked even when the estimates above it were off.
+lays out the blocks that come into view, those nearest to the target first, repeating until none of them
+is an estimate, so the target lands where asked even when the estimates above it were off, and nothing is
+laid out that is not in view then.
 
 ## Another size of the text
 
@@ -68,6 +71,35 @@ around one) never gets thinner than a pixel, or than it was if that was less. Sc
 size each time and not the one shown, and a size that comes back is the one it was. What is no length of the
 theme stays as it is: an image has its own size, up to the width of the column, and the scrollbar is the
 view's.
+
+`Flow::set_theme` shows the document in another theme. It lays all text out anew: every block gets a new
+estimate, and what is in view is laid out. The reader stays where they are:
+
+- **The place.** It is the first line in view, all of it (a line that less than a pixel is missing of is),
+  by its first byte. After the change the line that has that byte begins at the same height of the view,
+  also in the middle of a long paragraph whose lines break elsewhere now. Above it is as much as there is
+  room for: at a smaller size a line may come into view there that was not.
+- Where no line begins in the view, the line counts that goes on into it, and where there is none
+  either, as in an image higher than the view, the part of the block that is at the top stays there. The
+  description of an image does not count, for the image is drawn over it.
+- A view that shows the top of the document goes on showing it, and nothing is laid out for that before
+  the next frame.
+- **The place is held.** The line that has the byte may begin before it, so a place that was read again
+  with each change would go up in the text a little every time. It stays the one that was read first while
+  the line is where it was put, so several changes before a frame are one, and a size that comes back
+  shows what it showed. That is also so when the document had too little above or below the place in
+  between, at a size where all of it fits into the view, say. Once the reader scrolls, or goes to a match or
+  a link that was not in view, the next change reads where they are then; `Flow::scroll_to` says so even
+  where it moves nothing.
+- The selection, the find with its matches and the current one, the link the keyboard is at and the sizes of
+  the images are not touched: the first are places in the text. None of them scrolls anything.
+- Blocks that arrive afterwards are laid out as the rest is.
+
+The theme that is there already changes nothing.
+
+An anchor (`Flow::anchor`) counts at the size it was read at. An embedder that keeps one, to go back to the
+document later, keeps that size with it: it sets that theme, goes to the anchor (`Flow::reveal`), and sets the
+theme of now, all before a frame.
 
 ## Document updates
 
