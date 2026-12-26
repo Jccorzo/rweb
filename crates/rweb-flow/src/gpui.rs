@@ -898,12 +898,16 @@ impl Render for DocumentFlow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let told = Rc::<RefCell<Told>>::default();
         let of_frame = told.clone();
+        let title = self.document().title.as_deref();
+        let title = title.filter(|title| !title.trim().is_empty());
+        let title = title.unwrap_or("Document").to_owned();
         div()
             // Its id and role make what has the focus a node for assistive technology, which it must be
             // to have an active descendant.
             .id("document-flow")
             .test_support()
             .role(accesskit::Role::Document)
+            .aria_label(title)
             .a11y_synthetic_children(move |builder| of_frame.borrow_mut().push(builder))
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
