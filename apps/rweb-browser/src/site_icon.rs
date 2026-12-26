@@ -67,9 +67,9 @@ const COLOURED: f32 = 0.2;
 
 // --- Which, and when -----------------------------------------------------------------------------
 
-/// The origin whose icon stands beside the title of `tab`: that of its address, as the title is.
+/// The origin whose icon stands beside the title of `tab`: that of the address the header shows.
 pub fn site_of(tab: &BrowserTab) -> Option<&str> {
-    tab.address().map(|address| address.origin.as_str())
+    tab.asked().map(|address| address.origin.as_str())
 }
 
 /// Whether the page at the address of `tab` came from its server and shows. One that is on its way did

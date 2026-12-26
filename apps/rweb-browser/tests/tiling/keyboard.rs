@@ -7,14 +7,14 @@ use rweb_browser::desks::DockEdge;
 use rweb_browser::gpui::{ToggleMenu, ToggleShortcuts};
 use rweb_webview::scripted::Call;
 
-use super::bar::ANSWERS;
+use super::bar::{ANSWERS, asked_in_a_corner};
 use super::commands::{PLACES, Places, act, is_drawn};
 use super::gestures::{finds, in_overlay, press_at_once, typing};
 use super::web_views::{generation, html_squares, native};
 use super::*;
 
 /// The buttons of the browser's whose focus is not told: one that has it has a strong border.
-const BUTTONS: [&str; 18] = [
+const BUTTONS: [&str; 21] = [
     "back",
     "forward",
     "reload",
@@ -24,6 +24,9 @@ const BUTTONS: [&str; 18] = [
     "lock",
     "solo",
     "dock",
+    "close",
+    "strip-again",
+    "devtools-close",
     "find-previous",
     "find-next",
     "find-close",
@@ -62,12 +65,7 @@ fn place_of_ring(h: &Harness, cx: &mut TestAppContext) -> Option<Vec<String>> {
             let here = if !is_page && is_browsers || OVER_PAGE.contains(&id) {
                 let borders = boxes_at(w, element.bounds());
                 let border = borders.iter().map(|q| q.border_color.a).fold(0., f32::max);
-                // One that leads nowhere is fainter, and shows only then.
-                let least = match id {
-                    "back" | "forward" => 0.3,
-                    _ => 0.99,
-                };
-                border > least
+                border > 0.99
             } else {
                 element.focused() == Some(true)
             };
@@ -430,7 +428,7 @@ async fn a_command_is_for_the_square_whose_button_has_the_keyboard(cx: &mut Test
         }
     }
     for seen in &seen {
-        for id in ["back", "engine-badge", "url", "lock", "dock"]
+        for id in ["reload", "engine-badge", "url", "lock", "dock"]
             .into_iter()
             .chain(ANSWERS)
         {
@@ -872,12 +870,12 @@ async fn tab_goes_from_a_field_of_the_browser_s_to_the_buttons_beside_it(cx: &mu
         h.press(cx, "shift-tab", 3);
         assert_eq!(field_with_focus(&h, cx), field);
         assert!(in_field(&h, cx, &field).0.ends_with('x'));
-        // Those before it.
-        let before = rings(&h, cx, ["shift-tab"; 4]);
-        assert_eq!(before, ["engine-badge", "reload", "forward", "back"]);
-        h.press(cx, "tab", 4);
+        // Those before it: there is nowhere to go back to, nor forward.
+        let before = rings(&h, cx, ["shift-tab"; 2]);
+        assert_eq!(before, ["engine-badge", "reload"]);
+        h.press(cx, "tab", 2);
         // After them comes its own page, and it is typed no more.
-        assert_eq!(rings(&h, cx, ["tab"; 4])[3], first);
+        assert_eq!(rings(&h, cx, ["tab"; 5])[3..], ["close", first]);
         assert!(!typing(&h, cx, tab));
 
         stage(&h, cx, StageMove::Focus(tab));
@@ -895,5 +893,74 @@ async fn tab_goes_from_a_field_of_the_browser_s_to_the_buttons_beside_it(cx: &mu
         h.types(cx, "nowhere");
         assert_eq!(rings(&h, cx, ["tab"; 2]), ["find-close", "first"]);
         h.press(cx, "escape", 1);
+    }
+}
+
+/// Find is no part of the window while a prompt has the room of its row: F6 goes past it both ways.
+#[gpui_kit::test]
+async fn a_key_goes_round_past_find_while_it_has_no_row(cx: &mut TestAppContext) {
+    let (h, tabs) = asked_in_a_corner(cx, &[Capability::ClipboardRead]).await;
+    let corner = tabs[0];
+    // The caret is in the field of its page.
+    stage(&h, cx, StageMove::Focus(corner));
+    h.update(cx, |w, cx| w.find_text("e", cx));
+    super::commands::resize(&h, cx, 1000., 430.);
+    h.frame(cx, |w, _| assert!(w.try_find("find-bar").is_none()));
+    let pill = pill_id(corner);
+    let round = ["prompt-deny", "url", &pill, "draft", "prompt-deny"];
+    assert_eq!(rings(&h, cx, ["f6"; 5]), round);
+    let round = ["draft", &pill, "url", "prompt-deny", "draft"];
+    assert_eq!(rings(&h, cx, ["shift-f6"; 5]), round);
+}
+
+/// F6 has the square down that it goes to something of, as the other keys do.
+#[gpui_kit::test]
+async fn a_key_goes_round_while_the_active_square_is_in_the_air(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let (h, tabs) = squares(cx, &server, &["/tall", "/draft"]).await;
+    let two = tabs[1];
+    stage(&h, cx, StageMove::DockToBar(two));
+    begin(&h, cx, StageMove::BringBack(two));
+    turn(&h, cx, 100);
+    let flies = |h: &Harness, cx: &mut TestAppContext| {
+        h.frame(cx, |w, _| w.try_find(("card", two)).is_some())
+    };
+    assert!(flies(&h, cx));
+    h.press(cx, "f6", 1);
+    assert!(!flies(&h, cx));
+    assert_eq!(ring(&h, cx), "url");
+}
+
+/// Enter that ends what an input method composes in a line of a page does no more than that: the page has the
+/// text then, and the next one is its own.
+#[gpui_kit::test]
+async fn enter_ends_what_is_composed_in_a_page(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    fixture::serve(&server, "/keys", "/keys", CapabilityMask::EMPTY);
+    go(&h, cx, "/keys");
+    h.ready(cx).await;
+    let keys = active(&h, cx);
+    for enter in ["enter", "secondary-enter"] {
+        let before = h.update(cx, |w, _| text_in(w, keys, "told"));
+        click(&h, cx, keys, "words");
+        h.press(cx, "end", 1);
+        let field = field_with_focus(&h, cx);
+        let was = in_field(&h, cx, &field).0;
+        h.frame(cx, |w, cx| {
+            TestInput::new(handler(&field), w).compose_text(None, "now", None, cx);
+        });
+        h.press(cx, enter, 1);
+        cx.run_until_parked();
+        let composed = in_field(&h, cx, &field);
+        assert_eq!((composed.0, composed.1), (format!("{was}now"), None));
+        let told = h.update(cx, |w, _| text_in(w, keys, "told"));
+        assert_eq!(told, before, "{enter} is no key of the page's");
+        h.press(cx, "enter", 1);
+        h.until(cx, "the submit", |w, _| {
+            let told = text_in(w, keys, "told");
+            told == format!("{before}submit ")
+        })
+        .await;
     }
 }

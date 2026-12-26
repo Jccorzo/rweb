@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use super::typed::quoted;
 use super::{Chip, ChipState, Tabs};
 use crate::ai::{AskRefused, EXPLAIN, Passage, Piece, PromptSource};
-use crate::providers::AiService;
+use crate::providers::{AiService, ProviderId};
 use crate::tab::{BrowserTab, shown_title};
 use crate::web::TabKey;
 
@@ -28,7 +28,7 @@ pub struct Goes {
     /// that go with this question, and of those that went with one before that it is not known to have.
     pub squares: usize,
     /// What it has from before and gets again with the conversation, though none of it goes with a
-    /// question now: the oldest first.
+    /// question now: the oldest first. Two pages or conversations that are called the same are in it twice.
     pub had: Vec<Had>,
     /// It needs a key that is not there. The question waits for that, and nothing goes.
     pub lacks_key: bool,
@@ -51,6 +51,8 @@ pub enum Had {
     Page(String),
     /// What was said in the conversation with this first question. So it is with its square.
     Conversation(String),
+    /// The same where another one that it has began with that question too: whose this one is.
+    ConversationWith(ProviderId, String),
     /// A passage of the page at this host and path, or of what was said in a conversation, when the text of
     /// that is not among these. Its square is locked now. (While it is not the passage is no more than what
     /// the conversation shows, whatever goes of the square.)
@@ -58,11 +60,15 @@ pub enum Had {
 }
 
 impl Had {
-    /// What it is, in the words of a line about it.
-    fn says(&self) -> String {
+    /// What it is, in the words of a line about it, or what `count` of them are that are called the same.
+    fn says(&self, count: usize) -> String {
         match self {
-            Self::Page(at) => format!("the text of {}", shown_title(at)),
-            Self::Conversation(question) => format!("the conversation {}", quoted(question)),
+            Self::Page(at) => format!("the text of {}", named_page(at, count)),
+            Self::Conversation(question) => named_conversation(question, count),
+            Self::ConversationWith(service, question) => {
+                let conversation = named_conversation(question, count);
+                format!("{conversation} with {}", service.name())
+            }
             Self::Passage(of) => format!("a passage of {}", shown_title(of)),
         }
     }
@@ -95,7 +101,7 @@ impl Goes {
             return None;
         }
         let it = if self.had.len() > 1 { "them" } else { "it" };
-        let all = listed_first(self.had.iter().map(Had::says).collect());
+        let all = listed_first(&self.had, Had::says);
         let name = service.id().name();
         Some(format!(
             "{name} has {all} from before, and gets {it} again."
@@ -112,12 +118,40 @@ pub(super) fn listed(mut all: Vec<String>) -> String {
     }
 }
 
-/// The first of `all` as they stand in a sentence, [`MAX_NAMED`] at the most, and how many more there are.
-pub(super) fn listed_first(mut all: Vec<String>) -> String {
-    let more = all.len().saturating_sub(MAX_NAMED);
-    all.truncate(MAX_NAMED);
-    all.extend((more > 0).then(|| format!("{more} more")));
-    listed(all)
+/// The first of `all` as they stand in a sentence, and how many more there are. Those that are the same are
+/// said once, by `says` with how many there are, and [`MAX_NAMED`] of that at the most.
+pub(super) fn listed_first<T: PartialEq>(all: &[T], says: impl Fn(&T, usize) -> String) -> String {
+    let mut counted: Vec<(&T, usize)> = Vec::new();
+    for one in all {
+        match counted.iter_mut().find(|(of, _)| *of == one) {
+            Some((_, count)) => *count += 1,
+            None => counted.push((one, 1)),
+        }
+    }
+    let more = counted.iter().skip(MAX_NAMED).map(|(_, count)| count);
+    let more: usize = more.sum();
+    let named = counted.iter().take(MAX_NAMED);
+    let mut named: Vec<_> = named.map(|(one, count)| says(one, *count)).collect();
+    named.extend((more > 0).then(|| format!("{more} more")));
+    listed(named)
+}
+
+/// The page at the host and path `at`, or `count` of them: what tells them apart is left out of that.
+pub(super) fn named_page(at: &str, count: usize) -> String {
+    let at = shown_title(at);
+    match count {
+        1 => at,
+        count => format!("{count} pages at {at}"),
+    }
+}
+
+/// The conversation that began with `question`, or `count` that did.
+pub(super) fn named_conversation(question: &str, count: usize) -> String {
+    let question = quoted(question);
+    match count {
+        1 => format!("the conversation {question}"),
+        count => format!("{count} conversations {question}"),
+    }
 }
 
 impl Tabs {
@@ -140,30 +174,46 @@ impl Tabs {
         let waiting = waiting.filter_map(|source| source.of.as_ref());
         let squares: BTreeSet<&Piece> = now.iter().chain(waiting).collect();
 
+        let of_all = conversation.had().flat_map(|prompt| &prompt.sources);
+        let of_all: Vec<&PromptSource> = of_all.collect();
+        // Whose a conversation is, where its first question does not tell it from another one.
+        let whose = |source: &PromptSource| {
+            let mut others = of_all.iter();
+            let alike =
+                |other: &&PromptSource| other.title == source.title && other.of != source.of;
+            let tab = others.any(alike).then_some(source.of.as_ref()?.square())?;
+            Some(self.tab(tab)?.conversation()?.provider())
+        };
         let mut had = Vec::new();
         for prompt in conversation.had() {
             let is_away = |source: &&PromptSource| !source.of.iter().all(|of| squares.contains(of));
-            let name = |source: &PromptSource| match source.url.is_empty() {
-                true => Had::Conversation(source.title.clone()),
-                false => Had::Page(source.title.clone()),
+            let name = |source: &PromptSource| match (source.url.is_empty(), whose(source)) {
+                (true, Some(service)) => Had::ConversationWith(service, source.title.clone()),
+                (true, None) => Had::Conversation(source.title.clone()),
+                (false, _) => Had::Page(source.title.clone()),
             };
-            had.extend(prompt.sources.iter().filter(is_away).map(name));
+            let away = prompt.sources.iter().filter(is_away);
+            had.extend(away.map(|source| (source.of.as_ref().map(Piece::thing), name(source))));
             let is_locked = |square: &TabKey| self.desks.is_locked(*square);
             let passage = prompt.passage.iter();
             let passage = passage.filter(|passage| passage.squares.iter().any(is_locked));
-            had.extend(passage.map(|passage| Had::Passage(passage.title.clone())));
+            had.extend(passage.map(|passage| (None, Had::Passage(passage.title.clone()))));
         }
-        let mut all = Vec::new();
-        for one in &had {
+        let mut all: Vec<(_, Had)> = Vec::new();
+        for (thing, one) in &had {
             let is_part = match one {
-                Had::Passage(of) => {
-                    let whole = [Had::Page(of.clone()), Had::Conversation(of.clone())];
-                    whole.iter().any(|whole| had.contains(whole))
-                }
+                Had::Passage(of) => had.iter().any(|(_, whole)| match whole {
+                    Had::Page(is) | Had::Conversation(is) | Had::ConversationWith(_, is) => {
+                        is == of
+                    }
+                    Had::Passage(_) => false,
+                }),
                 _ => false,
             };
-            if !is_part && !all.contains(one) {
-                all.push(one.clone());
+            // The same thing is there once, and another one that is called the same is one more.
+            let is_same = |(other, is): &(_, Had)| is == one && (thing.is_none() || other == thing);
+            if !is_part && !all.iter().any(is_same) {
+                all.push((*thing, one.clone()));
             }
         }
         let passage = self.passage_that_waits(reader);
@@ -172,7 +222,7 @@ impl Tabs {
             conversation: !conversation.turns().is_empty(),
             passage: passage.map(|(passage, _)| extent(passage)),
             squares: squares.len(),
-            had: all,
+            had: all.into_iter().map(|(_, one)| one).collect(),
             lacks_key,
         })
     }

@@ -55,10 +55,12 @@ pub enum Tip {
     Badge(TabKey),
     /// The shield.
     Lock(TabKey),
-    /// The one that gives the square the stage, or brings the others beside it.
+    /// The one that gives the square the stage alone.
     Solo(TabKey),
     /// The one that puts the square in the bar.
     Dock(TabKey),
+    /// The one that closes the square and its tab.
+    CloseSquare(TabKey),
     /// The one that takes away what the browser has to say of this tab.
     Dismiss(TabKey),
     /// The one that goes to the match before, in the row of find.

@@ -30,7 +30,7 @@ use rweb_view::behaviour;
 use rweb_view::overlay::{OverlayKey, OverlayKind};
 
 use super::overlays::Held;
-use super::{BrowserWindow, Follow, Look, NativeWebViews, TabUi, has_focus, page};
+use super::{BrowserWindow, Follow, Look, NativeWebViews, TabUi, has_focus, page, theme};
 use crate::bsp::SplitSide;
 use crate::commands::StageCommand;
 use crate::desks::{DockEdge, StageMove};
@@ -495,6 +495,7 @@ pub const KEY_CONTEXT: &str = "Browser";
 /// is the command key on macOS and control elsewhere.
 pub fn init(cx: &mut App) {
     gpui_kit::init(cx);
+    theme::fields(cx);
     rweb_flow::gpui::init(cx);
     let context = KeyBindingContextPredicate::parse(KEY_CONTEXT)
         .ok()
@@ -1138,13 +1139,18 @@ impl BrowserWindow {
         }
         if self.overlay.is_some() {
             self.focus_overlay(window, cx);
-            self.refocus = false;
+            (self.refocus, self.leaves_find) = (false, false);
             return;
         }
-        if has_focus(&self.find_input, window, cx) {
+        if self.find_focus.is_focused(window) && self.find_has_row(window) {
+            let field = self.find_input.focus_handle(cx);
+            self.take_focus(&field, window, cx);
+        }
+        let leaves_find = std::mem::take(&mut self.leaves_find);
+        if has_focus(&self.find_input, window, cx) || self.find_focus.is_focused(window) {
             // No move of the stage takes the focus from who types there. Once find is closed the
             // active square has it.
-            self.refocus = !self.find_is_open();
+            self.refocus = leaves_find || !self.find_is_open();
         }
         if !self.refocus
             && let Some(id) = self.square_with_focus(window, cx)
@@ -1173,12 +1179,18 @@ impl BrowserWindow {
 
     /// Brings the focus back to the window when what had it is not drawn any more: its square went,
     /// or its page changed. The frame that leaves it out is the one being made, so this is done
-    /// again after it.
+    /// again after it. Find keeps it while it has no row: nothing takes what is typed then, for it was
+    /// meant for no page, and the field has it again with the row.
     pub(super) fn bring_focus_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.overlay.is_some() {
             self.focus_overlay(window, cx);
         } else if self.focus.is_focused(window) || self.focus_is_nowhere(window, cx) {
-            self.take_focus(&self.free_focus(), window, cx);
+            let typed_there = self.find_is_open() && has_focus(&self.find_input, window, cx);
+            let to = match typed_there {
+                true => self.find_focus.clone(),
+                false => self.free_focus(),
+            };
+            self.take_focus(&to, window, cx);
         }
     }
 
@@ -1218,8 +1230,7 @@ impl BrowserWindow {
         }
         if has_focus(&self.find_input, window, cx) {
             // Drawn while find has a row, whatever is on the stage. When find closed, the frame that
-            // leaves it out gives the focus to the active square. What was typed for find goes into no
-            // page when a page takes the row's room.
+            // leaves it out gives the focus to the active square.
             return self.find_is_open() && !self.find_has_row(window);
         }
         // All that is in the window is in its key context, and what the last frame did not draw in
@@ -1295,7 +1306,7 @@ impl BrowserWindow {
     /// The same with nothing on the stage: to what an overlay took it from, else to the window.
     fn give_focus_beside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.refocus = false;
-        let held = self.held_in(None, window);
+        let held = self.held_in(None, window, cx);
         let to = held.unwrap_or_else(|| self.focus.clone());
         self.take_focus(&to, window, cx);
         self.place_has_it();
@@ -1314,7 +1325,7 @@ impl BrowserWindow {
         let (tab, ui) = (self.tabs.tab(id)?, self.ui.get(&id)?);
         let question = ui.question.as_ref().map(|q| q.field.focus_handle(cx));
         let had = ui.had_focus.as_ref().filter(|had| ui.holds(had, cx));
-        Some(if let Some(held) = self.held_in(Some(id), window) {
+        Some(if let Some(held) = self.held_in(Some(id), window, cx) {
             held
         } else if tab.typing().is_text() || tab.is_blank() {
             ui.url.focus_handle(cx)
@@ -1425,11 +1436,21 @@ impl BrowserWindow {
     /// A key pressed in the window: when the page has the focus and bound it, its node is
     /// activated as a click activates it, and the key goes no further. One held down does so
     /// once. Returns whether the page took it.
-    fn page_key(&mut self, event: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) -> bool {
+    fn page_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         // The page has the keys while the focus is in it, or nowhere: not while it is in a field
         // or a button of the browser's.
         let id = self.active_id();
         if !self.has_keys(id, window, cx) {
+            return false;
+        }
+        let composes = |ui: &TabUi| ui.inputs.is_composing(window, cx);
+        if event.keystroke.key == "enter" && self.ui.get(&id).is_some_and(composes) {
+            // It ends that, and is no key of the page's.
             return false;
         }
         let tab = self.tabs.active_mut();

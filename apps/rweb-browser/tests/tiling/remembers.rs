@@ -157,15 +157,20 @@ async fn the_buttons_say_what_the_stage_goes_back_to(cx: &mut TestAppContext) {
     stage(&h, cx, StageMove::DockToBar(tabs[3]));
     assert_eq!(all(&h, cx), "Show Tabs Side by Side");
     let as_it_was = layout(&h, cx);
-    for button in ["the bar's", "the header's"] {
+    for way in ["the button", "a double click"] {
         push(&h, cx, tabs[0], "solo");
-        let back = "Back to your 3 squares";
-        assert_eq!((all(&h, cx), its(&h, cx)), (back.into(), back.into()));
-        match button {
-            "the bar's" => click_on(&h, cx, "spread"),
-            _ => push(&h, cx, tabs[0], "solo"),
+        assert_eq!(all(&h, cx), "Back to your 3 squares");
+        // Its header has no button for that: the one square there is has the bar's.
+        assert!(super::bar::at(&h, cx, tabs[0], "solo").is_none());
+        match way {
+            "the button" => click_on(&h, cx, "spread"),
+            _ => {
+                let handle = super::bar::at(&h, cx, tabs[0], "handle").unwrap();
+                super::bar::double_click_at(&h, cx, handle.center());
+                rest(&h, cx);
+            }
         }
-        assert_eq!(layout(&h, cx), as_it_was, "{button}");
+        assert_eq!(layout(&h, cx), as_it_was, "{way}");
     }
     // As many as there are by now.
     stage(&h, cx, StageMove::Solo(tabs[0]));
@@ -175,10 +180,9 @@ async fn the_buttons_say_what_the_stage_goes_back_to(cx: &mut TestAppContext) {
     assert_eq!(all(&h, cx), "Show Tabs Side by Side");
 }
 
-/// A page alone in the window stays there: the key of the bar does nothing with it, and the button on its
-/// header does what it says.
+/// The only page of a desk stays where the user sees it: the key of the bar does nothing with it.
 #[gpui_kit::test]
-async fn the_only_page_is_put_away_by_its_button_alone(cx: &mut TestAppContext) {
+async fn the_only_page_stays_on_the_stage(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let (h, tabs) = squares(cx, &server, &["/draft"]).await;
     click(&h, cx, tabs[0], "draft");
@@ -187,14 +191,13 @@ async fn the_only_page_is_put_away_by_its_button_alone(cx: &mut TestAppContext) 
         assert_eq!(on_stage(&h, cx), tabs, "{keys}");
     }
     assert!(focused(&h, cx, tabs[0], "draft"));
-    for keys in ["secondary-d", "secondary-shift-d"] {
-        push(&h, cx, tabs[0], "dock");
-        assert!(on_stage(&h, cx).is_empty());
-        h.press(cx, keys, 1);
-        rest(&h, cx);
-        assert_eq!(on_stage(&h, cx), tabs, "{keys}");
-        assert!(focused(&h, cx, tabs[0], "draft"));
-    }
+    // Nor does the pointer, and its header has no button for it.
+    let handle = super::bar::at(&h, cx, tabs[0], "handle").unwrap().center();
+    let bar = super::pointer::bar(&h, cx);
+    super::pointer::drag(&h, cx, handle, bar);
+    rest(&h, cx);
+    assert_eq!(on_stage(&h, cx), tabs);
+    assert!(super::bar::at(&h, cx, tabs[0], "dock").is_none());
 }
 
 #[gpui_kit::test]

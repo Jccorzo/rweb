@@ -26,8 +26,11 @@ use crate::about::About;
 use crate::bsp::{Gutter, SplitAxis, TileRect};
 use crate::commands::StageCommand;
 use crate::desks::StageMove;
-use crate::drag::{GOES_TO_BAR, Grab, Ground, Over, Press, Released, StageDrag, out_of_the_way};
+use crate::drag::{
+    GOES_TO_BAR, Grab, Ground, Over, Press, Released, StageDrag, label_in, out_of_the_way,
+};
 use crate::tab::{BrowserTab, Nav};
+use crate::urlbar::Typing;
 use crate::web::TabKey;
 
 /// How far the card of a dragged tab is from the pointer, in pixels: what is under the pointer can be
@@ -41,9 +44,9 @@ const CARD_HIGH_PX: f32 = 30.0;
 /// How much ink lies over the place that something goes to.
 const MARKED_ALPHA: f32 = 0.12;
 
-/// How high what is said there is, in pixels, and how wide the card takes it for at most.
+/// How high what is said there is, in pixels, and how wide it is taken for at most by what keeps off it.
 const SAID_PX: f32 = 28.0;
-const SAID_WIDE_PX: f32 = 130.0;
+const SAID_WIDE_PX: f32 = 150.0;
 
 /// How much of a square that is being dragged can be seen where it was.
 pub(super) const DRAGGED_OPACITY: f32 = 0.35;
@@ -75,6 +78,8 @@ enum Twice {
     Ground,
     /// The button that closes this tab.
     Close(TabKey),
+    /// The one that locks this square.
+    Lock(TabKey),
 }
 
 /// What is known of the pointer besides what it drags ([`StageDrag`]).
@@ -87,10 +92,13 @@ pub(super) struct Pointer {
     presses: u64,
     /// What was pressed last of what [`Twice`] names, and with which press.
     last: Option<(Twice, u64)>,
-    /// The press on the button that closes a tab came right after one on something else.
+    /// The press on a button that closes a tab, or locks a square, came right after one on something else.
     stray: bool,
     /// The tabs whose address is typed no more after the press under way, if that is beside it.
     leaves: Vec<TabKey>,
+    /// What was typed on screen when that press began. The line below the header stays until the release, for
+    /// without it the page would move from under the pointer, and nothing would be clicked.
+    pub(super) typed: Vec<(TabKey, Typing)>,
     /// The tab whose web view had the keyboard until that press.
     pub(super) web: Option<TabKey>,
     /// That press is on a button that opens an overlay, which gives the keyboard back when it closes.
@@ -100,6 +108,12 @@ pub(super) struct Pointer {
 }
 
 impl Pointer {
+    /// Whether the press before the one under way was on a button that closes a tab.
+    fn closed_before(&self) -> bool {
+        self.last
+            .is_some_and(|(on, press)| matches!(on, Twice::Close(_)) && press + 1 == self.presses)
+    }
+
     /// How many presses in a row were on `on`, with the one under way, where the platform counts
     /// `count`. The one before may have been on something else, which was gone after it.
     fn clicks(&mut self, on: Twice, count: usize) -> usize {
@@ -283,8 +297,12 @@ impl BrowserWindow {
         cx: &mut Context<Self>,
     ) {
         self.pointer.presses += 1;
+        self.pointer.typed.clear();
         if self.overlay.is_none() {
             self.pointer.leaves = self.typed_on_screen();
+            let typed = self.pointer.leaves.iter();
+            let typed = typed.filter_map(|id| Some((*id, self.tabs.tab(*id)?.typing().clone())));
+            self.pointer.typed = typed.collect();
             self.pointer.web = self.native_focus();
             self.pointer.opens = false;
             // What it is on says first whether it leaves them.
@@ -334,15 +352,31 @@ impl BrowserWindow {
         }
     }
 
+    /// The press is over, and what it kept in its place goes with the next frame.
+    fn let_go_of_typed(&mut self, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.pointer.typed).is_empty() {
+            cx.notify();
+        }
+    }
+
     /// The button that closes tab `id` was pressed.
     pub(super) fn close_pressed(&mut self, id: TabKey, event: &MouseDownEvent) {
         let count = event.click_count;
-        self.pointer.stray = self.pointer.clicks(Twice::Close(id), count) < count;
+        // Who clicks a third time and more does not do that by mistake.
+        let goes_on = count > 2 && self.pointer.closed_before();
+        self.pointer.stray = self.pointer.clicks(Twice::Close(id), count) < count && !goes_on;
     }
 
-    /// Whether `click` on that button closes the tab. The second of two clicks does not when the first was
-    /// on something else: that brought the button under the pointer.
-    pub(super) fn closes(&self, click: &ClickEvent) -> bool {
+    /// The button that locks square `id` was pressed.
+    pub(super) fn lock_pressed(&mut self, id: TabKey, event: &MouseDownEvent) {
+        let count = event.click_count;
+        self.pointer.stray = self.pointer.clicks(Twice::Lock(id), count) < count;
+    }
+
+    /// Whether `click` on one of these buttons is meant for that. The second of two clicks is not when the
+    /// first was on something else: that brought the button under the pointer. So a double click closes one
+    /// tab, and each click after it one more; and one that closes a square locks none, nor unlocks it.
+    pub(super) fn is_meant(&self, click: &ClickEvent) -> bool {
         click.is_keyboard() || !self.pointer.stray
     }
 
@@ -382,6 +416,9 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if event.pressed_button.is_none() {
+            self.let_go_of_typed(cx);
+        }
         if self.drag.held().is_none() {
             return false;
         }
@@ -412,6 +449,7 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.let_go_of_typed(cx);
         if event.button != MouseButton::Left {
             return false;
         }
@@ -460,7 +498,7 @@ impl BrowserWindow {
     /// changed under the drag.
     fn drag_changed(&mut self, mv: Option<StageMove>, cx: &mut Context<Self>) {
         if let Some(mv) = mv {
-            let _ = self.apply_stage(mv, cx);
+            let _ = self.apply_dropped(mv, cx);
         }
         self.sync_overlays();
         cx.notify();
@@ -507,8 +545,12 @@ impl BrowserWindow {
         let says = self.drag.says();
         let docks = self.drag.docks(self.tabs.desks());
         let going = docks.and_then(|tab| self.square_rect(tab, window));
-        let of_goes = goes.filter(|_| says.is_some()).map(|(_, rect)| rect);
-        let said: Vec<TileRect> = of_goes.into_iter().chain(going).map(said_at).collect();
+        let label = |rect, other| label_in(rect, (SAID_WIDE_PX, SAID_PX), other);
+        let of_goes = goes.filter(|_| says.is_some());
+        let of_goes = of_goes.map(|(_, rect)| label(rect, None));
+        let going = going.map(|rect| (rect, label(rect, of_goes)));
+        let of_going = going.map(|(_, label)| label);
+        let said: Vec<TileRect> = of_goes.into_iter().chain(of_going).collect();
         let layer = div()
             .id("drag")
             .test_support()
@@ -530,13 +572,16 @@ impl BrowserWindow {
                 // One of the two lines can be told from whatever is there: a page, or the browser's rows
                 // in either look.
                 let inner = div().absolute().top_0().left_0().size_full();
-                self.marked(id, rect, all, says)
+                self.marked(id, rect, all, says, 0.0)
                     .bg(ground)
                     .border(px(1.5))
                     .border_color(ink)
                     .child(inner.border_1().border_color(paper))
             }))
-            .children(going.map(|rect| self.marked("goes-to-bar", rect, all, Some(GOES_TO_BAR))))
+            .children(going.map(|(rect, label)| {
+                let lower = label.center().1 - rect.center().1;
+                self.marked("goes-to-bar", rect, all, Some(GOES_TO_BAR), lower)
+            }))
             .children(press.grab.tab().map(|tab| {
                 let card = TileRect::new(
                     to.0 + CARD_OFF_PX - CARD_PX,
@@ -550,19 +595,23 @@ impl BrowserWindow {
         Some(layer.into_any_element())
     }
 
-    /// The element `id` over `rect` of the window `all`, with what it `says` in the middle.
+    /// The element `id` over `rect` of the window `all`, with what it `says` in the middle, or so much
+    /// `lower`.
     fn marked(
         &self,
         id: &'static str,
         rect: TileRect,
         all: TileRect,
         says: Option<&'static str>,
+        lower: f32,
     ) -> impl ParentElement + Styled + IntoElement + use<> {
         let colors = self.colors();
         let said = says.map(|says| {
             div()
                 .id("said")
                 .test_support()
+                .relative()
+                .top(px(lower))
                 .flex_none()
                 .h(px(SAID_PX))
                 .flex()
@@ -590,18 +639,19 @@ impl BrowserWindow {
     fn dragged_card(&self, id: TabKey, at: (f32, f32)) -> impl IntoElement + use<> {
         let tab = self.tabs.tab(id);
         let title = SharedString::from(tab.map(BrowserTab::title).unwrap_or_default());
+        let is_reached = tab.is_some_and(BrowserTab::is_reached);
         let badge = tab.and_then(BrowserTab::badge).map(|badge| {
             div()
                 .id("drag-badge")
                 .test_support()
-                .aria_label(badge.description())
+                .aria_label(badge.meaning(is_reached))
                 .flex_none()
                 .px(px(5.))
                 .rounded(px(5.))
                 .border_1()
                 .border_color(on_paper().line_strong)
                 .text_size(px(11.))
-                .child(badge.label())
+                .child(badge.shown(is_reached))
         });
         let card = div()
             .id("drag-card")
@@ -624,13 +674,6 @@ impl BrowserWindow {
             .child(div().min_w_0().truncate().child(title));
         anchored().position(point(px(at.0), px(at.1))).child(card)
     }
-}
-
-/// Where in the window what is said in the middle of `rect` is, at most.
-fn said_at(rect: TileRect) -> TileRect {
-    let (x, y) = rect.center();
-    let (wide, high) = (SAID_WIDE_PX, SAID_PX);
-    TileRect::new(x - wide / 2.0, y - high / 2.0, wide, high)
 }
 
 /// Where the pointer is, as the stage says it.

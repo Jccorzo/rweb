@@ -12,7 +12,7 @@
 //!
 //!   UrlBar = Editing{text}  while typing (a load in the background does not replace it), also
 //!                           when what was typed was refused: it is all still there
-//!          | Failed{error}  for a load that failed or crashed
+//!          | Failed         for a load that failed or crashed
 //!          | Loading{progress} while the page loads (fetching → code → props, or an HTML
 //!                           page loading in a web surface)
 //!          | Idle           otherwise: the page's address, origin first (a conversation has none)
@@ -21,6 +21,7 @@
 //! Because the bar is derived, it cannot disagree with the tab: there is no "loading" flag to
 //! forget to clear when a load is overtaken, stopped or crashes.
 
+use crate::address::Security;
 use crate::history::Engine;
 use crate::providers::ProviderId;
 use crate::tab::LoadState;
@@ -41,6 +42,14 @@ impl Badge {
     pub fn label(self) -> &'static str {
         match self {
             Self::Engine(engine) => engine.label(),
+            Self::Service(service) => service.name(),
+        }
+    }
+
+    /// The same on a tab that `is_reached` or not: until something answered it is only a page.
+    pub fn shown(self, is_reached: bool) -> &'static str {
+        match self {
+            Self::Engine(engine) => engine.shown(is_reached),
             Self::Service(service) => service.name(),
         }
     }
@@ -90,6 +99,11 @@ impl EngineBadge {
         }
     }
 
+    /// The same on a tab that `is_reached` or not ([`Badge::shown`]).
+    pub fn shown(self, is_reached: bool) -> &'static str {
+        if is_reached { self.label() } else { "Page" }
+    }
+
     /// What it means, for its popover and screen readers.
     pub fn description(self) -> &'static str {
         match self {
@@ -103,8 +117,33 @@ impl EngineBadge {
     pub fn meaning(self, is_reached: bool) -> &'static str {
         match self {
             _ if is_reached => self.description(),
-            Self::Rust => "No page yet: the Rust engine is asked first",
-            Self::Html => "No page yet: the system web view is asked for it",
+            // Which one is asked is the developer tools' to say.
+            Self::Rust | Self::Html => "No page yet",
+        }
+    }
+}
+
+/// What a header says of the address it shows, in a place of its own before that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Label {
+    /// How the connection to it is protected.
+    Connection {
+        /// How.
+        security: Security,
+        /// Whether its page came over it. Until then this is only how it would be.
+        came: bool,
+    },
+    /// No page came from it, or not all of one, or it ended, in a word or two
+    /// ([`crate::trouble::in_a_word`]).
+    Failed(&'static str),
+}
+
+impl Label {
+    /// What it says.
+    pub fn says(self) -> &'static str {
+        match self {
+            Self::Connection { security, .. } => security.label(),
+            Self::Failed(word) => word,
         }
     }
 }
@@ -175,11 +214,8 @@ pub enum UrlBar {
         /// How far it has come.
         progress: Progress,
     },
-    /// The load failed.
-    Failed {
-        /// Why.
-        error: String,
-    },
+    /// The load failed ([`Label`] says how).
+    Failed,
 }
 
 impl UrlBar {
@@ -193,15 +229,9 @@ impl UrlBar {
                 LoadState::Loading { progress, .. } => Self::Loading {
                     progress: *progress,
                 },
-                LoadState::Failed { error, .. } => Self::Failed {
-                    error: sentence(&error.to_string()),
-                },
-                LoadState::Crashed { reason, .. } => Self::Failed {
-                    error: sentence(reason),
-                },
-                LoadState::Blocked { reason, .. } => Self::Failed {
-                    error: sentence(&reason.to_string()),
-                },
+                LoadState::Failed { .. }
+                | LoadState::Crashed { .. }
+                | LoadState::Blocked { .. } => Self::Failed,
                 LoadState::Blank
                 | LoadState::Conversation
                 | LoadState::Stopped { .. }
@@ -244,8 +274,9 @@ pub enum TypingEvent {
     Edit(String),
     /// The user pressed escape, or left the bar without submitting.
     Escape,
-    /// The user submitted and the address was accepted, or the tab navigated by other means
-    /// (a link, back, a page's `Navigator`).
+    /// The user had the tab go somewhere: they submitted and the address was accepted, or went back, or
+    /// loaded the page again. Where a page goes by itself, or the server sends the load on, they go on
+    /// typing.
     Navigated,
     /// The user submitted something that nothing came of.
     Refused {
@@ -285,46 +316,10 @@ impl Typing {
     }
 }
 
-/// What went wrong, as the browser says it to the user: `why` as a sentence, without the marks around what
-/// is code to who wrote it.
-pub fn sentence(why: &str) -> String {
-    let why = why.trim();
-    let first = why.split(' ').next().unwrap_or_default();
-    let mut said = why.replace('`', "");
-    // An address, or a name, stays as it is written.
-    if first.chars().all(|c| c.is_ascii_lowercase())
-        && let Some(letter) = said.get_mut(..1)
-    {
-        letter.make_ascii_uppercase();
-    }
-    if !said.is_empty() && !said.ends_with(['.', '!', '?', ':']) {
-        said.push('.');
-    }
-    said
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn what_went_wrong_is_said_in_a_sentence() {
-        for (why, said) in [
-            (
-                "the page did not load: no route",
-                "The page did not load: no route.",
-            ),
-            ("`a b` is no host", "a b is no host."),
-            (
-                "https://a.test/ has a bad port",
-                "https://a.test/ has a bad port.",
-            ),
-            ("It was not shown.", "It was not shown."),
-            ("  ", ""),
-        ] {
-            assert_eq!(sentence(why), said);
-        }
-    }
     use crate::address::Address;
     use rweb_runtime::tab::TabError;
     use rweb_runtime::transport::{FetchError, FetchErrorKind, LoadError};
@@ -356,7 +351,7 @@ mod tests {
             }
         );
         let bar = UrlBar::of(&t, &failed);
-        assert!(matches!(&bar, UrlBar::Failed { error } if error.contains("no route")));
+        assert_eq!(bar, UrlBar::Failed);
 
         // Typing wins over the load; focusing again keeps what was typed.
         t.apply(TypingEvent::Focus {

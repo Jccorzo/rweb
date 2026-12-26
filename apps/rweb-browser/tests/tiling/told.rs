@@ -49,7 +49,9 @@ fn stops(h: &Harness, cx: &mut TestAppContext, what: &str) -> BTreeSet<String> {
             // say that they have the focus, as do those around them.
             let has_line = |e: &&ElementSnapshot| {
                 let path = path_of(e);
-                now[&path] - before.get(&path).copied().unwrap_or_default() > 0.3
+                // That of a square says that it is the active one.
+                let is_square = path.last().is_some_and(|id| id.starts_with("square-"));
+                !is_square && now[&path] - before.get(&path).copied().unwrap_or_default() > 0.3
             };
             let has_focus = |e: &&ElementSnapshot| {
                 let is_known = !format!("{e:?}").contains("binding missed");
@@ -100,8 +102,18 @@ async fn every_stop_around_the_pages_is_told(cx: &mut TestAppContext) {
     go(&h, cx, "/draft");
     h.ready(cx).await;
     let one = active(&h, cx);
-    server.answer("/long", scripted::Answer::frames(&long_document("/long")));
-    let two = beside(&h, cx, "/long").await;
+    // With a page before it and one after it.
+    let serve = |path| server.answer(path, scripted::Answer::frames(&long_document(path)));
+    serve("/before");
+    let two = beside(&h, cx, "/before").await;
+    for path in ["/long", "/after"] {
+        serve(path);
+        go(&h, cx, path);
+        h.ready(cx).await;
+    }
+    serve("/long");
+    h.update(cx, |w, cx| w.back(cx));
+    h.ready(cx).await;
     stage(&h, cx, StageMove::Open { beside: None });
     go(&h, cx, "/gone");
     h.until(cx, "the failure", |w, _| {
@@ -109,6 +121,7 @@ async fn every_stop_around_the_pages_is_told(cx: &mut TestAppContext) {
     })
     .await;
     resize(&h, cx, 1600., 900.);
+    h.read_prompts(cx);
     in_square(&h, cx, one, |s, cx| s.click("prompt-allow-page", cx));
     let view = h.view.clone();
     h.frame(cx, |w, cx| {

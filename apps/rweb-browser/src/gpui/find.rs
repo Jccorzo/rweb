@@ -25,16 +25,15 @@ use rweb_flow::gpui::DocumentFlow;
 
 use super::overlay::{Said, Told};
 use super::scroll::PageScrolls;
-use super::theme::{FIND_PX, chrome_button, on_paper};
-use super::{BrowserWindow, TabUi, has_focus};
+use super::theme::{FIND_PX, chrome_button, has_the_keyboard_go_to, on_paper};
+use super::{BrowserWindow, TabUi, has_focus, is_composing};
 use crate::find::{
     HitsTold, NotSearched, STAGE_FIND, Searched, StageFindEvent, StageSearch, StepTo, TYPING_RESTS,
 };
-use crate::header::{ADDRESS_PX, HANDLE_PX, HeaderPart, HeaderRoom};
+use crate::header::{ADDRESS_PX, HeaderPart, HeaderRoom, LEAST_HANDLE_PX};
 use crate::page::PageFrame;
 use crate::tab::{BrowserTab, Slot};
 use crate::tips::Tip;
-use crate::urlbar::UrlBar;
 use crate::web::TabKey;
 
 /// Where find goes.
@@ -376,6 +375,10 @@ impl BrowserWindow {
                     false => self.look_for(&q, cx),
                 }
             }
+            // It says that what an input method composes is as it is to be, and that is searched for.
+            InputEvent::PressEnter { .. } if is_composing(state, window, cx) => {
+                self.end_composition(window, cx);
+            }
             InputEvent::PressEnter { shift, .. } => self.find_step(!shift, cx),
             // A press or Tab takes the focus by itself, and what is composed is searched for then.
             InputEvent::Blur => state.update(cx, |s, cx| s.unmark_text(window, cx)),
@@ -392,7 +395,9 @@ impl BrowserWindow {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if !self.find_has_row(window) {
-            return None;
+            // What has the focus for it meanwhile (`BrowserWindow::bring_focus_back`).
+            let place = || div().track_focus(&self.find_focus).into_any_element();
+            return self.find_is_open().then(place);
         }
         self.hint_find(window, cx);
         let colors = self.colors();
@@ -463,7 +468,9 @@ impl BrowserWindow {
                         .min_w(px(60.))
                         .text_color(on_paper().text)
                         .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-                        .child(Input::new(&self.find_input)),
+                        .on_any_mouse_down(has_the_keyboard_go_to(&self.find_input))
+                        // So its menu is wherever it is pressed.
+                        .child(Input::new(&self.find_input).py_0()),
                 )
                 .child(step(
                     Tip::FindPrevious,
@@ -524,23 +531,21 @@ impl BrowserWindow {
         &self,
         id: TabKey,
         tab: &BrowserTab,
-        bar: &UrlBar,
         room: HeaderRoom,
         address: impl IntoIterator<Item = AnyElement>,
     ) -> AnyElement {
-        // What went wrong stands where the path was, and keeps that room.
-        let has_path = room.has(HeaderPart::Path) && !matches!(bar, UrlBar::Failed { .. });
+        let has_path = room.has(HeaderPart::Path);
         // All of the address but the path is as wide as this, which is not seen: its words, and what is
         // around them. By that it is seen what fits beside it.
-        let words = tab.address().map(|address| {
-            let security = address.security().label();
+        let words = tab.asked().zip(tab.label()).map(|(address, label)| {
+            let label = label.says();
             div()
                 .invisible()
                 .h(px(0.))
                 .whitespace_nowrap()
                 .font_weight(FontWeight::BOLD)
-                .pr(px(ADDRESS_PX + HANDLE_PX))
-                .child(format!("{security}{}", address.host()))
+                .pr(px(ADDRESS_PX + LEAST_HANDLE_PX))
+                .child(format!("{label}{}", address.host()))
         });
         let address = div()
             .relative()

@@ -145,6 +145,7 @@ use crate::ahead::{Ahead, NotAhead};
 use crate::ai::{
     AiConversation, MAX_TITLE_BYTES, address_of_link, cut, is_unseen, one_line, shortened,
 };
+use crate::closed::Kept;
 use crate::embedder::BrowserEmbedder;
 use crate::guest::{
     First, FrameMove, FramePhase, GuestCell, GuestMove, GuestPhase, GuestStep, HeldShow, Inert,
@@ -153,8 +154,9 @@ use crate::guest::{
 use crate::history::{Engine, History};
 use crate::page::PageFrame;
 use crate::providers::AiService;
+use crate::strip::Strip;
 use crate::trouble::{Wait, in_a_word};
-use crate::urlbar::{Badge, EngineBadge, Progress, Typing, TypingEvent, UrlBar};
+use crate::urlbar::{Badge, EngineBadge, Label, Progress, Typing, TypingEvent, UrlBar};
 use crate::web::{Inbound, TabKey, WebProfile, WebSurfaces};
 
 /// The most diagnostics a tab keeps for devtools (the oldest go first).
@@ -654,8 +656,14 @@ pub struct BrowserTab {
     restarted: bool,
     /// Whether the tab is hidden: it does nothing ahead then.
     hidden: bool,
+    /// How many of its pages came, and how many had when it was hidden or shown last
+    /// ([`BrowserTab::has_news`]).
+    came: u64,
+    seen: u64,
     /// How often the browser itself opened or closed a part of its page ([`Revision`]).
     opened: u64,
+    /// What the page called itself when it was asked last, and what it showed then.
+    own_title: RefCell<Option<(Revision, Option<String>)>>,
     /// How often its conversation may have changed ([`Revision`]). It never starts over, so no two
     /// conversations of the tab show as the same.
     talk: u64,
@@ -700,7 +708,10 @@ impl BrowserTab {
             stale_marks: std::collections::VecDeque::new(),
             restarted: false,
             hidden: false,
+            came: 0,
+            seen: 0,
             opened: 0,
+            own_title: RefCell::default(),
             talk: 0,
         }
     }
@@ -710,6 +721,19 @@ impl BrowserTab {
     pub fn with_history(mut self, history: History) -> Self {
         self.history = history;
         self
+    }
+
+    /// The tab with what one had that was closed: `kept`. A page of its history is loaded by
+    /// [`BrowserTab::reopen`]; a conversation is there as it was.
+    pub(crate) fn again(mut self, kept: Kept) -> Self {
+        match kept {
+            Kept::History(history) => self.with_history(history),
+            Kept::Conversation(conversation) => {
+                self.slot = Slot::Conversation(conversation);
+                self.talk += 1;
+                self
+            }
+        }
     }
 
     /// Moves the tab to `web` (another window's surfaces, or a profile set after the window
@@ -895,8 +919,14 @@ impl BrowserTab {
         self.history.current().map(|e| &e.address)
     }
 
+    /// Whether nothing was ever opened in the tab, nor has the user typed anything in its address field.
+    pub fn is_empty(&self) -> bool {
+        self.is_blank() && self.typing.text().is_none_or(|text| text.trim().is_empty())
+    }
+
     /// The address that was asked for the current entry's page: the entry's own, or where a redirect to
-    /// another origin led from there while nothing has landed. What went wrong with a load is about it.
+    /// another origin led from there while nothing has landed. Whatever shows is of it, and what went wrong with
+    /// a load is about it; [`BrowserTab::address`] is only what is asked for again.
     pub fn asked(&self) -> Option<&Address> {
         self.led_to.as_ref().or_else(|| self.address())
     }
@@ -905,7 +935,7 @@ impl BrowserTab {
     /// its way, and once its load was stopped or failed, the page before can still be there: then this is
     /// where that one is, and not the current entry's address.
     pub(crate) fn shown_address(&self) -> Option<Address> {
-        let current = self.address()?;
+        let current = self.asked()?;
         let shown = self.runtime_tab().and_then(|tab| {
             let tab = tab.borrow();
             let has_it = matches!(tab.state(), TabState::Ready { .. } | TabState::Held { .. });
@@ -933,12 +963,12 @@ impl BrowserTab {
         self.loads_in() == Some(drawn.0) && now.is_some_and(is_it)
     }
 
-    /// The page's title: an HTML page's own title, or the host and path, a long host without its
-    /// beginning; a conversation's first question, or the service while there is none. The browser shows
-    /// it as it is, beside words and signs of its own, so it is one short line that turns no text round
-    /// and holds nothing that does not show.
+    /// What the tab is called: as the page it shows calls itself, or else by where that is, a long host
+    /// without its beginning ([`crate::title`]); a conversation by its first question, or the service while
+    /// there is none. The browser shows it as it is, beside words and signs of its own, so it is one short line
+    /// that turns no text round and holds nothing that does not show.
     pub fn title(&self) -> String {
-        self.title_at(self.address())
+        self.title_at(self.asked())
     }
 
     /// The same of what the tab shows, when that is still the page before the current entry's
@@ -947,25 +977,84 @@ impl BrowserTab {
         self.title_at(self.shown_address().as_ref())
     }
 
+    /// Whether that is what the page calls itself, and not what the browser calls it by its address.
+    pub(crate) fn calls_itself(&self) -> bool {
+        self.conversation().is_none() && self.own_title().is_some()
+    }
+
+    /// The same where the host of the page is said beside it, and that: of a page that does not call itself
+    /// anything it is the end of its path. There is no host where that is all the title says, nor of what is
+    /// no page.
+    pub(crate) fn content_name(&self) -> (String, Option<String>) {
+        let title = self.content_title();
+        let address = self
+            .shown_address()
+            .filter(|_| self.conversation().is_none());
+        let Some(address) = address else {
+            return (title, None);
+        };
+        let host = address.host().to_owned();
+        if self.calls_itself() {
+            let host = Some(host).filter(|host| *host != title);
+            return (title, host);
+        }
+        let path = crate::title::of_path(&address);
+        match path.as_deref().and_then(can_be_seen) {
+            Some(path) => (path, Some(host)),
+            None => (title, None),
+        }
+    }
+
     fn title_at(&self, address: Option<&Address>) -> String {
         if let Some(conversation) = self.conversation() {
-            let query = conversation.query().map(shown_title);
-            let query = query.filter(|title| !title.is_empty());
+            let query = conversation.query().and_then(can_be_seen);
             return query.unwrap_or_else(|| conversation.provider().name().to_owned());
         }
-        if let Slot::Web(WebSlot {
-            title: Some(title), ..
-        }) = &self.slot
-        {
-            let title = shown_title(title);
-            if !title.is_empty() {
-                return title;
-            }
+        if let Some(title) = self.own_title() {
+            return title;
         }
         match address {
-            Some(address) => titled_by(address),
+            Some(a) => shown_title(&crate::title::of_address(a, &shown_host(a.host()))),
             None => "New tab".into(),
         }
+    }
+
+    /// What the page the tab shows calls itself, as it is shown, if it says anything. It is asked once for
+    /// what it shows: a page can be long.
+    fn own_title(&self) -> Option<String> {
+        let revision = self.revision();
+        if let Slot::Web(web) = &self.slot {
+            return web.title.as_deref().and_then(can_be_seen);
+        }
+        if let Some((asked, title)) = &*self.own_title.borrow()
+            && *asked == revision
+        {
+            return title.clone();
+        }
+        let title = self.asked_title().as_deref().and_then(can_be_seen);
+        *self.own_title.borrow_mut() = Some((revision, title.clone()));
+        title
+    }
+
+    /// Asks the page the tab shows for its title: what was fetched ahead or came first of it, the page its
+    /// guest draws, or a document.
+    fn asked_title(&self) -> Option<String> {
+        let tab = self.runtime_tab()?;
+        let guest = self.guest.borrow();
+        if let Some((_, data)) = guest.data_shown() {
+            return crate::title::of_data(&data);
+        }
+        let framed = guest.frame_shown().map(|(_, tree)| tree);
+        if let Some(tree) = framed.or_else(|| guest.frame_inert().map(|(_, tree, _)| tree)) {
+            return crate::title::of_tree(&tree);
+        }
+        drop(guest);
+        if let Some(page) = self.guest_page() {
+            return crate::title::of_tree(&page.tree());
+        }
+        let tab = tab.borrow();
+        let page = tab.data_page(tab.state().shown()?)?;
+        crate::title::of_data(&page.data)
     }
 
     /// How the load stands: the one definition every reader uses. See the module
@@ -1118,19 +1207,101 @@ impl BrowserTab {
         match self.load_state() {
             LoadState::Ready { .. } | LoadState::Crashed { .. } | LoadState::Conversation => true,
             LoadState::Loading { address, progress } => {
-                progress > Progress::Fetching || self.history.has_shown(&address.origin)
+                let asked = self.asked().unwrap_or(&address);
+                progress > Progress::Fetching || self.history.has_shown(&asked.origin)
             }
             LoadState::Failed { last_good, .. } => last_good,
             LoadState::Blank | LoadState::Stopped { .. } | LoadState::Blocked { .. } => false,
         }
     }
 
-    /// What the header says went wrong with the page, if anything did ([`UrlBar::Failed`]): in a word or two,
-    /// that there is none. Why is said in the page area ([`crate::trouble`]), and nothing of it here: a
-    /// server has a say in that.
-    pub fn trouble(&self) -> Option<&'static str> {
-        let has_failed = matches!(self.url_bar(), UrlBar::Failed { .. });
-        in_a_word(&self.load_state()).filter(|_| has_failed)
+    /// What the header says of the address before it, if there is one ([`Label`]).
+    pub fn label(&self) -> Option<Label> {
+        let security = self.asked()?.security();
+        let load = self.load_state();
+        let shows_it = self.shows_its_page();
+        if let Some(word) = in_a_word(&load, shows_it).filter(|_| !self.came_without_program()) {
+            return Some(Label::Failed(word));
+        }
+        // The first part of a page is on its way only once it is here.
+        let grows = matches!(
+            load,
+            LoadState::Loading {
+                progress: Progress::Rest,
+                ..
+            }
+        );
+        let came = shows_it || grows;
+        Some(Label::Connection { security, came })
+    }
+
+    /// Whether the page is here and its first frame shows, and only what it runs did not come, or not start.
+    fn came_without_program(&self) -> bool {
+        let is_here = |tab: &TabHandle| matches!(tab.borrow().state(), TabState::Held { .. });
+        self.runtime_tab().is_some_and(is_here) && self.guest.borrow().frame_inert().is_some()
+    }
+
+    /// Whether what shows is a page of the address the header shows: not while the first of it is on its way, nor
+    /// where that was stopped, whatever shows then.
+    fn shows_its_page(&self) -> bool {
+        let tab = match &self.slot {
+            Slot::Open(tab) => tab,
+            Slot::Web(web) => return web.phase == WebPhase::Loaded,
+            _ => return false,
+        };
+        let guest = self.guest.borrow();
+        // What a guest shows ends as soon as the tab goes on.
+        if guest.data_shown().is_some()
+            || guest.frame_shown().is_some()
+            || guest.frame_inert().is_some()
+        {
+            return true;
+        }
+        let tab = tab.borrow();
+        let shown = tab.shown_path();
+        shown.is_some() && shown == self.asked().map(|address| &*address.path)
+    }
+
+    /// What the browser says below the header, if the address the header shows did not bring what shows there: a
+    /// page that came with `banner`, or one that is not of the address, for the user stopped that ([`Strip`]).
+    pub fn strip(&self, banner: Option<&TabError>) -> Option<Strip> {
+        let asked = self.asked()?;
+        let shown = self.runtime_tab().and_then(|tab| {
+            let tab = tab.borrow();
+            tab.shown_path().map(str::to_owned)
+        });
+        match banner {
+            // The notice line says more of it, until the user has read it.
+            Some(TabError::Guest(_)) if self.notice_is_of_program() => None,
+            Some(TabError::Guest(_)) => {
+                let page = self.guest_page();
+                let runs = page.is_some_and(|page| page.state().stopped().is_none());
+                Some(Strip::of_program(runs))
+            }
+            Some(error) => Some(Strip::of(error, asked, shown.as_deref())),
+            None => {
+                let is_over = self.started.is_none()
+                    && matches!(self.load_state(), LoadState::Ready { .. })
+                    && !self.shows_its_page();
+                let shown = shown.filter(|_| is_over)?;
+                Some(Strip::stopped(asked, &shown))
+            }
+        }
+    }
+
+    /// Whether the notice line says why the program of the page does not run.
+    fn notice_is_of_program(&self) -> bool {
+        let Some(notice) = &self.notice else {
+            return false;
+        };
+        let trouble = self.guest_trouble();
+        let trouble = trouble.map(|(step, why)| crate::guest::failure_notice(step, &why));
+        let again = match self.guest.borrow().why_inert() {
+            Some(Inert::NotStartedAgain(why)) => Some(rweb_runtime::guest::not_started_again(why)),
+            _ => None,
+        };
+        let mut said = trouble.into_iter().chain(again);
+        said.any(|said| notice.starts_with(&said))
     }
 
     /// That the site's server said the load failed, in the browser's words.
@@ -1227,7 +1398,7 @@ impl BrowserTab {
     /// bar then, with why.
     pub fn submit(&mut self, text: &str) -> Option<Nav> {
         match Address::parse(text) {
-            Ok(address) => Some(self.go(address, How::Push, Start::user(Undo::Discard))),
+            Ok(address) => Some(self.open(address)),
             Err(refused) => {
                 self.typing.apply(TypingEvent::Refused {
                     text: text.to_owned(),
@@ -1240,6 +1411,7 @@ impl BrowserTab {
 
     /// Opens `address` as a new entry (as the user would).
     pub fn open(&mut self, address: Address) -> Nav {
+        self.typing.apply(TypingEvent::Navigated);
         self.go(address, How::Push, Start::user(Undo::Discard))
     }
 
@@ -1276,7 +1448,7 @@ impl BrowserTab {
                 || cell.frame_shown().is_some()
                 || cell.frame_inert().is_some();
             let path = if early {
-                let address = || self.address().map(|a| a.path.as_str());
+                let address = || self.asked().map(|a| a.path.as_str());
                 tab.state().path().or_else(address)
             } else {
                 tab.shown_path()
@@ -1344,9 +1516,15 @@ impl BrowserTab {
     /// request with its server.
     pub fn set_hidden(&mut self, hidden: bool) {
         self.hidden = hidden;
+        self.seen = self.came;
         if let Some(page) = self.guest_page() {
             page.set_shown(!hidden);
         }
+    }
+
+    /// Whether a page came while the tab is hidden: the user has not seen it.
+    pub fn has_news(&self) -> bool {
+        self.hidden && self.came != self.seen
     }
 
     /// Whether the tab is hidden ([`BrowserTab::set_hidden`]).
@@ -1471,8 +1649,10 @@ impl BrowserTab {
     }
 
     /// Opens a link another tab's page showed ([`BrowserTab::read_link`]), as a new entry. It is a
-    /// navigation that page started, not the user: its cookies are the ones the link would carry.
+    /// navigation that page started, not the user: its cookies are the ones the link would carry. The user
+    /// had the tab go there all the same, so an address half typed in it is not typed on.
     pub fn open_link(&mut self, link: PageLink) -> Nav {
+        self.typing.apply(TypingEvent::Navigated);
         self.go_by(link, Meanwhile::Nothing)
     }
 
@@ -1486,9 +1666,9 @@ impl BrowserTab {
         note
     }
 
-    /// The current entry's URL.
+    /// The URL of the page the tab shows or waits for: whose links and requests they are.
     fn current_url(&self) -> Option<String> {
-        self.address().map(Address::url)
+        self.asked().map(Address::url)
     }
 
     /// Goes back one entry, if there is one.
@@ -1503,6 +1683,7 @@ impl BrowserTab {
 
     fn traverse(&mut self, delta: isize) -> Option<Nav> {
         let address = self.history.go(delta)?.address.clone();
+        self.typing.apply(TypingEvent::Navigated);
         Some(self.go(
             address,
             How::Traverse(delta),
@@ -1512,16 +1693,22 @@ impl BrowserTab {
 
     /// Loads the current entry in a tab made with the history of a closed one
     /// ([`BrowserTab::with_history`]), as going back to it from another origin does: it is scrolled where
-    /// it was left.
+    /// it was left. `None` where there is no entry, as in a conversation.
     pub fn reopen(&mut self) -> Option<Nav> {
         let address = self.address()?.clone();
         Some(self.go(address, How::Traverse(0), Start::user(Undo::Stay)))
     }
 
-    /// Loads the current entry again (the retry of a failed or crashed load). Which engine
-    /// shows it is decided again. `None` where there is no entry, as in a conversation: its last
-    /// question is asked again by [`AiConversation::retry`].
+    /// Loads the current entry again: the address the tab says it is at, also after that did not load and
+    /// the page before still shows. Which engine shows it is decided again. `None` where there is no entry, as
+    /// in a conversation: its last question is asked again by [`AiConversation::retry`].
     pub fn reload(&mut self) -> Option<Nav> {
+        let nav = self.load_again()?;
+        self.typing.apply(TypingEvent::Navigated);
+        Some(nav)
+    }
+
+    fn load_again(&mut self) -> Option<Nav> {
         let address = self.address()?.clone();
         Some(self.go(address, How::Reload, Start::user(Undo::Stay)))
     }
@@ -1607,7 +1794,6 @@ impl BrowserTab {
         meanwhile: Meanwhile,
     ) -> Nav {
         self.generation += 1;
-        self.typing.apply(TypingEvent::Navigated);
         self.notice = None;
         self.restarted = false;
         if how == How::Push {
@@ -1656,27 +1842,8 @@ impl BrowserTab {
             _ => {}
         }
         let path = address.path.clone();
-        let runtime_step = match how {
-            How::Push | How::Redirect => None,
-            How::Reload => {
-                let has_entry = h.borrow().history().1.is_some();
-                (same_origin && has_entry).then_some(0)
-            }
-            How::Traverse(delta) => {
-                // The runtime's own back and forward keep the page and its state, without the
-                // network; they apply when the entry's page is the runtime's neighbour.
-                let tab_id = h.context().tab;
-                let runtime = h.borrow();
-                let (entries, cursor) = runtime.history();
-                let neighbour = cursor
-                    .and_then(|c| c.checked_add_signed(delta))
-                    .and_then(|i| entries.get(i))
-                    .and_then(|e| e.page);
-                let wanted = entry.as_ref().and_then(|e| e.page());
-                (same_origin && neighbour.is_some() && wanted == neighbour.map(|p| (tab_id, p)))
-                    .then_some(delta)
-            }
-        };
+        let runtime_step = entry.filter(|_| same_origin);
+        let runtime_step = runtime_step.and_then(|entry| own_step(&h, &entry, how));
         let handle = h.clone();
         let guest = self
             .runtime
@@ -1689,11 +1856,14 @@ impl BrowserTab {
         let future: LocalFuture<()> = Box::pin(async move {
             let load = async {
                 match runtime_step {
-                    Some(0) => h.reload().await,
-                    Some(d) if d < 0 => {
+                    Some(OwnStep::Reload) => h.reload().await,
+                    Some(OwnStep::Stay) => {
+                        h.show_last();
+                    }
+                    Some(OwnStep::Back) => {
                         h.back().await;
                     }
-                    Some(_) => {
+                    Some(OwnStep::Forward) => {
                         h.forward().await;
                     }
                     None => h.navigate_as(&path, site).await,
@@ -1802,6 +1972,7 @@ impl BrowserTab {
             // Frames: this origin runs Rust pages.
             self.web.profile().note_served_frames(&ctx.origin);
             self.enter_page(&ctx, page, landed);
+            self.came += 1;
         }
         let elsewhere = matches!(
             failed,
@@ -1809,7 +1980,10 @@ impl BrowserTab {
         );
         if self.restarted {
             self.say_restarted(elsewhere);
-        } else if let Some((step, reason)) = self.guest_trouble() {
+        } else if let Some((step, reason)) = self.guest_trouble()
+            // The page area says that nothing came, or the strip over what still shows.
+            && step != GuestStep::Load
+        {
             self.notice = Some(crate::guest::failure_notice(step, &reason));
         }
         // What was entered in a page that is gone is said wherever its address leads.
@@ -1986,6 +2160,8 @@ impl BrowserTab {
             None if self.history.current().is_none() => {
                 self.close_slot();
                 self.slot = Slot::Empty;
+                // It is of no site any more, whichever it was led to on the way there.
+                self.led_to = None;
                 Finished::Taken
             }
             None => {
@@ -2139,6 +2315,7 @@ impl BrowserTab {
             }
             SurfaceEvent::LoadFinished { .. } => {
                 self.change_web(|w| w.phase = WebPhase::Loaded);
+                self.came += 1;
                 None
             }
             SurfaceEvent::TitleChanged { title, .. } => {
@@ -2252,7 +2429,7 @@ impl BrowserTab {
     /// page of that runtime tab, and how many. While it is what the tab shows, the output is
     /// [`PageOutput::More`]: what is new of it costs what came, not what is there.
     pub fn render_after(&mut self, have: Option<(TabId, PageId, usize)>) -> PageView {
-        if let Some(address) = self.address().filter(|_| self.is_stopped()) {
+        if let Some(address) = self.asked().filter(|_| self.is_stopped()) {
             return PageView::Stopped {
                 address: address.clone(),
             };
@@ -2974,7 +3151,7 @@ impl BrowserTab {
                     self.stale_marks.pop_front();
                 }
                 self.stale_marks.push_back(module);
-                let nav = self.reload()?;
+                let nav = self.load_again()?;
                 self.notice = Some("The site was updated; the page was loaded again.".to_owned());
                 Some(nav)
             }
@@ -3140,6 +3317,15 @@ impl BrowserTab {
         self.runtime.grants().visible_for(tab).cloned()
     }
 
+    /// How many permissions its page asks for that wait for an answer, [`BrowserTab::prompt`] among them.
+    pub fn prompts_waiting(&self) -> usize {
+        let Some(tab) = self.page_context().map(|page| page.tab) else {
+            return 0;
+        };
+        let grants = self.runtime.grants();
+        grants.prompts().filter(|prompt| prompt.tab == tab).count()
+    }
+
     /// What the user granted the page's origin, as this tab sees it: the revocable pills.
     pub fn grants(&self) -> Vec<(Ask, GrantScope)> {
         let Some(ctx) = self.page_context() else {
@@ -3163,6 +3349,23 @@ impl BrowserTab {
         self.started = None;
         self.close_slot();
         self.slot = Slot::Empty;
+    }
+
+    /// Closes the tab, for good, and hands over what is kept of it ([`BrowserTab::again`]). An answer that
+    /// was under way was stopped with it.
+    pub(crate) fn close_and_keep(&mut self) -> Kept {
+        let kept = match std::mem::replace(&mut self.slot, Slot::Empty) {
+            Slot::Conversation(mut conversation) => {
+                conversation.stop();
+                Kept::Conversation(conversation)
+            }
+            slot => {
+                self.slot = slot;
+                Kept::History(self.history.without_pages())
+            }
+        };
+        self.close();
+        kept
     }
 
     /// Closes what the slot holds (the runtime tab, or the web surface); the caller sets the
@@ -3439,6 +3642,55 @@ fn not_interactive(why: &Inert) -> TabError {
     })
 }
 
+/// What a runtime tab does by itself for a step in the history of the browser's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OwnStep {
+    /// It loads the page it is at again.
+    Reload,
+    /// It shows the page it is at, which was never gone: what was to come after it did not.
+    Stay,
+    /// It goes back by one page.
+    Back,
+    /// It goes forward by one page.
+    Forward,
+}
+
+/// What runtime tab `h` does by itself to go to `entry` of the browser's history as `how` says, if it is at the
+/// page of that or right beside it: a page it kept shows with its state, without the network. After loads
+/// that failed it is still at the page before them.
+fn own_step(h: &TabHandle, entry: &crate::history::Entry, how: How) -> Option<OwnStep> {
+    let tab = h.context().tab;
+    let (in_tab, wanted) = entry.page()?;
+    if in_tab != tab {
+        return None;
+    }
+    let runtime = h.borrow();
+    let (entries, cursor) = runtime.history();
+    let at = |delta: isize| entries.get(cursor?.checked_add_signed(delta)?);
+    let holds = |delta| at(delta).is_some_and(|there| there.page == Some(wanted));
+    // It keeps no interactive page, and says of one only which path it had: that is loaded again.
+    let had = |delta| {
+        at(delta).is_some_and(|there| there.page.is_none() && there.path == entry.address.path)
+    };
+    let beside = match how {
+        How::Push | How::Redirect => return None,
+        How::Reload => return (holds(0) || had(0)).then_some(OwnStep::Reload),
+        How::Traverse(delta) => delta.signum(),
+    };
+    let step = |delta| match delta {
+        1 => OwnStep::Forward,
+        _ => OwnStep::Back,
+    };
+    match () {
+        () if holds(0) => Some(OwnStep::Stay),
+        () if holds(-1) => Some(OwnStep::Back),
+        () if holds(1) => Some(OwnStep::Forward),
+        () if had(beside) => Some(step(beside)),
+        () if had(0) => Some(OwnStep::Reload),
+        () => None,
+    }
+}
+
 /// The page the runtime tab's newest navigation loaded, with the path it ended at; `None` while
 /// it loads, and when it failed.
 fn loaded_page(h: &TabHandle) -> Option<(PageId, Option<String>)> {
@@ -3495,13 +3747,8 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_else(|| "an unknown panic".to_owned())
 }
 
-/// The title of a page at `address` that has none of its own.
-pub(crate) fn titled_by(address: &Address) -> String {
-    shown_title(&format!("{}{}", shown_host(address.host()), address.path))
-}
-
-/// `host` as the beginning of a title: what there is no room for of a long one is cut off at its start,
-/// for its end says whose it is.
+/// `host` as a title has it: what there is no room for of a long one is cut off at its start, for its end
+/// says whose it is.
 fn shown_host(host: &str) -> String {
     let over = host.len().saturating_sub(MAX_HOST_IN_TITLE);
     if over == 0 {
@@ -3511,14 +3758,19 @@ fn shown_host(host: &str) -> String {
     format!("…{}", &host[from.unwrap_or(host.len())..])
 }
 
-/// The most bytes of a host at the beginning of a title: about as many as the pill of a tab shows.
+/// The most bytes of a host in a title: about as many as the pill of a tab shows.
 const MAX_HOST_IN_TITLE: usize = 22;
+
+/// `raw` as [`shown_title`], where anything of it is to be seen.
+fn can_be_seen(raw: &str) -> Option<String> {
+    Some(shown_title(raw)).filter(|title| !title.is_empty())
+}
 
 /// `raw` as a title is shown: see [`BrowserTab::title`]. Empty when nothing of it is to be seen.
 pub(crate) fn shown_title(raw: &str) -> String {
     let line = plain_line(raw);
     // Joiners and selectors only say how the characters beside them look.
-    let looks = |c| matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}');
+    let looks = |c| matches!(c, ' ' | '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}');
     if line.chars().all(looks) {
         return String::new();
     }
@@ -3779,7 +4031,7 @@ mod tests {
         assert!(tab.conversation().is_none() && tab.conversation_mut().is_none());
         assert!(!tab.answering());
         assert_ne!(tab.badge(), Some(Badge::Service(ProviderId::Local)));
-        assert_eq!(tab.title(), "a.test/x");
+        assert_eq!(tab.title(), "x · a.test");
         assert_ne!(tab.revision(), shown);
         assert_eq!(tab.history().entries().len(), 1);
         assert!(!tab.history().can_go_back() && tab.back().is_none());
@@ -3946,6 +4198,7 @@ mod tests {
         };
         nothing(&tabs);
         // Wherever the conversation is.
+        tabs.apply(StageMove::Open { beside: None }).unwrap();
         tabs.apply(StageMove::DockToBar(tab)).unwrap();
         nothing(&tabs);
         tabs.apply(StageMove::SwitchDesk(1)).unwrap();

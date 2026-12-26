@@ -25,7 +25,7 @@ use crate::address::{Address, PATH_CHARS};
 use crate::bsp::TileRect;
 use crate::commands::StageCommand;
 use crate::desks::{DockEdge, StageMove};
-use crate::tab::titled_by;
+use crate::tab::BrowserTab;
 use crate::tips::{ButtonTips, HIGH_PX, Room, Tip};
 use crate::web::TabKey;
 
@@ -211,7 +211,8 @@ impl BrowserWindow {
             | Tip::Badge(tab)
             | Tip::Lock(tab)
             | Tip::Solo(tab)
-            | Tip::Dock(tab) => self.header_rect(tab, now).map(Room::Row),
+            | Tip::Dock(tab)
+            | Tip::CloseSquare(tab) => self.header_rect(tab, now).map(Room::Row),
             Tip::Dismiss(_) | Tip::FindPrevious | Tip::FindNext | Tip::FindClose => None,
         }
     }
@@ -245,25 +246,22 @@ impl BrowserWindow {
                 format!("{called}: {does}").into()
             }
             Tip::Pill(tab) => {
-                address = self.tabs.tab(tab).and_then(|tab| tab.address());
+                let tab = self.tabs.tab(tab);
+                let page = tab.filter(|tab| tab.conversation().is_none());
+                address = page.and_then(BrowserTab::asked);
                 // A page without a title of its own is called by its address, which is said once.
-                let by_it = address.map(titled_by);
-                match by_it.as_deref() == Some(&*called) {
+                match address.is_some() && !page.is_some_and(BrowserTab::calls_itself) {
                     true => "".into(),
                     false => called,
                 }
             }
             Tip::FindPrevious | Tip::FindNext | Tip::FindClose => {
-                // These are called by their keys too.
-                let own = called.strip_suffix(')').and_then(|c| c.rsplit_once(" ("));
-                match own.map(|(says, own)| (says.to_owned(), own.to_owned())) {
-                    Some((says, own)) => {
-                        key = Some(own.into());
-                        says.into()
-                    }
-                    None => called,
-                }
+                let (says, own) = by_its_key(called);
+                key = own;
+                says
             }
+            // Its key closes the active square, whichever it is on.
+            Tip::CloseSquare(_) => by_its_key(called).0,
             _ => called,
         };
         TipDrawn {
@@ -288,20 +286,32 @@ impl BrowserWindow {
         };
         let command = match tip {
             Tip::NewTab => Command::of(&SearchOrAsk),
-            Tip::Close(tab) => Command::of(&CloseTab).filter(|_| is_front(tab)),
+            Tip::Close(tab) | Tip::CloseSquare(tab) => {
+                Command::of(&CloseTab).filter(|_| is_front(tab))
+            }
             Tip::Back(tab) => Command::of(&Back).filter(|_| is_front(tab)),
             Tip::Forward(tab) => Command::of(&Forward).filter(|_| is_front(tab)),
             Tip::Reload(tab) => Command::of(&Reload).filter(|_| is_front(tab)),
             Tip::Stop(tab) => Command::of(&Stop).filter(|_| is_front(tab)),
             Tip::Desk(desk) => on_stage(Does::ShowDesk(desk), Some(StageMove::SwitchDesk(desk))),
             Tip::Spread => on_stage(Does::AloneOrSpread, desks.spread_or_solo()),
-            Tip::Solo(tab) => on_stage(Does::AloneOrSpread, desks.solo_or_spread(tab)),
+            Tip::Solo(tab) => on_stage(Does::AloneOrSpread, Some(StageMove::Solo(tab))),
             Tip::Dock(tab) => on_stage(Does::DockOrPull, Some(StageMove::DockToBar(tab))),
             _ => None,
         };
         let command = command.filter(|command| (command.offered)(self, window, cx));
         let key = command?.keys.first()?;
         Some(written([*key], cx))
+    }
+}
+
+/// What a button that is `called` by its key too is called without that, and the key.
+fn by_its_key(called: SharedString) -> (SharedString, Option<SharedString>) {
+    let parts = called.strip_suffix(')').and_then(|c| c.rsplit_once(" ("));
+    let parts = parts.map(|(says, key)| (says.to_owned(), key.to_owned()));
+    match parts {
+        Some((says, key)) => (says.into(), Some(key.into())),
+        None => (called, None),
     }
 }
 

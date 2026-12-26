@@ -176,12 +176,16 @@ async fn an_article_whose_rest_does_not_come_stays_and_says_so(cx: &mut TestAppC
         ),
         "{state:?}"
     );
+    let says = h.frame(cx, |w, _| w.find("strip").label().map(str::to_owned));
+    assert_eq!(
+        says.as_deref(),
+        Some("Only the first part of this page came.")
+    );
+    let label = h.frame(cx, |w, _| w.find("security").label().map(str::to_owned));
+    assert_eq!(label.as_deref(), Some("Not complete"));
     // It is loaded again when the user says so.
     server.answer("/long", scripted::Answer::frames(&parts.concat()));
-    h.frame(cx, |w, _| {
-        assert_eq!(w.find("url-error").label(), Some("Not complete"))
-    });
-    h.press(cx, "secondary-r", 1);
+    h.frame(cx, |w, cx| w.click("strip-again", cx));
     h.ready(cx).await;
     assert_eq!(drawn(&h, cx).0, BLOCKS);
 }

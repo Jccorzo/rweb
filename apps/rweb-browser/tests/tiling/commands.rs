@@ -12,6 +12,7 @@ use rweb_browser::gpui::{
     COMMANDS, Command, Look, NewTab, OnStage, PLAIN_KEYS, ToggleMenu, ToggleShortcuts, init, menus,
     shortcut, shortcuts,
 };
+use rweb_runtime::caps::GrantScope;
 
 use super::bar::{ANSWERS, tab_on_to};
 use super::find::query;
@@ -256,6 +257,14 @@ fn says_now(command: &Command, offered: &[&Command], cx: &mut TestAppContext) ->
     says(command, cx) + if can { "" } else { NOT_NOW }
 }
 
+/// Adds desks until there are `n`, each with a tab in use: one with nothing on it goes when it is left.
+fn add_desks(h: &Harness, cx: &mut TestAppContext, n: usize) {
+    while desks(h, cx).all().len() < n {
+        stage(h, cx, StageMove::AddDesk);
+        stage(h, cx, StageMove::OpenGroup(1));
+    }
+}
+
 /// The menu has the same rows in the same places, whatever can be done now.
 #[gpui_kit::test]
 async fn the_menu_is_a_short_list_with_fixed_places(cx: &mut TestAppContext) {
@@ -309,9 +318,7 @@ async fn the_menu_is_a_short_list_with_fixed_places(cx: &mut TestAppContext) {
     act(&h, cx, (called("Bar at Left").action)());
     stage(&h, cx, StageMove::Close(tabs[1]));
     assert_eq!(has(&h, cx, "Dark Look", &[]), places);
-    while desks(&h, cx).all().len() < 9 {
-        stage(&h, cx, StageMove::AddDesk);
-    }
+    add_desks(&h, cx, 9);
     assert_eq!(has(&h, cx, "Dark Look", &[]), places);
     let marks = |h: &Harness, cx: &mut TestAppContext| {
         assert!(toggle_list(h, cx, LISTS[0]));
@@ -376,9 +383,7 @@ async fn the_sheet_has_every_command_in_its_place(cx: &mut TestAppContext) {
     stage(&h, cx, StageMove::DockToBar(tabs[1]));
     assert_eq!(shows(&h, cx), some_more);
     for more in ["Ctrl+9: one more desk", ""] {
-        while desks(&h, cx).all().len() < if more.is_empty() { 9 } else { 8 } {
-            stage(&h, cx, StageMove::AddDesk);
-        }
+        add_desks(&h, cx, if more.is_empty() { 9 } else { 8 });
         assert_eq!(shows(&h, cx).unwrap_or_default(), more);
     }
     stage(&h, cx, StageMove::SwitchDesk(0));
@@ -1360,8 +1365,7 @@ async fn emptied(cx: &mut TestAppContext, server: &scripted::Server) -> (Harness
     fixture::serve_page(server, "/tall", "/tall", CapabilityMask::EMPTY);
     h.press(cx, "secondary-[", 1);
     h.ready(cx).await;
-    stage(&h, cx, StageMove::DockToBar(tabs[0]));
-    assert!(desks(&h, cx).on_screen().is_empty());
+    empty_stage(&h, cx, tabs[0]);
     (h, tabs[0])
 }
 
@@ -1372,8 +1376,7 @@ async fn a_command_for_a_page_brings_the_tab_of_an_empty_stage_on_it_first(
     let server = scripted::Server::default();
     let (h, one) = emptied(cx, &server).await;
     let empties = |h: &Harness, cx: &mut TestAppContext| {
-        stage(h, cx, StageMove::DockToBar(one));
-        assert!(desks(h, cx).on_screen().is_empty());
+        empty_stage(h, cx, one);
     };
     let shows = |h: &Harness, cx: &mut TestAppContext, what: &str| {
         drawn(h, cx);
@@ -1472,6 +1475,11 @@ fn walk(h: &Harness, cx: &mut TestAppContext, from: &str) {
             let row = w.try_find(row(command.title));
             row.is_some_and(|row| row.visible() && list.contains(&row.bounds().center()))
         });
+        let brings_back = !in_sight
+            && command.title == "Put Square in Bar"
+            && was.current().squares().len() < 2
+            && was.bring_back_last().is_some();
+        let does = is_offered || brings_back;
         if in_sight {
             click_row(h, cx, command.title);
         } else {
@@ -1481,20 +1489,11 @@ fn walk(h: &Harness, cx: &mut TestAppContext, from: &str) {
             // It is left on a desk that was empty.
             leave_composer(h, cx);
         } else {
-            assert_eq!(in_overlay(h, cx), !is_offered, "{}", command.title);
+            assert_eq!(in_overlay(h, cx), !does, "{} from {from}", command.title);
             h.press(cx, "escape", 1);
         }
         let done = desks(h, cx) != was;
-        let brings_back = !in_sight
-            && command.title == "Put Square in Bar"
-            && was.current().squares().len() < 2
-            && was.bring_back_last().is_some();
-        assert_eq!(
-            done,
-            is_offered || brings_back,
-            "{} from {from}",
-            command.title
-        );
+        assert_eq!(done, does, "{} from {from}", command.title);
         assert!(!(is_offered && brings_back));
     }
 }
@@ -1519,9 +1518,7 @@ async fn what_is_offered_is_done_and_what_is_not_does_nothing(cx: &mut TestAppCo
         walk(&h, cx, "a narrow window");
         resize(&h, cx, 1000., 700.);
     }
-    while desks(&h, cx).all().len() < 9 {
-        stage(&h, cx, StageMove::AddDesk);
-    }
+    add_desks(&h, cx, 9);
     walk(&h, cx, "nine desks");
 }
 
@@ -1544,7 +1541,7 @@ async fn a_page_is_gone_to_only_where_there_is_one(cx: &mut TestAppContext) {
                 h.press(cx, keys, 1);
                 assert!(in_overlay(h, cx), "{keys}, {what}");
                 h.press(cx, "escape", 1);
-                stage(h, cx, StageMove::DockToBar(tab));
+                empty_stage(h, cx, tab);
                 h.press(cx, keys, 1);
                 assert!(desks(h, cx).on_screen().is_empty(), "{keys}, {what}");
                 stage(h, cx, StageMove::Spread);
@@ -1971,7 +1968,11 @@ async fn the_prompt_is_reached_while_a_page_keeps_tab(cx: &mut TestAppContext) {
         let offered = offered(h, cx);
         offered.iter().any(|c| c.title == title)
     };
-    for (answers, granted) in [(0, None), (1, Some("Page")), (2, Some("Session"))] {
+    for (answers, granted) in [
+        (0, None),
+        (1, Some(GrantScope::Page)),
+        (2, Some(GrantScope::Session)),
+    ] {
         let server = scripted::Server::default();
         let h = open(cx, Rc::new(server.clone()));
         let clipboard = CapabilityMask::EMPTY.with(Capability::ClipboardRead);
@@ -2005,14 +2006,14 @@ async fn the_prompt_is_reached_while_a_page_keeps_tab(cx: &mut TestAppContext) {
             only[i] = true;
             assert_eq!(answer_with_focus(&h, cx), only);
         }
+        h.read_prompts(cx);
         h.press(cx, "enter", 1);
         assert!(!is_drawn(&h, cx, "prompt") && !is_offered(&h, cx));
-        let pill = in_square(&h, cx, page, |s, _| {
-            let pill = s.try_find("pill-0");
-            pill.map(|p| p.label().unwrap_or_default().to_owned())
-        });
-        assert_eq!(pill.is_some(), granted.is_some());
-        assert!(pill.is_none_or(|pill| pill.contains(granted.unwrap())));
+        let grants = h.update(cx, |w, _| w.tabs().tab(page).unwrap().grants());
+        let scopes: Vec<_> = grants.iter().map(|(_, scope)| *scope).collect();
+        assert_eq!(scopes, Vec::from_iter(granted));
+        let stop = in_square(&h, cx, page, |s, _| s.try_find("pill-0").is_some());
+        assert_eq!(stop, granted.is_some());
         assert!(focused(&h, cx, page, "sheet"), "the dialog has it again");
     }
     // Nobody sees what a tab in the bar asks for.
@@ -2025,8 +2026,6 @@ async fn the_prompt_is_reached_while_a_page_keeps_tab(cx: &mut TestAppContext) {
     stage(&h, cx, StageMove::Focus(tabs[0]));
     assert!(!is_offered(&h, cx), "another square does");
     stage(&h, cx, StageMove::Close(tabs[0]));
-    stage(&h, cx, StageMove::DockToBar(asks));
-    assert!(desks(&h, cx).on_screen().is_empty());
-    assert_eq!(active(&h, cx), asks);
+    empty_stage(&h, cx, asks);
     assert!(!is_offered(&h, cx));
 }

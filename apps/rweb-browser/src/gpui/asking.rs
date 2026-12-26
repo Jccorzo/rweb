@@ -59,7 +59,11 @@ use rweb_flow::selection::{DocPos, SelectionRange};
 use rweb_flow::units::{Lu, Rect};
 use rweb_runtime::tab::yield_now;
 
-use super::theme::{Colors, INK, Icon, chrome_button, icon, of_chrome, told};
+use super::theme::{
+    Colors, INK, Icon, chrome_button, goes_on, has_the_keyboard_go_to, icon, of_chrome, told,
+    word_button,
+};
+use super::tile::{TRY_AGAIN, strip};
 use super::topbar::ring;
 use super::{BrowserWindow, TabUi, has_focus};
 use crate::ai::{self, AiConversation, AiError, AiEvent, AiPrompt, Ask, AskRefused, Passage};
@@ -83,22 +87,26 @@ const GAP_PX: f32 = 6.0;
 
 /// How high a chip over the field is, and how wide at most, in pixels.
 const CHIP_PX: f32 = 24.0;
-const CHIP_WIDE_PX: f32 = 180.0;
+const CHIP_WIDE_PX: f32 = 260.0;
 
 /// How wide it is at most when it says something of its square beside the title, or has a passage in it.
-const CHIP_SAYS_PX: f32 = 280.0;
+const CHIP_SAYS_PX: f32 = 340.0;
 
 /// How narrow it gets where several have little room, before they scroll.
-const CHIP_NARROW_PX: f32 = 72.0;
+const CHIP_NARROW_PX: f32 = 144.0;
 
-/// How wide a conversation is at the least for its chips to name the host of a page too, in pixels.
-const HOSTS_FROM_PX: f32 = 480.0;
+/// How wide the host in it is at most, and what is left of the title before the host gives way too.
+const HOST_WIDE_PX: f32 = 120.0;
+const TITLE_NARROW_PX: f32 = 32.0;
 
 /// How faint the host in a chip is, on whatever ground.
 const HOST_OPACITY: f32 = 0.65;
 
-/// How much sooner the lines of the footer give way than its chips, where there is little room.
-const LINES_SHRINK: f32 = 100_000.0;
+/// How much sooner one thing gives way than what is beside it, where there is little room: the lines of the
+/// footer before its chips, the row on an answer that is not whole before those by as much again, and the
+/// title in a chip before what the browser says there. So much that the
+/// other loses nothing by it, for with a hair less than it needs it is cut, or does not show ([`whole`]).
+const GIVES_WAY: f32 = 1e9;
 
 /// The most bytes of a selection that is read to see what can be done with it. Of a longer one that is
 /// known, for nobody looks for that much, and it would be read in each frame.
@@ -124,10 +132,20 @@ pub(super) struct Question {
     pub(super) around: FocusHandle,
     /// How far the chips are scrolled, where there is little room for them.
     scroll: ScrollHandle,
+    /// Where the lines below the field were drawn.
+    lines: ScrollHandle,
+    /// Where all of this was.
+    pub(super) foot: ScrollHandle,
+    /// How high they stay once a chip was pressed, until the pointer has left all of this or the user types.
+    /// What there is to say of that takes more lines or fewer, and with these the chip would go from under
+    /// the pointer, and the field that it goes to next.
+    held: Cell<Option<Pixels>>,
     /// What has the focus while a chip does: that of a square, or, with no tab, that of the passage.
     chips: RefCell<HashMap<Option<TabKey>, FocusHandle>>,
     /// Which of them had it when they were drawn last.
     chip_seen: Cell<Option<usize>>,
+    /// Which of them was pressed last.
+    chip_pressed: Cell<Option<TabKey>>,
     /// What has it while one of the buttons does that stop the answer: the one here, and the one in the
     /// header.
     stops: [FocusHandle; 2],
@@ -296,7 +314,9 @@ impl BrowserWindow {
         cx.notify();
     }
 
-    /// The button that stops the answer in tab `id` was pressed, or the load of its page.
+    /// The button that stops the answer in tab `id` was pressed, or the load of its page. As for the one
+    /// that asks again, nothing comes of the second click of a double click: in the header the two stand in one
+    /// place, and the first one may have put the other there.
     pub(super) fn stop_pressed(
         &mut self,
         id: TabKey,
@@ -304,6 +324,9 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if goes_on(event) {
+            return;
+        }
         self.stop_in(id, cx);
         self.go_on_in_field(id, event, window, cx);
     }
@@ -316,6 +339,9 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if goes_on(event) {
+            return;
+        }
         self.ask_again(id, cx);
         let conversation = self.tabs.tab(id).and_then(BrowserTab::conversation);
         // Else the button is still there.
@@ -357,6 +383,8 @@ impl BrowserWindow {
         asked: Result<Ask, AskRefused>,
         cx: &mut Context<Self>,
     ) -> bool {
+        // What there is to say of that has its room.
+        self.let_go_of_lines(id, cx);
         let refused = match asked {
             Ok(ask) => {
                 self.hear_answer(id, ask, cx);
@@ -385,9 +413,17 @@ impl BrowserWindow {
     /// it. The request before it, if one is under way, ends.
     fn hear_answer(&mut self, id: TabKey, ask: Ask, cx: &mut Context<Self>) {
         let task = self.hear(ask, move |w, event| w.tabs.apply_answer(id, event), cx);
+        let now = self.clock(cx);
         if let Some(work) = self.work_of(id) {
             work.answer = task;
+            work.asked = now;
         }
+    }
+
+    /// How long ago the service of the conversation in tab `id` was asked.
+    pub(super) fn waited(&self, id: TabKey, cx: &App) -> Duration {
+        let asked = self.work.get(&id).map(|work| work.asked);
+        self.clock(cx).saturating_sub(asked.unwrap_or_default())
     }
 
     /// Sends `ask`, and gives `takes` what comes of it until that wants no more. The request is the task,
@@ -429,8 +465,14 @@ impl BrowserWindow {
     /// nothing to stop.
     pub(super) fn ensure_questions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut goes_on = None;
+        let drawn = self.tabs.desks().on_screen().into_iter();
+        let drawn: Vec<_> = drawn.filter(|id| self.is_drawn(*id)).collect();
         for (id, ui) in &mut self.ui {
             let id = *id;
+            if let Some(question) = ui.question.as_ref().filter(|_| !drawn.contains(&id)) {
+                // The pointer is not on it, and nothing else says so of what is not drawn.
+                question.held.take();
+            }
             let conversation = self.tabs.tab(id).and_then(BrowserTab::conversation);
             let Some(conversation) = conversation else {
                 ui.question = None;
@@ -466,8 +508,12 @@ impl BrowserWindow {
                     field,
                     around: cx.focus_handle(),
                     scroll: ScrollHandle::new(),
+                    lines: ScrollHandle::new(),
+                    foot: ScrollHandle::new(),
+                    held: Cell::default(),
                     chips: RefCell::default(),
                     chip_seen: Cell::default(),
+                    chip_pressed: Cell::default(),
                     stops,
                     _events: events,
                 });
@@ -500,6 +546,7 @@ impl BrowserWindow {
                 if let Some(work) = self.work.get_mut(&id) {
                     work.refused = None;
                 }
+                self.let_go_of_lines(id, cx);
                 cx.notify();
             }
             InputEvent::PressEnter { .. } => {
@@ -523,7 +570,7 @@ impl BrowserWindow {
     /// What is below the conversation of tab `id`, `width` pixels wide, if it shows one: a chip for the
     /// passage that waits and one for each square beside it, the field of the next question with what can be
     /// done about the last one, and who gets what. Where the square is low the conversation gives way to it,
-    /// then the lines go, then the chips. The field is always there.
+    /// then the row on the last answer goes, then the lines, then the chips. The field is always there.
     pub(super) fn render_footer(
         &self,
         id: TabKey,
@@ -544,14 +591,23 @@ impl BrowserWindow {
             Ok(goes) => goes.says(service),
             Err(_) => format!("Nothing goes to {name} now."),
         };
+        // With all that the user can have go along: the line has room for that from the start.
+        let mut most = chips.clone();
+        for chip in &mut most {
+            if matches!(chip.state, ChipState::Unpicked | ChipState::Muted) {
+                chip.state = ChipState::Goes;
+            }
+        }
+        let most = self.tabs.goes(id, &most, lacks_key);
+        let most = most.map_or_else(|_| who.clone(), |goes| goes.says(service));
         let had = goes.as_ref().ok().and_then(|goes| goes.says_had(service));
         let answering = conversation.exchange().streaming().is_some();
         let typed = !question.field.read(cx).value().trim().is_empty();
         // That it is full is said below, with what can be done about it.
-        let stands = Some(conversation.standing());
-        let stands = stands.filter(|stands| *stands != ai::Standing::Full);
-        let stands =
-            stands.and_then(|stands| stands.says(conversation.service(), Duration::ZERO, typed));
+        let standing = conversation.standing();
+        let stands = Some(standing).filter(|stands| *stands != ai::Standing::Full);
+        let waited = self.waited(id, cx);
+        let stands = stands.and_then(|stands| stands.says(conversation.service(), waited, typed));
         let work = self.work.get(&id);
         // What it says of every question holds until it takes one again, and what it said of the last one
         // until the user types.
@@ -573,10 +629,15 @@ impl BrowserWindow {
                 (at..at + service.way().len(), style)
             });
             told(div().id(id).test_support(), text.clone())
-                .min_h_0()
-                .overflow_hidden()
                 .text_size(px(12.))
                 .child(StyledText::new(text).with_highlights(way))
+        };
+        let below = |id, text, color| {
+            line(id, text)
+                .mt(px(GAP_PX))
+                .flex_none()
+                .w_full()
+                .text_color(color)
         };
         let row = div()
             .flex_none()
@@ -593,13 +654,10 @@ impl BrowserWindow {
                     // A field is paper in both looks.
                     .text_color(rgba(INK))
                     .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-                    .child(Input::new(&question.field)),
+                    .on_any_mouse_down(has_the_keyboard_go_to(&question.field))
+                    // So its menu is wherever it is pressed.
+                    .child(Input::new(&question.field).py_0()),
             )
-            .children(conversation.can_retry().then(|| {
-                chrome_button("ask-again", "Try again", "Try again", colors).on_click(cx.listener(
-                    move |this, event, window, cx| this.again_pressed(id, event, window, cx),
-                ))
-            }))
             .children(answering.then(|| {
                 chrome_button("stop-answer", "Stop", "Stop the answer", colors)
                     .track_focus(&question.stops[0])
@@ -616,7 +674,6 @@ impl BrowserWindow {
         let passage = passage.and_then(|passage| Some((passage, focus.next()?)));
         let look = ChipLook {
             most: width - 2. * FOOTER_PAD_PX,
-            has_hosts: width >= HOSTS_FROM_PX,
             name,
             colors,
         };
@@ -625,40 +682,72 @@ impl BrowserWindow {
         let squares = chips.into_iter().zip(focus);
         let squares = squares.map(|(chip, focus)| render_chip(id, chip, focus, &look, cx));
         let with_it: Vec<_> = passage.into_iter().chain(squares).collect();
+        if with_it.is_empty() {
+            question.held.take();
+        }
         let with_it = (!with_it.is_empty()).then(|| {
             // The room below them goes with them.
-            div()
-                .h(px(CHIP_PX + GAP_PX))
-                .min_h_0()
-                .overflow_hidden()
-                .child(
-                    div()
-                        .id("chips")
-                        .test_support()
-                        .overflow_x_scroll()
-                        .track_scroll(&question.scroll)
-                        .flex()
-                        .flex_row()
-                        .gap(px(4.))
-                        .children(with_it),
-                )
+            whole().child(
+                div()
+                    .id("chips")
+                    .test_support()
+                    .flex_none()
+                    .w_full()
+                    .mb(px(GAP_PX))
+                    .overflow_x_scroll()
+                    .track_scroll(&question.scroll)
+                    .flex()
+                    .flex_row()
+                    .gap(px(4.))
+                    .children(with_it),
+            )
         });
-        // The one takes the room of the other, so that nothing moves away under the pointer.
+        // What there is instead of a whole answer looks as what there is instead of a whole page does.
+        // Without a key nothing comes of asking again.
+        let again =
+            (conversation.can_retry() && !lacks_key).then(|| {
+                word_button("ask-again", TRY_AGAIN, colors).on_click(cx.listener(
+                    move |this, event, window, cx| this.again_pressed(id, event, window, cx),
+                ))
+            });
+        let (trouble, stands) = match again {
+            Some(again) => {
+                // That the conversation is full is said below, with what can be done about that.
+                let says = stands.unwrap_or_else(|| "The last answer is not whole.".to_owned());
+                (Some((says, again)), None)
+            }
+            None => (None, stands),
+        };
+        let trouble = trouble.map(|(says, again)| {
+            let mark = match standing {
+                ai::Standing::Stopped => colors.line_strong,
+                _ => colors.error,
+            };
+            let strip = strip("answer-stands", says.into(), mark, colors);
+            whole()
+                .flex_shrink(GIVES_WAY * GIVES_WAY)
+                .mx(px(-FOOTER_PAD_PX))
+                .mt(px(-GAP_PX))
+                .mb(px(GAP_PX))
+                .child(strip.flex_none().w_full().child(again))
+        });
+        // Nothing moves away under the pointer: the one takes the room of the other, and that is the room of
+        // the longest that the line can come to say.
         let goes = line("question-goes", who).text_color(colors.faint);
+        let goes = goes.absolute().top_0().left_0().w_full();
         let says = div()
             .relative()
             .mt(px(GAP_PX))
-            .flex_shrink(LINES_SHRINK)
-            .min_h_0()
-            .overflow_hidden()
+            .flex_none()
+            .w_full()
+            .child(div().invisible().text_size(px(12.)).child(most))
             .child(goes.when(link.is_some(), |line| line.invisible()))
             .children(link.and_then(|href| link_line(href, colors)));
         let had = had.map(|had| {
             div()
                 .mt(px(GAP_PX))
-                .flex_shrink(LINES_SHRINK)
-                .min_h_0()
-                .overflow_hidden()
+                .flex_none()
+                .w_full()
                 .flex()
                 .flex_row()
                 .items_center()
@@ -678,26 +767,77 @@ impl BrowserWindow {
                 .py(px(GAP_PX))
                 .border_t_1()
                 .border_color(colors.line)
+                // In a square that is not alone it lies on paper, in both looks.
+                .bg(colors.chrome)
+                .track_scroll(&question.foot)
                 .track_focus(&question.around)
+                .on_hover(cx.listener(move |this, is_on: &bool, _, cx| {
+                    if !is_on {
+                        this.let_go_of_lines(id, cx);
+                    }
+                }))
                 .on_any_mouse_down(cx.listener(|w, _, window, cx| w.chrome_pressed(window, cx)))
+                .children(trouble)
                 .children(with_it)
                 .child(row)
-                .children(stands.map(|says| {
-                    line("answer-stands", says)
-                        .mt(px(GAP_PX))
-                        .flex_shrink(LINES_SHRINK)
-                        .text_color(colors.text)
-                }))
-                .children(refused.map(|why| {
-                    line("question-refused", why.to_string())
-                        .mt(px(GAP_PX))
-                        .flex_shrink(LINES_SHRINK)
-                        .text_color(colors.error)
-                }))
-                .child(says)
-                .children(had)
+                .child(
+                    whole()
+                        .id("question-lines")
+                        .test_support()
+                        .track_scroll(&question.lines)
+                        .flex_shrink(GIVES_WAY)
+                        .when_some(question.held.get(), |lines, held| lines.h(held))
+                        .child(says)
+                        .children(stands.map(|says| below("answer-stands", says, colors.text)))
+                        .children(
+                            refused.map(|why| {
+                                below("question-refused", why.to_string(), colors.error)
+                            }),
+                        )
+                        .children(had),
+                )
                 .into_any_element(),
         )
+    }
+
+    /// A chip over the field of tab `id` was pressed: what is said of that has the room that there is
+    /// ([`Question::held`]).
+    fn hold_lines(&self, id: TabKey, click: &ClickEvent) {
+        let question = self.ui.get(&id).and_then(|ui| ui.question.as_ref());
+        if let (ClickEvent::Mouse(_), Some(question)) = (click, question) {
+            let height = question.lines.bounds().size.height;
+            question.held.set(question.held.get().or(Some(height)));
+        }
+    }
+
+    /// The user pressed `chip`, of a square beside the conversation of tab `id`.
+    fn chip_pressed(
+        &mut self,
+        id: TabKey,
+        chip: &Chip,
+        click: &ClickEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(question) = self.ui.get(&id).and_then(|ui| ui.question.as_ref()) else {
+            return;
+        };
+        let before = question.chip_pressed.replace(Some(chip.tab));
+        // The first click of a double click may have taken out what was in its place. Two on this one are
+        // another thing, and the second takes back what the first did, but has no square go that did not.
+        let is_off = matches!(chip.state, ChipState::Unpicked | ChipState::Muted);
+        if goes_on(click) && (is_off || before != Some(chip.tab)) {
+            return;
+        }
+        self.tabs.press_chip(id, chip);
+        self.hold_lines(id, click);
+        cx.notify();
+    }
+
+    fn let_go_of_lines(&self, id: TabKey, cx: &mut Context<Self>) {
+        let question = self.ui.get(&id).and_then(|ui| ui.question.as_ref());
+        if question.is_some_and(|question| question.held.take().is_some()) {
+            cx.notify();
+        }
     }
 
     /// The button that starts another conversation in the place of the one of tab `id`, with the same
@@ -712,7 +852,12 @@ impl BrowserWindow {
         let says = format!("Start another conversation with {name}");
         chrome_button("start-another", "Start another", says, colors)
             .border_color(colors.line_strong)
-            .on_click(cx.listener(move |this, _, window, cx| this.start_another(id, window, cx)))
+            .on_click(cx.listener(move |this, click, window, cx| {
+                // The other square makes this one narrower, and the button may be under the pointer again.
+                if !goes_on(click) {
+                    this.start_another(id, window, cx);
+                }
+            }))
     }
 
     /// The user pressed the chip of the passage that waits below the conversation of tab `id`: it is out,
@@ -724,7 +869,15 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The first click of a double click may have put it here: the chips move as the rows above them go.
+        if goes_on(event) {
+            return;
+        }
         self.tabs.have_wait(id, None);
+        if let Some(question) = self.ui.get(&id).and_then(|ui| ui.question.as_ref()) {
+            question.chip_pressed.take();
+        }
+        self.hold_lines(id, event);
         self.go_on_in_field(id, event, window, cx);
         cx.notify();
     }
@@ -858,11 +1011,12 @@ impl BrowserWindow {
         };
         self.offer_taken(id);
         self.tabs.have_wait(there, Some(passage));
-        // They go on in its field, whatever they did there last.
+        // They go on in its field, whatever they did there last, and wherever else they typed.
+        self.end_typing(there);
         if let Some(ui) = self.ui.get_mut(&there) {
             ui.had_focus = None;
         }
-        self.refocus = true;
+        (self.refocus, self.leaves_find) = (true, true);
     }
 
     /// Looks for the passage selected in tab `id`.
@@ -880,7 +1034,10 @@ impl BrowserWindow {
             return;
         }
         match self.opened(launched, before, cx) {
-            Ok(_) => self.offer_taken(id),
+            Ok(_) => {
+                self.offer_taken(id);
+                self.leaves_find = true;
+            }
             Err(why) => self.say(id, why, cx),
         }
     }
@@ -1050,12 +1207,23 @@ fn link_line(href: &str, colors: Colors) -> Option<AnyElement> {
     )
 }
 
+/// Holds rows of which each shows whole or not at all, where there is less room than they need: from the last
+/// one on they go beside the others, where nothing shows.
+fn whole() -> Div {
+    div()
+        .min_h_0()
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .flex_wrap()
+        // The first of a column is in it whether it has room or not.
+        .child(div().flex_none().h(px(0.)).w_full())
+}
+
 /// What the chips over one field have in common.
 struct ChipLook {
     /// How wide one is at most, in pixels, where the square is narrow.
     most: f32,
-    /// They name the host of a page.
-    has_hosts: bool,
     /// The name of the service.
     name: &'static str,
     colors: Colors,
@@ -1082,6 +1250,8 @@ impl ChipLook {
             .h(px(CHIP_PX))
             .max_w(px(widest.min(self.most)))
             .min_w(px(CHIP_NARROW_PX))
+            // It writes over no other one.
+            .overflow_hidden()
             .flex()
             .flex_row()
             .items_center()
@@ -1105,14 +1275,16 @@ impl ChipLook {
 
     /// Something the browser says in a chip.
     fn state(&self, says: String) -> impl IntoElement + use<> {
-        part("chip-state", says).flex_none().italic()
+        // It is cut only where there is no title left beside it.
+        part("chip-state", says).italic()
     }
 
-    /// The host of what a chip is about, where they are named. It is fainter than the title, whatever is
-    /// behind both.
+    /// The host of what a chip is about. It is fainter than the title, whatever is behind both, and there also
+    /// where little is left of that: a page can call itself anything.
     fn host(&self, host: Option<String>) -> Option<impl IntoElement + use<>> {
-        let host = host.filter(|_| self.has_hosts)?;
-        Some(part("chip-host", host).opacity(HOST_OPACITY))
+        let host = part("chip-host", host?).max_w(px(HOST_WIDE_PX));
+        // The end of a host says whose it is, and anyone can choose how theirs begins.
+        Some(host.text_ellipsis_start().opacity(HOST_OPACITY))
     }
 }
 
@@ -1165,7 +1337,14 @@ fn render_chip(
     let pressed = chip.clone();
     let square = chip.tab;
     let of = chip.host.as_ref().map(|host| format!(", {host}"));
-    let label = format!("{says}: {}{}", chip.title, of.unwrap_or_default());
+    let service = chip.service.map(|service| format!("{service}: "));
+    let whose = service.as_deref().unwrap_or_default();
+    let apart = chip.apart.map(|apart| format!("· {apart}"));
+    let title = match &apart {
+        Some(apart) => format!("{} {apart}", chip.title),
+        None => chip.title.clone(),
+    };
+    let label = format!("{says}: {whose}{title}{}", of.unwrap_or_default());
     let widest = match state {
         Some(_) => CHIP_SAYS_PX,
         None => CHIP_WIDE_PX,
@@ -1175,7 +1354,16 @@ fn render_chip(
         .children(goes.then_some("✓"))
         .children(is_off.then_some("+"))
         .children((chip.state == ChipState::Locked).then(shield))
-        .child(part("chip-title", chip.title))
+        // What else is on it has its room before the next chip has any: the row is scrolled.
+        .when(chip.service.is_some() || state.is_some(), |d| d.flex_none())
+        // Several of these can have one title, so this is not cut.
+        .children(service.map(|service| part("chip-service", service).flex_none()))
+        .child(
+            part("chip-title", chip.title)
+                .flex_shrink(GIVES_WAY)
+                .when(state.is_none(), |title| title.min_w(px(TITLE_NARROW_PX))),
+        )
+        .children(apart.map(|apart| part("chip-apart", apart).flex_none()))
         .children(look.host(chip.host))
         .children(state.map(|state| look.state(state)));
     if !goes && !is_off {
@@ -1187,10 +1375,9 @@ fn render_chip(
         .track_focus(&focus)
         .focus_visible(move |s| s.border_color(colors.text).shadow(ring(colors)))
         .when(is_off, |chip| chip.hover(move |s| s.bg(colors.line)))
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.tabs.press_chip(reader, &pressed);
-            cx.notify();
-        }))
+        .on_click(
+            cx.listener(move |this, click, _, cx| this.chip_pressed(reader, &pressed, click, cx)),
+        )
         .into_any_element()
 }
 
@@ -1219,8 +1406,9 @@ fn render_passage(
     let label = format!("{what}{is}. Press to take it out. From {from}: “{text}”");
     let element = look
         .chip("chip-passage".into(), CHIP_SAYS_PX, label, goes)
+        .when(state.is_some(), |chip| chip.flex_none())
         .children((!goes).then(shield))
-        .child(part("chip-title", format!("“{text}”")))
+        .child(part("chip-title", format!("“{text}”")).flex_shrink(GIVES_WAY))
         .children(look.host(passage.host().map(shown_title)))
         .children(state.map(|state| look.state(state.to_owned())))
         .child("×")

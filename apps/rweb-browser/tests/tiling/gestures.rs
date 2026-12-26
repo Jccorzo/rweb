@@ -274,15 +274,15 @@ async fn an_overlay_hides_every_web_view_and_takes_the_keyboard_from_them(cx: &m
 async fn up_and_down_go_through_the_buttons_of_an_overlay(cx: &mut TestAppContext) {
     let (h, views) = html_squares(cx).await;
     let _native = native(&h, cx);
-    // The page's web inspector, "Close" after it and four services: which one has the focus is told by what
+    // "Close", the page's web inspector after it and four services: which one has the focus is told by what
     // Enter does.
     for (keys, inspects) in [
-        (&["down"][..], true),
-        (&["down", "down"], false),
-        (&["down"; 7], true),
-        (&["up"; 5], false),
-        (&["up"; 6], true),
-        (&["tab", "down", "up"], true),
+        (&["down"][..], false),
+        (&["down", "down"], true),
+        (&["down"; 8], true),
+        (&["up"; 5], true),
+        (&["up"; 6], false),
+        (&["tab", "down", "down", "up"], true),
     ] {
         toggle(&h, cx);
         drawn(&h, cx);
@@ -589,6 +589,7 @@ async fn the_engine_popover_stays_in_the_window_however_small_that_is(cx: &mut T
     popover_in(&h, cx, 260., 200.);
     popover_in(&h, cx, 120., 60.);
     // What does not fit is reached with the wheel.
+    popover_in(&h, cx, 260., 140.);
     let last =
         |h: &Harness, cx: &mut TestAppContext| h.frame(cx, |w, _| w.find("beside-local").visible());
     assert!(!last(&h, cx));

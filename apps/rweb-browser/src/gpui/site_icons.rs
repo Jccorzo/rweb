@@ -24,15 +24,13 @@ use gpui_kit::{
 use rweb_protocol::cookie::SiteContext;
 use rweb_runtime::transport::{Credentials, Fetcher, TransferStats, fetch_asset_with};
 
-use super::topbar::BESIDE_ACTIVE;
+use super::topbar::ICON_PX;
 use super::{BrowserWindow, TabUi};
 use crate::address::Address;
 use crate::site_icon::{MAX_BYTES, PATH, SiteIcon, SiteIcons, Tone, has_come, site_of};
-use crate::tab::BrowserTab;
 use crate::web::TabKey;
 
-/// How large an icon is in a pill, and one that lies on a plate, in pixels.
-const ICON_PX: f32 = 16.0;
+/// How large an icon is that lies on a plate, in pixels.
 const ON_PLATE_PX: f32 = ICON_PX - 2.0;
 
 /// How round its corners are, in pixels.
@@ -147,22 +145,10 @@ impl BrowserWindow {
         }
     }
 
-    /// Whether the pill of `tab` has the room for the icon of a site: not where it shows none, nor in a
-    /// window that asks for no icons.
-    pub(super) fn has_room_for_icon(&self, tab: &BrowserTab) -> bool {
-        self.asks_for_icons() && site_of(tab).is_some()
-    }
-
-    /// The room for the icon of the site tab `id` shows, which is on its pill before the icon is, and where
-    /// there is none too: so a title does not move for it, and the pill is as wide as it was.
-    pub(super) fn room_for_icon(&self, id: TabKey) -> impl IntoElement + use<> {
-        let room = div().flex_none().size(px(ICON_PX));
-        room.children(self.site_icon(id))
-    }
-
     /// The icon of the site tab `id` shows, for its pill: a square of [`ICON_PX`] pixels, or `None` while
-    /// there is none. It is a sign beside the title and says nothing itself. One that could not be told
-    /// from the pill as it is now lies on a plate.
+    /// there is none. The room for it is on the pill before that too, so a title does not move for it. It is a
+    /// sign beside the title and says nothing itself. One that could not be told from the pill as it is now lies
+    /// on a plate.
     pub(super) fn site_icon(&self, id: TabKey) -> Option<AnyElement> {
         let icon = self.drawn_icon(id)?;
         let (ground, plate) = self.under_pill(id);
@@ -208,13 +194,10 @@ impl BrowserWindow {
     /// tab is on screen is in the colours of the other look.
     fn under_pill(&self, id: TabKey) -> (Rgba, Rgba) {
         let here = self.colors();
+        let ground = self.ground_of_pill(id);
         match self.tabs.desks().is_on_screen(id) {
-            false => (here.chrome, self.look.inverted().colors().chrome),
-            true if id == self.active_id() => (here.text, here.chrome),
-            true => {
-                let ground = here.chrome.blend(here.text.alpha(BESIDE_ACTIVE));
-                (ground, here.chrome)
-            }
+            false => (ground, self.look.inverted().colors().chrome),
+            true => (ground, here.chrome),
         }
     }
 

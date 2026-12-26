@@ -57,6 +57,7 @@ fn button_of(tip: Tip) -> At {
         Tip::Lock(tab) => header(tab, "lock"),
         Tip::Solo(tab) => header(tab, "solo"),
         Tip::Dock(tab) => header(tab, "dock"),
+        Tip::CloseSquare(tab) => header(tab, "close"),
         Tip::Dismiss(tab) => header(tab, "notice-dismiss"),
         Tip::FindPrevious => window("find-previous"),
         Tip::FindNext => window("find-next"),
@@ -69,7 +70,7 @@ fn all_tips(tabs: &[TabKey]) -> Vec<Tip> {
     let mut all: Vec<Tip> = (0..3).map(Tip::Desk).collect();
     all.extend([Tip::NewTab, Tip::Spread, Tip::Menu]);
     all.extend([Tip::FindPrevious, Tip::FindNext, Tip::FindClose]);
-    let of_tab: [fn(TabKey) -> Tip; 11] = [
+    let of_tab: [fn(TabKey) -> Tip; 12] = [
         Tip::Pill,
         Tip::Close,
         Tip::Back,
@@ -80,6 +81,7 @@ fn all_tips(tabs: &[TabKey]) -> Vec<Tip> {
         Tip::Lock,
         Tip::Solo,
         Tip::Dock,
+        Tip::CloseSquare,
         Tip::Dismiss,
     ];
     all.extend(tabs.iter().flat_map(|tab| of_tab.map(|tip| tip(*tab))));
@@ -511,30 +513,33 @@ async fn a_tip_goes_when_another_window_comes_to_the_front(cx: &mut TestAppConte
 
 #[gpui_kit::test]
 async fn a_tip_is_at_its_button_in_the_frame_that_moves_it(cx: &mut TestAppContext) {
-    let (h, [(one, view)]) = html_tabs(cx, &scripted::Server::default()).await;
-    view.set_title("A title");
-    cx.run_until_parked();
-    rest(&h, cx);
-    let (_, button) = find(&h, cx, Tip::NewTab).unwrap();
+    let server = scripted::Server::default();
+    let (h, [one, ..]) = two_and_one(cx, &server).await;
+    let lock = Tip::Lock(one);
+    let gives = |ratio| StageMove::Resize {
+        path: Vec::new(),
+        ratio,
+    };
+    // Side by side.
+    stage(&h, cx, StageMove::ResetBalancedGrid);
+    stage(&h, cx, gives(0.6));
+    let (_, button) = find(&h, cx, lock).unwrap();
     // Where the pointer is on it before and after.
     goes(&h, cx, button.origin + point(px(22.), px(12.)));
     waits(&h, cx, REST);
     let before = drawn_tip(&h, cx).expect("a tip").place;
-    view.set_title("A title,");
-    cx.run_until_parked();
-    let (now, tip) = h.frame(cx, |w, _| {
-        (w.find("new-tab").bounds(), w.find("tip").bounds())
-    });
+    // Its square becomes a little wider, and it is at the end of the header.
+    stage(&h, cx, gives(0.61));
+    let tip = h.frame(cx, |w, _| w.find("tip").bounds());
+    let (_, now) = find(&h, cx, lock).unwrap();
     assert!(now.left() > button.left(), "it moved");
     let by = f32::from(now.left() - button.left());
     assert!((f32::from(tip.left()) - before.x - by).abs() <= 1.);
     assert_eq!(rect(tip), drawn_tip(&h, cx).unwrap().place);
     // Once it is not under the pointer any more there is no tip.
-    view.set_title("A title, and more of it");
-    cx.run_until_parked();
-    h.frame(cx, |_, _| ());
+    stage(&h, cx, gives(0.7));
     assert_eq!(shows(&h, cx), None);
-    assert!(find(&h, cx, Tip::Pill(one)).is_some());
+    assert!(find(&h, cx, lock).is_some());
 }
 
 // --- What ----------------------------------------------------------------------------------------
@@ -570,7 +575,8 @@ async fn whatever_shows_only_a_sign_says_what_it_is_called(cx: &mut TestAppConte
             {
                 // A page of these has no title, and is called by its address.
                 assert_eq!(says, "", "{tip:?}");
-                says = format!("{origin}{path}").replace("http://", "");
+                let host = origin.strip_prefix("http://").unwrap();
+                says = format!("{} · {host}", path.trim_start_matches('/'));
             }
             // The words of find have the key in them, which stands apart here.
             let words = called.split(" (").next().unwrap();
@@ -772,11 +778,7 @@ async fn the_key_on_a_tip_does_what_a_click_there_does(cx: &mut TestAppContext) 
             AS_IT_IS,
             "This Square Alone, and Back",
         ),
-        (
-            |[_, two, _]| Tip::Solo(two),
-            ALONE,
-            "This Square Alone, and Back",
-        ),
+        (|[_, two, _]| Tip::CloseSquare(two), AS_IT_IS, "Close Tab"),
         (|_| Tip::Spread, ALL, "This Square Alone, and Back"),
         (|_| Tip::Spread, ALONE, "This Square Alone, and Back"),
         (|_| Tip::NewTab, AS_IT_IS, "Search or Ask"),
@@ -834,13 +836,14 @@ async fn a_tip_has_no_key_that_would_do_something_else(cx: &mut TestAppContext) 
     let [one, two, docked] = tabs;
     let key = |cx: &mut TestAppContext, tip| says(&h, cx, tip).1;
     // Those of a square that is not the active one, and of another tab than the active one.
-    let of_other: [fn(TabKey) -> Tip; 6] = [
+    let of_other: [fn(TabKey) -> Tip; 7] = [
         Tip::Back,
         Tip::Forward,
         Tip::Reload,
         Tip::Solo,
         Tip::Dock,
         Tip::Close,
+        Tip::CloseSquare,
     ];
     for tip in of_other {
         assert_eq!(key(cx, tip(one)), None, "{:?}", tip(one));
@@ -854,10 +857,7 @@ async fn a_tip_has_no_key_that_would_do_something_else(cx: &mut TestAppContext) 
     for tip in [Tip::Pill(two), Tip::Lock(two), Tip::Badge(two), Tip::Menu] {
         assert_eq!(key(cx, tip), None, "{tip:?}");
     }
-    // Beside a square alone the key of its button brings another one back.
-    stage(&h, cx, StageMove::Solo(two));
-    assert_eq!(key(cx, Tip::Dock(two)), None);
-    // And there is no entry to go to.
+    // Nor is there one where a button leads nowhere.
     for path in ["/a", "/c"] {
         serve_document(&server, path);
     }
@@ -1130,9 +1130,9 @@ async fn what_a_page_calls_itself_leaves_its_address_to_be_read(cx: &mut TestApp
     name(cx, "A page");
     let whole = origin(&h, cx);
     assert!(whole > px(100.));
-    // One that has the address for its title says that once, and all of it.
+    // One that says nothing is called by its address, which is said once, and all of it.
     let address = |tip: TipDrawn| tip.address.unwrap().map(|part| part.to_string());
-    for title in ["localhost:4000/1", "\u{200b} "] {
+    for title in ["", "\u{200b} "] {
         let tip = name(cx, title);
         assert_eq!(&*tip.says, "");
         assert_eq!(address(tip), ["http://localhost:4000", "/1"]);
@@ -1185,7 +1185,7 @@ async fn a_host_with_no_room_for_all_of_it_shows_its_end(cx: &mut TestAppContext
     let tip = drawn_tip(&h, cx).expect("a tip");
     // The pill is called by the end of its host, which is not said beside all of it.
     let (called, _) = find(&h, cx, Tip::Pill(tab)).unwrap();
-    assert!(called.starts_with('…') && called.ends_with("/signin"));
+    assert!(called.starts_with("signin · …") && called.ends_with("evil-host.test:8443"));
     assert_eq!(&*tip.says, "");
     let address = tip.address.unwrap().map(|part| part.to_string());
     assert_eq!(address, [origin, "/signin"]);

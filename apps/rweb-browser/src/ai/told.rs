@@ -32,6 +32,9 @@ enum What {
     Conversation,
     /// This passage of that. The user selected it, and it is no more than what it says.
     Passage(Box<What>, String),
+    /// A passage that the user selected there and looked for, as a page has it that shows the results of
+    /// that. It is not to be picked apart from the page: who picks that sees what the results are for.
+    LookedFor,
 }
 
 impl fmt::Debug for Piece {
@@ -43,6 +46,7 @@ impl fmt::Debug for Piece {
             What::Page(url) => f.field("page", &url.split(['?', '#']).next().unwrap_or("")),
             What::Conversation => f.field("is", &"conversation"),
             What::Passage(_, text) => f.field("passage", text),
+            What::LookedFor => f.field("is", &"what was looked for"),
         };
         f.finish()
     }
@@ -59,6 +63,21 @@ impl Piece {
     pub fn conversation(square: u64) -> Self {
         let what = What::Conversation;
         Self { square, what }
+    }
+
+    /// What the user selected in the square of tab `square` and looked for.
+    pub(crate) fn looked_for(square: u64) -> Self {
+        let what = What::LookedFor;
+        Self { square, what }
+    }
+
+    /// Whether the user picks it with the page that has it.
+    pub(crate) fn goes_with_its_page(&self) -> bool {
+        let what = match &self.what {
+            What::Passage(of, _) => of,
+            what => what,
+        };
+        *what == What::LookedFor
     }
 
     /// The passage `text` of it.
@@ -84,9 +103,23 @@ impl Piece {
         })
     }
 
+    fn came_back(mut self, was: u64, now: u64) -> Self {
+        if self.square == was {
+            self.square = now;
+        }
+        self
+    }
+
     /// The id of the tab it was taken of.
     pub fn square(&self) -> u64 {
         self.square
+    }
+
+    /// What tells it, or what it is a passage of, from another thing the user sees: a page at its whole
+    /// address, in however many squares that shows, or the square of a conversation.
+    pub(crate) fn thing(&self) -> Result<&str, u64> {
+        let url = self.page_url().filter(|url| !url.is_empty());
+        url.ok_or(self.square)
     }
 
     /// The whole address of the page it is, or is a passage of. Nothing for what is of a conversation.
@@ -97,7 +130,7 @@ impl Piece {
         };
         match what {
             What::Page(url) => Some(url),
-            What::Conversation | What::Passage(..) => None,
+            What::Conversation | What::Passage(..) | What::LookedFor => None,
         }
     }
 }
@@ -118,6 +151,21 @@ impl AiConversation {
         self.picked.retain(|piece| piece.square != square);
     }
 
+    /// The tab `was`, which was closed, is had again as `now`: what is said here of the one is of the other.
+    /// So what the user picked of it, and what went of it, is that of the square they see.
+    pub(crate) fn came_back(&mut self, was: u64, now: u64) {
+        for turn in &mut self.turns {
+            if let AiTurn::Question(prompt) = turn {
+                let sources = prompt.passage.iter_mut().chain(&mut prompt.sources);
+                sources.for_each(|source| source.came_back(was, now));
+            }
+        }
+        if let Some(passage) = &mut self.passage {
+            passage.came_back(was, now);
+        }
+        self.picked = came_back(std::mem::take(&mut self.picked), was, now);
+    }
+
     /// Whether a text that is of `pieces` may go with a question, as far as that is for the user to pick:
     /// all of them were, with the whole that a passage is of or by itself, or need not be. `own` is the tab
     /// this conversation is in: what another one was told of it, its service said or heard, and so it did
@@ -131,6 +179,7 @@ impl AiConversation {
             What::Conversation => piece.square == own,
             What::Passage(..) => self.passages().any(|p| p.told.contains(piece)),
             What::Page(_) => false,
+            What::LookedFor => true,
         };
         let is_picked = |piece: &Piece| self.picked.contains(piece) || is_its_own(piece);
         let mut pieces = pieces.into_iter();
@@ -176,7 +225,21 @@ impl AiConversation {
     }
 }
 
+fn came_back(pieces: BTreeSet<Piece>, was: u64, now: u64) -> BTreeSet<Piece> {
+    let pieces = pieces.into_iter();
+    pieces.map(|piece| piece.came_back(was, now)).collect()
+}
+
 impl PromptSource {
+    /// See [`AiConversation::came_back`].
+    pub(super) fn came_back(&mut self, was: u64, now: u64) {
+        if self.squares.remove(&was) {
+            self.squares.insert(now);
+        }
+        self.told = came_back(std::mem::take(&mut self.told), was, now);
+        self.of = self.of.take().map(|of| of.came_back(was, now));
+    }
+
     /// Whether it says of each square it has text of what that is of.
     fn is_known(&self) -> bool {
         let of: BTreeSet<u64> = self.told.iter().map(Piece::square).collect();

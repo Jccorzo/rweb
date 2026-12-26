@@ -39,8 +39,8 @@ use crate::tab::Slot;
 use crate::web::TabKey;
 
 /// How far below the top of a square what is said of its page is shown, in pixels: below the badge in its
-/// header.
-const BELOW_HEADER_PX: f32 = super::theme::HEADER_PX + MARGIN_PX;
+/// header. Of one with a frame that is within.
+const BELOW_HEADER_PX: f32 = super::theme::HEADER_PX + 4.0;
 
 /// How far an overlay is from the left edge of its square, and from an edge of the window that it would
 /// go over, in pixels.
@@ -429,8 +429,15 @@ impl BrowserWindow {
     }
 
     /// What gets the focus for what an overlay took it from, while that is there. `front` is the active
-    /// square, if one is on the stage.
-    pub(super) fn held_in(&self, front: Option<TabKey>, window: &Window) -> Option<FocusHandle> {
+    /// square, if one is on the stage. Find has it as it does with no overlay: in its field, or, while it
+    /// has no row, where nothing hears of what is typed.
+    pub(super) fn held_in(
+        &self,
+        front: Option<TabKey>,
+        window: &Window,
+        cx: &App,
+    ) -> Option<FocusHandle> {
+        let of_find = [self.find_input.focus_handle(cx), self.find_focus.clone()];
         match self.held.as_ref()? {
             Held::Answer {
                 tab,
@@ -445,6 +452,14 @@ impl BrowserWindow {
             }
             // The window has no part in what that does with it.
             Held::Web { tab, .. } if Some(*tab) == front => Some(self.free_focus()),
+            Held::Place(place) if self.find_is_open() && of_find.contains(place) => {
+                let [field, row] = of_find;
+                Some(if self.find_has_row(window) {
+                    field
+                } else {
+                    row
+                })
+            }
             Held::Place(place) => {
                 // One in another square would have that be the active one.
                 let mut others = self.ui.iter().filter(|(tab, _)| Some(**tab) != front);
@@ -556,6 +571,10 @@ impl BrowserWindow {
         window: &Window,
     ) -> Option<AnyElement> {
         let square = self.square_rect(id, window)?;
+        let frame = match self.has_frames() {
+            true => crate::bsp::TILE_BORDER_PX,
+            false => 0.0,
+        };
         let all = window_rect(window);
         let inside = |room: f32| (room - 2.0 * MARGIN_PX).max(0.0);
         let right_of_it = inside(all.x + all.w - square.x).clamp(LEAST_PX, MOST_PX);
@@ -566,7 +585,7 @@ impl BrowserWindow {
             anchored()
                 .position(point(
                     px(square.x + MARGIN_PX),
-                    px(square.y + BELOW_HEADER_PX),
+                    px(square.y + frame + BELOW_HEADER_PX),
                 ))
                 .snap_to_window_with_margin(px(MARGIN_PX))
                 .child(panel)

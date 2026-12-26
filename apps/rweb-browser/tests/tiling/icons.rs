@@ -230,7 +230,7 @@ async fn no_title_moves_when_an_icon_comes_or_when_there_is_none(cx: &mut TestAp
         assert_eq!(in_pill(&h, cx, tab).is_some(), status == 200);
         assert_eq!(title_at(&h, cx), waiting);
     }
-    // A window that asks for none has no room for one.
+    // Nor in a window that asks for none.
     let server = scripted::Server::default();
     let h = open(cx, Rc::new(server.clone()));
     let (empty, _) = title_at(&h, cx);
@@ -238,7 +238,7 @@ async fn no_title_moves_when_an_icon_comes_or_when_there_is_none(cx: &mut TestAp
     go(&h, cx, "/a");
     h.ready(cx).await;
     settle(&h, cx);
-    assert_eq!(title_at(&h, cx).0, empty);
+    assert_eq!(title_at(&h, cx).0, empty + px(16. + 5.));
 }
 
 #[gpui_kit::test]
@@ -439,7 +439,7 @@ async fn a_tab_that_moves_to_another_site_never_has_the_icon_of_the_last_one(
     body.close();
     h.ready(cx).await;
     settle(&h, cx);
-    assert!(title(&h, cx, tab).contains("other.test"));
+    assert_eq!(title(&h, cx, tab), "Other");
     assert_eq!(in_pill(&h, cx, tab), None);
     bytes.push(&png(WHITE));
     bytes.close();
@@ -509,9 +509,11 @@ async fn a_site_that_only_sends_the_user_on_is_not_asked_for_an_icon(cx: &mut Te
             let tab = w.active();
             let shown = tab.runtime_tab().map(|tab| tab.context().origin.clone());
             let ready = matches!(tab.load_state(), LoadState::Ready { .. });
-            // The page is here already, and the address is still the one that led to it.
-            if ready && shown.as_deref() != site_of(tab) {
-                assert_eq!(site_of(tab), Some(one));
+            // The page is here already, and the entry of the history is still the one that led to it. The place
+            // in the pill is that of the page.
+            let entry = tab.address().map(|address| &*address.origin);
+            if ready && shown.as_deref() != entry {
+                assert_eq!((entry, site_of(tab)), (Some(one), Some(other)));
                 assert!(!has_come(tab));
                 frames_between += 1;
             }
@@ -587,8 +589,13 @@ async fn an_icon_that_could_not_be_told_from_its_pill_lies_on_a_plate(cx: &mut T
                     false => StageMove::DockToBar(*tab),
                 };
                 stage(&h, cx, mv);
-                let expected =
-                    (icon == ground).then(|| gpui_kit::Background::from(rgb(plate_colour)));
+                // What stands for the site is fainter in the bar, as the title is.
+                let strong = if on_screen { 1. } else { 0.75 };
+                let expected = (icon == ground).then(|| {
+                    gpui_kit::Hsla::from(rgb(plate_colour))
+                        .opacity(strong)
+                        .into()
+                });
                 let case = format!("{icon:x} on {ground:x}, {look:?}");
                 assert_eq!(plate(&h, cx, *tab), expected, "{case}");
                 // With one or without, it takes the same room, and the plate shows around it.
