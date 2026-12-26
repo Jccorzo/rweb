@@ -1,5 +1,5 @@
-//! What is kept of the desks and tabs from one run of the browser to the next, as the text of a file:
-//! [`to_text`] writes it, and [`from_text`] reads whatever stands there.
+//! What is kept of the desks and tabs from one run of the browser to the next, as the text of a file
+//! ([`crate::session_file`]): [`to_text`] writes it, and [`from_text`] reads whatever stands there.
 //!
 //! It is JSON:
 //!

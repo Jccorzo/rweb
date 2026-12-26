@@ -45,6 +45,7 @@ pub mod providers;
 pub mod quitting;
 pub mod scroll;
 pub mod session;
+pub mod session_file;
 pub mod site_icon;
 pub mod synthesis;
 pub mod tab;

@@ -1,6 +1,6 @@
 //! The small files the browser keeps in its data folder: read with a bound and never waited for ([`read`]),
-//! and written so that each is whole at any time and the user's alone ([`replace`]). What is in one is
-//! [`crate::window_file`]'s to say.
+//! and written so that each is whole at any time and the user's alone ([`replace`]). What is in them is
+//! [`crate::window_file`]'s and [`crate::session_file`]'s to say.
 
 use std::ffi::OsStr;
 use std::fmt;
